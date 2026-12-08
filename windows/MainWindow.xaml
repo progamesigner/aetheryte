@@ -1,0 +1,19 @@
+<Window
+    x:Class="Aetheryte.Windows.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Aetheryte">
+    <Grid RowDefinitions="Auto,Auto,*">
+        <Grid Grid.Row="0" Margin="12,10,12,4" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+            <TextBlock VerticalAlignment="Center" Text="遊戲目錄" />
+            <TextBox
+                x:Name="GameDirBox"
+                Grid.Column="1"
+                PlaceholderText="選擇 FFXIV 安裝資料夾（內含 game\ffxiv_dx11.exe）"
+                TextChanged="GameDirBox_TextChanged" />
+            <Button Grid.Column="2" Content="瀏覽..." Click="BrowseGameDir_Click" />
+        </Grid>
+        <TextBlock x:Name="StatusText" Grid.Row="1" Margin="12,4,12,8" Text="正在初始化..." />
+        <WebView2 x:Name="LoginWebView" Grid.Row="2" />
+    </Grid>
+</Window>

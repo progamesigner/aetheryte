@@ -1,0 +1,78 @@
+using System.Runtime.InteropServices;
+
+namespace Aetheryte.Windows;
+
+internal sealed partial class CoreBridge : IDisposable
+{
+    private const string LibraryName = "aetheryte_ffi";
+    private nint _handle;
+
+    public CoreBridge()
+    {
+        _handle = NativeCreate();
+        if (_handle == 0)
+        {
+            throw new InvalidOperationException("Failed to initialize aetheryte_ffi.");
+        }
+    }
+
+    public string StateJson() => TakeOwnedString(NativeStateJson(_handle));
+
+    public string DispatchJson(string intentJson) =>
+        TakeOwnedString(NativeDispatchJson(_handle, intentJson));
+
+    public static string LoginJson(string requestJson) =>
+        TakeOwnedString(NativeLoginJson(requestJson));
+
+    public static string PrepareLaunchJson(string requestJson) =>
+        TakeOwnedString(NativePrepareLaunchJson(requestJson));
+
+    public static string LaunchGameJson(string requestJson) =>
+        TakeOwnedString(NativeLaunchGameJson(requestJson));
+
+    public void Dispose()
+    {
+        if (_handle != 0)
+        {
+            NativeDestroy(_handle);
+            _handle = 0;
+        }
+    }
+
+    private static string TakeOwnedString(nint ptr)
+    {
+        if (ptr == 0) return string.Empty;
+        try
+        {
+            return Marshal.PtrToStringUTF8(ptr) ?? string.Empty;
+        }
+        finally
+        {
+            NativeFreeString(ptr);
+        }
+    }
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_create")]
+    private static partial nint NativeCreate();
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_destroy")]
+    private static partial void NativeDestroy(nint handle);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_state_json")]
+    private static partial nint NativeStateJson(nint handle);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_dispatch_json", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint NativeDispatchJson(nint handle, string intentJson);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_login_json", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint NativeLoginJson(string requestJson);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_prepare_launch_json", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint NativePrepareLaunchJson(string requestJson);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_launch_game_json", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint NativeLaunchGameJson(string requestJson);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_free_string")]
+    private static partial void NativeFreeString(nint ptr);
+}
