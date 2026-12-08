@@ -5,12 +5,10 @@
     "module": "ESNext",
     "types": ["svelte", "vite/client"],
 
-    /* Bundler mode */
     "moduleDetection": "force",
     "noEmit": true,
     "useDefineForClassFields": true,
 
-    /* Linting */
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true,
     "noImplicitOverride": true,
@@ -21,5 +19,5 @@
     "noUnusedParameters": true,
     "strict": true
   },
-  "include": ["*.config.ts", "web/**/*.ts", "web/**/*.svelte"]
+  "include": ["*.config.ts", "src/**/*.ts", "src/**/*.svelte"]
 }

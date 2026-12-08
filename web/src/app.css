@@ -1,0 +1,17 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+}
+
+.field-error {
+  display: none;
+}
+
+input:user-invalid {
+  border-color: #d93025;
+}
+
+input:user-invalid + .field-error {
+  display: block;
+}
