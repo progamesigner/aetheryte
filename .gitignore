@@ -1,4 +1,6 @@
-/node_modules
-
-/dist
 /target
+/web/node_modules
+/web/dist
+/windows/bin
+/windows/obj
+/windows/AppPackages
