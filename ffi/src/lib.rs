@@ -1,11 +1,16 @@
-use std::ffi::{CStr, CString, c_char};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::Mutex;
 
 use aetheryte_core::auth::{self, LoginCredentials};
 use aetheryte_core::launch::{self, LaunchSpec};
 use aetheryte_core::machine::StateMachine;
 use aetheryte_core::protocol::{ErrorKind, Event, Intent};
-use serde_json::json;
+use aetheryte_core::wine::{self, WineRequest};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+/// Receives a borrowed JSON event; the string is only valid during the call.
+pub type AetheryteEventFn = Option<extern "C" fn(event_json: *const c_char, context: *mut c_void)>;
 
 pub struct AetheryteHandle {
     machine: Mutex<StateMachine>,
@@ -184,6 +189,65 @@ pub extern "C" fn aetheryte_launch_game_json(request_json: *const c_char) -> *mu
     }
 }
 
+fn parse_request<T: DeserializeOwned>(ptr: *const c_char) -> Result<T, String> {
+    let raw = read_c_str(ptr).map_err(str::to_string)?;
+    serde_json::from_str(raw).map_err(|err| format!("invalid request: {err}"))
+}
+
+fn emit(callback: AetheryteEventFn, context: *mut c_void, event: Value) {
+    if let Some(callback) = callback {
+        let text = CString::new(event.to_string().replace('\0', "")).expect("NUL stripped");
+        callback(text.as_ptr(), context);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aetheryte_wine_status_json(request_json: *const c_char) -> *mut c_char {
+    let payload = match parse_request::<WineRequest>(request_json) {
+        Ok(req) => json!({ "ok": true, "status": wine::status(&req) }),
+        Err(err) => json!({ "ok": false, "error": err }),
+    };
+    into_c_string(payload.to_string())
+}
+
+/// Blocks until the runtime is installed; call it off the UI thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn aetheryte_wine_install_json(
+    request_json: *const c_char,
+    on_progress: AetheryteEventFn,
+    context: *mut c_void,
+) -> *mut c_char {
+    let payload = match parse_request::<WineRequest>(request_json) {
+        Ok(req) => match wine::install(&req, &mut |p| {
+            emit(on_progress, context, serde_json::to_value(p).unwrap_or_default())
+        }) {
+            Ok(()) => json!({ "ok": true }),
+            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+        },
+        Err(err) => json!({ "ok": false, "error": err }),
+    };
+    into_c_string(payload.to_string())
+}
+
+/// Blocks until the game and its Wine prefix exit; emits `game_started` with the pid first.
+#[unsafe(no_mangle)]
+pub extern "C" fn aetheryte_run_game_json(
+    request_json: *const c_char,
+    on_event: AetheryteEventFn,
+    context: *mut c_void,
+) -> *mut c_char {
+    let payload = match parse_request::<LaunchSpec>(request_json) {
+        Ok(spec) => match launch::run_game(&spec, &mut |pid| {
+            emit(on_event, context, json!({ "type": "game_started", "pid": pid }))
+        }) {
+            Ok(code) => json!({ "ok": true, "exit_code": code }),
+            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+        },
+        Err(err) => json!({ "ok": false, "error": err }),
+    };
+    into_c_string(payload.to_string())
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn aetheryte_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
@@ -216,5 +280,43 @@ mod tests {
         assert!(state_str.contains("checking_update"));
 
         aetheryte_destroy(handle);
+    }
+
+    fn take(ptr: *mut c_char) -> Value {
+        let text = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap().to_string();
+        aetheryte_free_string(ptr);
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn reports_wine_status_and_rejects_bad_requests() {
+        let req = CString::new(r#"{"data_dir":"/nonexistent","arch":"x86_64_rosetta"}"#).unwrap();
+        let out = take(aetheryte_wine_status_json(req.as_ptr()));
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["status"]["runtime_ready"], false);
+        assert_eq!(out["status"]["archive"], "ffxiv-wine-11.23-x86_64-v2026.12.12.tar.xz");
+
+        let bad = CString::new("{}").unwrap();
+        let out = take(aetheryte_wine_install_json(bad.as_ptr(), None, std::ptr::null_mut()));
+        assert_eq!(out["ok"], false);
+    }
+
+    #[test]
+    fn run_game_reports_missing_wine_runtime() {
+        let dir = std::env::temp_dir().join(format!("aetheryte-ffi-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("game/game")).unwrap();
+        std::fs::write(dir.join("game/game/ffxiv_dx11.exe"), "").unwrap();
+        let req = json!({
+            "game_dir": dir.join("game"),
+            "session_id": "SID",
+            "runtime": { "kind": "wine_mac", "arch": "x86_64_rosetta" },
+            "data_dir": dir.join("data"),
+            "use_wine": true,
+        });
+        let req = CString::new(req.to_string()).unwrap();
+        let out = take(aetheryte_run_game_json(req.as_ptr(), None, std::ptr::null_mut()));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(out["ok"], false);
+        assert_eq!(out["error"], "Wine runtime is not installed");
     }
 }

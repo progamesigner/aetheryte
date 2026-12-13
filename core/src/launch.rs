@@ -7,6 +7,8 @@ use thiserror::Error;
 use url::Url;
 
 use crate::region::{Region, UnsupportedRegion};
+use crate::runtime::Runtime;
+use crate::wine::{WineError, WineLayout};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LaunchRequest {
@@ -22,7 +24,10 @@ pub struct LaunchSpec {
     pub user_path: Option<PathBuf>,
     pub session_id: String,
     #[serde(default)]
-    pub use_wine: bool,
+    pub runtime: Runtime,
+    /// App data folder holding the Wine runtime and prefix; required for `WineMac`.
+    #[serde(default)]
+    pub data_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -56,6 +61,16 @@ pub enum LaunchError {
     CreateUserPath(std::io::Error),
     #[error("failed to spawn game process: {0}")]
     Spawn(std::io::Error),
+    #[error("failed to wait for game process: {0}")]
+    Wait(std::io::Error),
+    #[error("runtime not supported yet: {0:?}")]
+    UnsupportedRuntime(Runtime),
+    #[error("data_dir is required for the Wine runtime")]
+    MissingDataDir,
+    #[error("Wine runtime is not installed")]
+    WineNotReady,
+    #[error(transparent)]
+    Wine(#[from] WineError),
 }
 
 pub fn parse_launch_args(args: &[String]) -> Result<LaunchRequest, LaunchParseError> {
@@ -120,7 +135,7 @@ pub fn resolve_game_launch(spec: &LaunchSpec) -> Result<ResolvedLaunch, LaunchEr
         return Err(LaunchError::ExecutableNotFound(executable));
     }
     let formatted_user_path = match spec.user_path.as_deref() {
-        Some(path) => Some(format_user_path(path, spec.use_wine)?),
+        Some(path) => Some(format_user_path(path, spec.runtime != Runtime::Native)?),
         None => None,
     };
     let args = spec
@@ -142,13 +157,41 @@ pub fn prepare_game_launch(spec: &LaunchSpec) -> Result<ResolvedLaunch, LaunchEr
 }
 
 pub fn spawn_game(spec: &LaunchSpec) -> Result<u32, LaunchError> {
-    let resolved = prepare_game_launch(spec)?;
-    let child = Command::new(&resolved.executable)
-        .current_dir(&resolved.working_dir)
-        .args(&resolved.args)
-        .spawn()
-        .map_err(LaunchError::Spawn)?;
+    let (mut cmd, _) = game_command(spec)?;
+    let child = cmd.spawn().map_err(LaunchError::Spawn)?;
     Ok(child.id())
+}
+
+fn game_command(spec: &LaunchSpec) -> Result<(Command, Option<WineLayout>), LaunchError> {
+    let resolved = prepare_game_launch(spec)?;
+    let (mut cmd, layout) = match spec.runtime {
+        Runtime::Native => (Command::new(&resolved.executable), None),
+        Runtime::WineMac { arch } => {
+            let data_dir = spec.data_dir.as_deref().ok_or(LaunchError::MissingDataDir)?;
+            let layout = WineLayout::new(data_dir);
+            let build = crate::wine::WineBuild::for_arch(arch);
+            if !layout.runtime_ready(build) || !layout.prefix_ready(build) {
+                return Err(LaunchError::WineNotReady);
+            }
+            (layout.command(&resolved.executable), Some(layout))
+        }
+        other => return Err(LaunchError::UnsupportedRuntime(other)),
+    };
+    cmd.current_dir(&resolved.working_dir).args(&resolved.args);
+    Ok((cmd, layout))
+}
+
+/// Runs the game to completion; returns its exit code once Wine has fully shut down.
+pub fn run_game(spec: &LaunchSpec, on_started: &mut dyn FnMut(u32)) -> Result<i32, LaunchError> {
+    let (mut cmd, layout) = game_command(spec)?;
+    let mut child = cmd.spawn().map_err(LaunchError::Spawn)?;
+    on_started(child.id());
+    let status = child.wait().map_err(LaunchError::Wait)?;
+    if let Some(layout) = layout {
+        // The launcher process can exit before the game window does; wait for the whole prefix.
+        layout.wait_server(std::time::Duration::from_secs(60 * 60 * 24))?;
+    }
+    Ok(status.code().unwrap_or(-1))
 }
 
 #[cfg(test)]
@@ -190,7 +233,8 @@ mod tests {
             game_dir: PathBuf::from("/nonexistent/ffxiv"),
             user_path: None,
             session_id: "SID".into(),
-            use_wine: false,
+            runtime: Runtime::Native,
+            data_dir: None,
         })
         .unwrap_err();
         assert!(matches!(err, LaunchError::ExecutableNotFound(_)));

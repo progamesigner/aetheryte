@@ -1,0 +1,94 @@
+import CAetheryte
+import Foundation
+
+public struct CoreBridgeError: Error, LocalizedError {
+    public var errorDescription: String? { "無法初始化 aetheryte_ffi" }
+}
+
+/// Thin wrapper over the C ABI; the Rust side serializes access with its own mutex.
+public final class CoreBridge: CoreAPI, @unchecked Sendable {
+    private let handle: OpaquePointer
+
+    public init() throws {
+        guard let created = aetheryte_create() else { throw CoreBridgeError() }
+        handle = created
+    }
+
+    deinit { aetheryte_destroy(handle) }
+
+    @discardableResult
+    public func dispatch(_ intent: Intent) -> [CoreEvent] {
+        let out = Self.take(aetheryte_dispatch_json(handle, JSON.encode(intent)))
+        return JSON.decode([CoreEvent].self, from: out) ?? []
+    }
+
+    public func state() -> CoreState {
+        let out = Self.take(aetheryte_state_json(handle))
+        return JSON.decode(CoreState.self, from: out) ?? CoreState(state: "error", profile: nil)
+    }
+
+    public func login(_ request: LoginRequest) -> LoginResponse {
+        let out = Self.take(aetheryte_login_json(JSON.encode(request)))
+        return JSON.decode(LoginResponse.self, from: out)
+            ?? JSON.decode(LoginResponse.self, from: #"{"ok":false,"error":"無法解析登入回應"}"#)!
+    }
+
+    public func wineStatus(_ request: WineRequest) -> CallResult {
+        Self.result(Self.take(aetheryte_wine_status_json(JSON.encode(request))))
+    }
+
+    public func installWine(
+        _ request: WineRequest,
+        progress: @escaping @Sendable (InstallProgress) -> Void
+    ) -> CallResult {
+        let out = Self.withSink({ json in
+            if let event = JSON.decode(InstallProgress.self, from: json) { progress(event) }
+        }) { callback, context in
+            aetheryte_wine_install_json(JSON.encode(request), callback, context)
+        }
+        return Self.result(out)
+    }
+
+    public func runGame(
+        _ request: GameRunRequest,
+        started: @escaping @Sendable (UInt32) -> Void
+    ) -> CallResult {
+        struct Started: Decodable { let pid: UInt32 }
+        let out = Self.withSink({ json in
+            if let event = JSON.decode(Started.self, from: json) { started(event.pid) }
+        }) { callback, context in
+            aetheryte_run_game_json(JSON.encode(request), callback, context)
+        }
+        return Self.result(out)
+    }
+
+    private final class Sink {
+        let handler: (String) -> Void
+        init(_ handler: @escaping (String) -> Void) { self.handler = handler }
+    }
+
+    /// Passes a retained Swift closure through the C `void *context` for the call's duration.
+    private static func withSink(
+        _ handler: @escaping (String) -> Void,
+        _ call: (AetheryteEventFn, UnsafeMutableRawPointer) -> UnsafeMutablePointer<CChar>?
+    ) -> String {
+        let context = Unmanaged.passRetained(Sink(handler)).toOpaque()
+        defer { Unmanaged<Sink>.fromOpaque(context).release() }
+        let callback: AetheryteEventFn = { json, context in
+            guard let json, let context else { return }
+            Unmanaged<Sink>.fromOpaque(context).takeUnretainedValue().handler(String(cString: json))
+        }
+        return take(call(callback, context))
+    }
+
+    private static func result(_ text: String) -> CallResult {
+        JSON.decode(CallResult.self, from: text)
+            ?? JSON.decode(CallResult.self, from: #"{"ok":false,"error":"無法解析核心回應"}"#)!
+    }
+
+    private static func take(_ ptr: UnsafeMutablePointer<CChar>?) -> String {
+        guard let ptr else { return "" }
+        defer { aetheryte_free_string(ptr) }
+        return String(cString: ptr)
+    }
+}

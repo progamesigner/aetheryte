@@ -1,0 +1,546 @@
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use reqwest::blocking::Client;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+use crate::runtime::MacArch;
+
+const RELEASE_BASE: &str = "https://github.com/PlusoneChiang/ffxiv-wine/releases/download";
+const RUNTIME_MARKER: &str = ".aetheryte-runtime";
+const PREFIX_MARKER: &str = ".aetheryte-prefix";
+const MIN_ARM64EC_MACOS: u32 = 27;
+
+/// A pinned Wine build; `sha256` and `size` come from the GitHub release metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WineBuild {
+    pub tag: &'static str,
+    pub archive: &'static str,
+    pub sha256: &'static str,
+    pub size: u64,
+    pub windows_dir: &'static str,
+}
+
+const X86_64_BUILD: WineBuild = WineBuild {
+    tag: "v2026.12.12",
+    archive: "ffxiv-wine-11.23-x86_64-v2026.12.12.tar.xz",
+    sha256: "f606190d949987384975de7f909864ce38b437d96f2c7b1aa0d5af420fa93221",
+    size: 97_597_056,
+    windows_dir: "lib/wine/x86_64-windows",
+};
+
+const ARM64EC_BUILD: WineBuild = WineBuild {
+    tag: "v2026.12.12",
+    archive: "ffxiv-wine-11.23-ARM64EC-v2026.12.12.tar.xz",
+    sha256: "ce2774edcb17c8965d8a4aeef5754144b219ae1f57d1d34887131399d3bdd050",
+    size: 83_456_112,
+    windows_dir: "lib/wine/aarch64-windows",
+};
+
+impl WineBuild {
+    pub fn for_arch(arch: MacArch) -> &'static WineBuild {
+        match arch {
+            MacArch::X86_64Rosetta => &X86_64_BUILD,
+            MacArch::Arm64Fex => &ARM64EC_BUILD,
+        }
+    }
+
+    pub fn url(&self) -> String {
+        format!("{RELEASE_BASE}/{}/{}", self.tag, self.archive)
+    }
+}
+
+/// Where one installation keeps its runtime and prefix under the app data folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WineLayout {
+    pub root: PathBuf,
+    pub prefix: PathBuf,
+    staging: PathBuf,
+}
+
+impl WineLayout {
+    pub fn new(data_dir: &Path) -> Self {
+        Self {
+            root: data_dir.join("wine"),
+            prefix: data_dir.join("wineprefix"),
+            staging: data_dir.join(".staging"),
+        }
+    }
+
+    pub fn runtime_ready(&self, build: &WineBuild) -> bool {
+        self.root.join("bin/wine").is_file()
+            && self.root.join("bin/wineserver").is_file()
+            && self.root.join(build.windows_dir).join("ntdll.dll").is_file()
+            && read_marker(&self.root.join(RUNTIME_MARKER)) == Some(build.archive)
+    }
+
+    pub fn prefix_ready(&self, build: &WineBuild) -> bool {
+        self.prefix.join("drive_c/windows/system32").is_dir()
+            && read_marker(&self.prefix.join(PREFIX_MARKER)) == Some(build.archive)
+    }
+
+    /// A command for a program inside the runtime with the environment the game needs.
+    pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+        let lib = self.root.join("lib");
+        let mut cmd = Command::new(self.root.join("bin/wine"));
+        cmd.arg(program)
+            .env("WINEPREFIX", &self.prefix)
+            .env("WINEDLLPATH", lib.join("wine"))
+            .env("DYLD_FALLBACK_LIBRARY_PATH", &lib)
+            .env("GST_PLUGIN_PATH", lib.join("gstreamer-1.0"))
+            .env("GST_PLUGIN_SYSTEM_PATH_1_0", "")
+            .env("GST_PLUGIN_SCANNER_1_0", "")
+            .env("GST_REGISTRY_FORK", "no")
+            .env("WINEMSYNC", "1")
+            .env("WINEDEBUG", "-all")
+            .env("LANG", "en_US")
+            .env("MVK_ALLOW_METAL_FENCES", "1")
+            .env("MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE", "1")
+            .env("MVK_CONFIG_RESUME_LOST_DEVICE", "1")
+            .env("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "1")
+            .env("MVK_CONFIG_LOG_LEVEL", "mvk_error")
+            .env("DXMT_ENABLE_NVEXT", "1");
+        cmd
+    }
+
+    /// Blocks until every Wine process in the prefix has exited and the registry is saved.
+    pub fn wait_server(&self, timeout: Duration) -> Result<(), WineError> {
+        let mut cmd = Command::new(self.root.join("bin/wineserver"));
+        cmd.arg("-w").env("WINEPREFIX", &self.prefix);
+        run_with_timeout(&mut cmd, timeout, "wineserver -w")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostSupport {
+    Supported,
+    RosettaMissing,
+    MacosTooOld,
+    UnsupportedHost,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WineStatus {
+    pub host: HostSupport,
+    pub runtime_ready: bool,
+    pub prefix_ready: bool,
+    pub archive: &'static str,
+    pub download_bytes: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct WineRequest {
+    pub data_dir: PathBuf,
+    #[serde(default)]
+    pub arch: MacArch,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum InstallProgress {
+    Downloading { downloaded: u64, total: u64 },
+    Extracting,
+    BootingPrefix,
+}
+
+#[derive(Debug, Error)]
+pub enum WineError {
+    #[error("Rosetta 2 is required for the x86_64 runtime")]
+    RosettaMissing,
+    #[error("the ARM64EC runtime requires macOS {MIN_ARM64EC_MACOS} or later")]
+    MacosTooOld,
+    #[error("Wine runtimes are only supported on macOS")]
+    UnsupportedHost,
+    #[error("download failed: {0}")]
+    Download(String),
+    #[error("archive checksum mismatch (expected {expected}, got {actual})")]
+    Checksum { expected: String, actual: String },
+    #[error("archive size mismatch (expected {expected} bytes, got {actual})")]
+    Size { expected: u64, actual: u64 },
+    #[error("archive does not contain a usable Wine runtime")]
+    InvalidArchive,
+    #[error("{0} failed: {1}")]
+    Command(&'static str, String),
+    #[error("{0} timed out")]
+    Timeout(&'static str),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+pub fn host_support(arch: MacArch) -> HostSupport {
+    if !cfg!(target_os = "macos") {
+        return HostSupport::UnsupportedHost;
+    }
+    match arch {
+        MacArch::X86_64Rosetta if cfg!(target_arch = "aarch64") && !rosetta_available() => {
+            HostSupport::RosettaMissing
+        }
+        MacArch::X86_64Rosetta => HostSupport::Supported,
+        MacArch::Arm64Fex if !cfg!(target_arch = "aarch64") => HostSupport::UnsupportedHost,
+        MacArch::Arm64Fex => match macos_major() {
+            Some(major) if major >= MIN_ARM64EC_MACOS => HostSupport::Supported,
+            _ => HostSupport::MacosTooOld,
+        },
+    }
+}
+
+fn rosetta_available() -> bool {
+    // Running an x86_64 slice is the only check that proves translation works.
+    Command::new("/usr/bin/arch")
+        .args(["-x86_64", "/usr/bin/true"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn macos_major() -> Option<u32> {
+    let out = Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()?;
+    parse_major(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_major(version: &str) -> Option<u32> {
+    version.trim().split('.').next()?.parse().ok()
+}
+
+pub fn status(req: &WineRequest) -> WineStatus {
+    let build = WineBuild::for_arch(req.arch);
+    let layout = WineLayout::new(&req.data_dir);
+    WineStatus {
+        host: host_support(req.arch),
+        runtime_ready: layout.runtime_ready(build),
+        prefix_ready: layout.prefix_ready(build),
+        archive: build.archive,
+        download_bytes: build.size,
+    }
+}
+
+/// Downloads, verifies and unpacks the pinned runtime, then boots the prefix.
+pub fn install(
+    req: &WineRequest,
+    progress: &mut dyn FnMut(InstallProgress),
+) -> Result<(), WineError> {
+    match host_support(req.arch) {
+        HostSupport::Supported => {}
+        HostSupport::RosettaMissing => return Err(WineError::RosettaMissing),
+        HostSupport::MacosTooOld => return Err(WineError::MacosTooOld),
+        HostSupport::UnsupportedHost => return Err(WineError::UnsupportedHost),
+    }
+    let build = WineBuild::for_arch(req.arch);
+    let layout = WineLayout::new(&req.data_dir);
+
+    if !layout.runtime_ready(build) {
+        if layout.root.join("bin/wineserver").is_file() && layout.prefix.is_dir() {
+            // Never swap the runtime under a running game.
+            layout.wait_server(Duration::from_secs(30))?;
+        }
+        fs::create_dir_all(&layout.staging)?;
+        let archive = layout.staging.join(build.archive);
+        download(build, &build.url(), &archive, progress)?;
+        progress(InstallProgress::Extracting);
+        install_archive(&layout, build, &archive)?;
+        let _ = fs::remove_dir_all(&layout.staging);
+    }
+
+    if !layout.prefix_ready(build) {
+        progress(InstallProgress::BootingPrefix);
+        boot_prefix(&layout, build)?;
+    }
+    Ok(())
+}
+
+fn download(
+    build: &WineBuild,
+    url: &str,
+    dest: &Path,
+    progress: &mut dyn FnMut(InstallProgress),
+) -> Result<(), WineError> {
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .timeout(None)
+        .build()
+        .map_err(|e| WineError::Download(e.to_string()))?;
+    let resp = client
+        .get(url)
+        .send()
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| WineError::Download(e.to_string()))?;
+    write_verified(build, resp, dest, progress)
+}
+
+/// Streams `source` into `dest`, rejecting it unless its size and SHA-256 match `build`.
+fn write_verified(
+    build: &WineBuild,
+    source: impl Read,
+    dest: &Path,
+    progress: &mut dyn FnMut(InstallProgress),
+) -> Result<(), WineError> {
+    let mut source = source.take(build.size + 1);
+    let mut file = File::create(dest)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut downloaded = 0u64;
+    let mut reported = 0u64;
+    progress(InstallProgress::Downloading {
+        downloaded: 0,
+        total: build.size,
+    });
+    loop {
+        let n = source.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n])?;
+        hasher.update(&buf[..n]);
+        downloaded += n as u64;
+        if downloaded - reported >= 1 << 20 {
+            reported = downloaded;
+            progress(InstallProgress::Downloading {
+                downloaded,
+                total: build.size,
+            });
+        }
+    }
+    file.sync_all()?;
+    progress(InstallProgress::Downloading {
+        downloaded,
+        total: build.size,
+    });
+    if downloaded != build.size {
+        return Err(WineError::Size {
+            expected: build.size,
+            actual: downloaded,
+        });
+    }
+    let actual = format!("{:x}", hasher.finalize());
+    if actual != build.sha256 {
+        return Err(WineError::Checksum {
+            expected: build.sha256.into(),
+            actual,
+        });
+    }
+    Ok(())
+}
+
+fn install_archive(layout: &WineLayout, build: &WineBuild, archive: &Path) -> Result<(), WineError> {
+    let unpack = layout.staging.join("unpack");
+    let _ = fs::remove_dir_all(&unpack);
+    fs::create_dir_all(&unpack)?;
+    let mut tar = Command::new("tar");
+    tar.arg("-xJf").arg(archive).arg("-C").arg(&unpack);
+    run_with_timeout(&mut tar, Duration::from_secs(600), "tar")?;
+
+    let extracted = unpack.join("wine");
+    if !extracted.join("bin/wine").is_file()
+        || !extracted.join(build.windows_dir).join("ntdll.dll").is_file()
+    {
+        return Err(WineError::InvalidArchive);
+    }
+    fs::write(extracted.join(RUNTIME_MARKER), build.archive)?;
+
+    let old = layout.staging.join("previous");
+    if layout.root.exists() {
+        fs::rename(&layout.root, &old)?;
+    }
+    fs::rename(&extracted, &layout.root)?;
+    let _ = fs::remove_dir_all(&old);
+    Ok(())
+}
+
+fn boot_prefix(layout: &WineLayout, build: &WineBuild) -> Result<(), WineError> {
+    fs::create_dir_all(&layout.prefix)?;
+    let mut boot = layout.command("wineboot");
+    boot.arg("-u");
+    run_with_timeout(&mut boot, Duration::from_secs(600), "wineboot")?;
+    // wineboot can return before wineserver has flushed the registry.
+    layout.wait_server(Duration::from_secs(60))?;
+    if !layout.prefix.join("drive_c/windows/system32").is_dir() {
+        return Err(WineError::Command("wineboot", "prefix has no system32".into()));
+    }
+    fs::write(layout.prefix.join(PREFIX_MARKER), build.archive)?;
+    Ok(())
+}
+
+fn run_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+    name: &'static str,
+) -> Result<(), WineError> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| WineError::Command(name, e.to_string()))?;
+    let mut stderr = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(s) = stderr.as_mut() {
+            let _ = s.read_to_string(&mut text);
+        }
+        text
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(WineError::Timeout(name));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let stderr = reader.join().unwrap_or_default();
+    if status.success() {
+        Ok(())
+    } else {
+        let tail: String = stderr.lines().rev().take(5).collect::<Vec<_>>().join(" | ");
+        Err(WineError::Command(name, format!("{status}: {tail}")))
+    }
+}
+
+fn read_marker(path: &Path) -> Option<&'static str> {
+    let text = fs::read_to_string(path).ok()?;
+    [X86_64_BUILD.archive, ARM64EC_BUILD.archive]
+        .into_iter()
+        .find(|archive| text.trim() == *archive)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_build(content: &[u8]) -> WineBuild {
+        WineBuild {
+            tag: "test",
+            archive: X86_64_BUILD.archive,
+            sha256: Box::leak(format!("{:x}", Sha256::digest(content)).into_boxed_str()),
+            size: content.len() as u64,
+            windows_dir: X86_64_BUILD.windows_dir,
+        }
+    }
+
+    #[test]
+    fn pins_one_release_for_both_architectures() {
+        let x86 = WineBuild::for_arch(MacArch::X86_64Rosetta);
+        let arm = WineBuild::for_arch(MacArch::Arm64Fex);
+        assert_eq!(x86.tag, arm.tag);
+        assert!(x86.url().ends_with("/v2026.12.12/ffxiv-wine-11.23-x86_64-v2026.12.12.tar.xz"));
+        assert_eq!(arm.windows_dir, "lib/wine/aarch64-windows");
+        assert!([x86.sha256, arm.sha256].iter().all(|h| h.len() == 64));
+    }
+
+    #[test]
+    fn accepts_only_exact_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("a.tar.xz");
+        let good = b"pinned archive bytes".to_vec();
+        let build = fake_build(&good);
+        let mut events = Vec::new();
+
+        write_verified(&build, good.as_slice(), &dest, &mut |p| events.push(p)).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), good);
+        assert_eq!(
+            events.last(),
+            Some(&InstallProgress::Downloading {
+                downloaded: good.len() as u64,
+                total: good.len() as u64
+            })
+        );
+
+        let mut tampered = good.clone();
+        tampered[0] ^= 1;
+        let err = write_verified(&build, tampered.as_slice(), &dest, &mut |_| {}).unwrap_err();
+        assert!(matches!(err, WineError::Checksum { .. }));
+
+        let mut longer = good.clone();
+        longer.push(0);
+        let err = write_verified(&build, longer.as_slice(), &dest, &mut |_| {}).unwrap_err();
+        assert!(matches!(err, WineError::Size { .. }));
+
+        let err = write_verified(&build, &good[1..], &dest, &mut |_| {}).unwrap_err();
+        assert!(matches!(err, WineError::Size { .. }));
+    }
+
+    #[test]
+    fn installs_archive_and_replaces_previous_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let ntdll = src.join("wine").join(X86_64_BUILD.windows_dir);
+        fs::create_dir_all(&ntdll).unwrap();
+        fs::create_dir_all(src.join("wine/bin")).unwrap();
+        for f in ["bin/wine", "bin/wineserver"] {
+            fs::write(src.join("wine").join(f), "#!/bin/sh\n").unwrap();
+        }
+        fs::write(ntdll.join("ntdll.dll"), "dll").unwrap();
+        let archive = dir.path().join("w.tar.xz");
+        let ok = Command::new("tar")
+            .arg("-cJf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&src)
+            .arg("wine")
+            .status()
+            .unwrap();
+        assert!(ok.success());
+
+        let data = dir.path().join("data");
+        let layout = WineLayout::new(&data);
+        fs::create_dir_all(layout.root.join("bin")).unwrap();
+        fs::write(layout.root.join("stale"), "old").unwrap();
+        fs::create_dir_all(&layout.staging).unwrap();
+        assert!(!layout.runtime_ready(&X86_64_BUILD));
+
+        install_archive(&layout, &X86_64_BUILD, &archive).unwrap();
+        assert!(layout.runtime_ready(&X86_64_BUILD));
+        assert!(!layout.runtime_ready(&ARM64EC_BUILD));
+        assert!(!layout.root.join("stale").exists());
+    }
+
+    #[test]
+    fn rejects_archive_without_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src/other");
+        fs::create_dir_all(&src).unwrap();
+        let archive = dir.path().join("w.tar.xz");
+        Command::new("tar")
+            .arg("-cJf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(dir.path().join("src"))
+            .arg("other")
+            .status()
+            .unwrap();
+        let layout = WineLayout::new(&dir.path().join("data"));
+        fs::create_dir_all(&layout.staging).unwrap();
+        let err = install_archive(&layout, &X86_64_BUILD, &archive).unwrap_err();
+        assert!(matches!(err, WineError::InvalidArchive));
+        assert!(!layout.root.exists());
+    }
+
+    #[test]
+    fn parses_macos_major_version() {
+        assert_eq!(parse_major("27.0\n"), Some(27));
+        assert_eq!(parse_major("26.7.1"), Some(26));
+        assert_eq!(parse_major(""), None);
+    }
+
+    #[test]
+    fn non_macos_hosts_are_unsupported() {
+        if !cfg!(target_os = "macos") {
+            assert_eq!(host_support(MacArch::X86_64Rosetta), HostSupport::UnsupportedHost);
+            assert_eq!(host_support(MacArch::Arm64Fex), HostSupport::UnsupportedHost);
+        }
+    }
+}

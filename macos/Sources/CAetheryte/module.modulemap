@@ -1,0 +1,10 @@
+module CAetheryte {
+    header "../../../ffi/include/aetheryte.h"
+    link "aetheryte_ffi"
+    // The Rust static library pulls these in through reqwest and rustls.
+    link framework "SystemConfiguration"
+    link framework "CoreFoundation"
+    link framework "Security"
+    link "iconv"
+    export *
+}
