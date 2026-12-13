@@ -7,7 +7,7 @@ repo=$(dirname "$here")
 config=${CONFIGURATION:-release}
 app="$here/dist/Aetheryte.app"
 # Keep the Rust objects (ring's C code included) on the same floor as Package.swift.
-export MACOSX_DEPLOYMENT_TARGET=14.0
+export MACOSX_DEPLOYMENT_TARGET=15.0
 
 cargo build --manifest-path "$repo/Cargo.toml" -p aetheryte-ffi --release
 mkdir -p "$here/.ffi/lib"

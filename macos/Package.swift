@@ -6,7 +6,7 @@ let ffiLibDir = Context.packageDirectory + "/.ffi/lib"
 
 let package = Package(
     name: "Aetheryte",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS("15.0")],
     products: [.executable(name: "Aetheryte", targets: ["Aetheryte"])],
     targets: [
         .systemLibrary(name: "CAetheryte", path: "Sources/CAetheryte"),
