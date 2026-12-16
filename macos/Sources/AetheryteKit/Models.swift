@@ -157,8 +157,13 @@ public struct GameRunRequest: Encodable, Sendable {
 public struct PatchRequest: Encodable, Sendable {
     public var region = "taiwan"
     public var gameDir: String
+    /// Allows installing the whole game into an empty folder, or resuming such an install.
+    public var installGame = false
 
-    public init(gameDir: String) { self.gameDir = gameDir }
+    public init(gameDir: String, installGame: Bool = false) {
+        self.gameDir = gameDir
+        self.installGame = installGame
+    }
 }
 
 /// `stage` is checking, downloading or applying; byte counts cover the whole update.
@@ -169,6 +174,8 @@ public struct PatchProgress: Decodable, Equatable, Sendable {
     public let name: String?
     public let downloaded: Int64?
     public let total: Int64?
+    public let bytesPerSecond: Int64?
+    public let etaSeconds: Int64?
 }
 
 public struct PatchCheck: Decodable, Equatable, Sendable {
@@ -179,6 +186,16 @@ public struct PatchCheck: Decodable, Equatable, Sendable {
     public let needsPatch: Bool
     public let installed: Installed
     public let totalBytes: Int64
+    /// installed, empty or installing; empty and installing wait for the user to install.
+    public let state: String?
+    public let installedBytes: Int64?
+}
+
+/// What installing the game into the chosen folder takes, shown before the user agrees.
+public struct InstallOffer: Equatable, Sendable {
+    public let resume: Bool
+    public let downloadBytes: Int64
+    public let installedBytes: Int64
 }
 
 public struct PatchCheckResult: Decodable, Sendable {
@@ -266,6 +283,8 @@ public protocol CoreAPI: Sendable {
     func syncPush(_ spec: SyncSpec) -> SyncResult
     func syncResolve(_ spec: SyncSpec, choices: [String: SyncSide]) -> SyncResult
     func patchCheck(_ request: PatchRequest) -> PatchCheckResult
+    /// The folder to suggest when none is set: the platform's equivalent of the official one.
+    func defaultGameDir() -> String?
     func installPatch(_ request: PatchRequest, progress: @escaping @Sendable (PatchProgress) -> Void) -> CallResult
 }
 

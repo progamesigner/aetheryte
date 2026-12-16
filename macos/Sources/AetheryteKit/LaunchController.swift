@@ -7,6 +7,8 @@ public final class LaunchController: ObservableObject {
         case checkingRuntime
         case installingRuntime
         case checkingUpdate
+        /// The folder is empty or holds an unfinished install; installing waits for the user.
+        case awaitingInstall(InstallOffer)
         case patching
         case syncing
         case ready
@@ -71,7 +73,7 @@ public final class LaunchController: ObservableObject {
         self.dataDir = dataDir
         self.profilesDir = profilesDir
         self.machine = machine
-        gameDir = defaults.string(forKey: Self.gameDirKey) ?? ""
+        gameDir = defaults.string(forKey: Self.gameDirKey) ?? core.defaultGameDir() ?? ""
         syncDir = defaults.string(forKey: Self.syncDirKey) ?? ""
         arch = defaults.string(forKey: Self.archKey).flatMap(MacArch.init(rawValue:)) ?? .x86_64Rosetta
     }
@@ -84,7 +86,7 @@ public final class LaunchController: ObservableObject {
 
     public var canChangeSettings: Bool {
         switch phase {
-        case .ready, .failed, .conflict(_, afterGame: false): true
+        case .ready, .failed, .awaitingInstall, .conflict(_, afterGame: false): true
         default: false
         }
     }
@@ -103,7 +105,7 @@ public final class LaunchController: ObservableObject {
     /// CLI arguments and `aetheryte://` URLs go to the core unparsed.
     public func start(arguments: [String]) {
         switch phase {
-        case .gameRunning, .loggingIn, .syncing, .conflict(_, afterGame: true): return
+        case .patching, .gameRunning, .loggingIn, .syncing, .conflict(_, afterGame: true): return
         default: break
         }
         self.arguments = arguments
@@ -188,21 +190,48 @@ public final class LaunchController: ObservableObject {
             return updateFailed(kind: "network", checked.error)
         }
         gameVersion = check.installed.game
+        if let state = check.state, state != "installed" {
+            phase = .awaitingInstall(InstallOffer(
+                resume: state == "installing", downloadBytes: check.totalBytes,
+                installedBytes: check.installedBytes ?? 0))
+            return
+        }
         core.dispatch(.updateChecked(needsPatch: check.needsPatch))
         if check.needsPatch {
-            phase = .patching
-            let installed = await Self.background {
-                core.installPatch(request) { event in
-                    Task { @MainActor in self.patchProgress = event }
-                }
-            }
-            patchProgress = nil
-            guard installed.ok else { return updateFailed(kind: "patch", installed.error) }
-            core.dispatch(.patchFinished)
-            let after = await Self.background { core.patchCheck(request) }
-            gameVersion = after.result?.installed.game ?? gameVersion
+            guard await patch(request) else { return }
         }
         await pullSettings()
+    }
+
+    /// Installs the whole game after the user agreed to the offer, then continues to login.
+    public func installGame() {
+        guard case .awaitingInstall = phase else { return }
+        core.dispatch(.updateChecked(needsPatch: true))
+        let request = PatchRequest(gameDir: gameDir, installGame: true)
+        Task {
+            guard await patch(request) else { return }
+            await pullSettings()
+        }
+    }
+
+    /// Updates or installs the game with progress; false once a failure has been reported.
+    private func patch(_ request: PatchRequest) async -> Bool {
+        phase = .patching
+        let core = core
+        let installed = await Self.background {
+            core.installPatch(request) { event in
+                Task { @MainActor in self.patchProgress = event }
+            }
+        }
+        patchProgress = nil
+        guard installed.ok else {
+            updateFailed(kind: "patch", installed.error)
+            return false
+        }
+        core.dispatch(.patchFinished)
+        let after = await Self.background { core.patchCheck(PatchRequest(gameDir: request.gameDir)) }
+        gameVersion = after.result?.installed.game ?? gameVersion
+        return true
     }
 
     /// Leaves the core in CheckingUpdate so Retry can run the whole preparation again.

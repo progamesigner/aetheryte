@@ -18,6 +18,8 @@ final class FakeCore: CoreAPI, @unchecked Sendable {
     var checkReplies = [#"{"ok":true,"result":{"needs_patch":false,"installed":{"game":"2026.11.05.0000.0000"},"patches":[],"total_bytes":0}}"#]
     var installReply = #"{"ok":true}"#
     var patchCalls: [String] = []
+    var installGames: [Bool] = []
+    var defaultDir: String?
     var syncCalls: [String] = []
     var lastSpec: SyncSpec?
     var lastChoices: [String: SyncSide]?
@@ -70,8 +72,11 @@ final class FakeCore: CoreAPI, @unchecked Sendable {
         return JSON.decode(PatchCheckResult.self, from: reply)!
     }
 
+    func defaultGameDir() -> String? { defaultDir }
+
     func installPatch(_ request: PatchRequest, progress: @escaping @Sendable (PatchProgress) -> Void) -> CallResult {
         patchCalls.append("install")
+        installGames.append(request.installGame)
         progress(JSON.decode(PatchProgress.self, from:
             #"{"stage":"downloading","index":0,"count":1,"name":"D.patch","downloaded":5,"total":10}"#)!)
         return JSON.decode(CallResult.self, from: installReply)!
@@ -181,6 +186,48 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertEqual(core.syncCalls, ["pull"])
         XCTAssertEqual(controller.gameVersion, "2026.11.05.0000.0000")
         XCTAssertEqual(Array(core.intents.suffix(2)), [.updateChecked(needsPatch: true), .patchFinished])
+    }
+
+    func testOffersToInstallIntoAnEmptyFolderAndInstallsOnlyWhenAsked() async throws {
+        let core = FakeCore()
+        core.checkReplies = [
+            #"{"ok":true,"result":{"state":"empty","needs_patch":true,"installed":{},"patches":[],"total_bytes":100,"installed_bytes":200}}"#,
+            #"{"ok":true,"result":{"state":"installed","needs_patch":false,"installed":{"game":"2026.11.05.0000.0000"},"patches":[],"total_bytes":0,"installed_bytes":0}}"#,
+        ]
+        let controller = makeController(core, gameDir: try gameDir(), syncDir: "/sync")
+        controller.start(arguments: [])
+        await waitFor { if case .awaitingInstall = controller.phase { true } else { false } }
+        XCTAssertEqual(
+            controller.phase,
+            .awaitingInstall(InstallOffer(resume: false, downloadBytes: 100, installedBytes: 200)))
+        XCTAssertFalse(controller.canLogin)
+        XCTAssertTrue(controller.canChangeSettings)
+        XCTAssertEqual(core.patchCalls, ["check"])
+        XCTAssertFalse(core.intents.contains(.updateChecked(needsPatch: true)))
+
+        controller.installGame()
+        await waitFor { controller.phase == .ready }
+        XCTAssertEqual(core.patchCalls, ["check", "install", "check"])
+        XCTAssertEqual(core.installGames, [true])
+        XCTAssertEqual(controller.gameVersion, "2026.11.05.0000.0000")
+        XCTAssertEqual(Array(core.intents.suffix(2)), [.updateChecked(needsPatch: true), .patchFinished])
+    }
+
+    func testSuggestsTheDefaultFolderOnlyWhenNoneIsSaved() {
+        UserDefaults.standard.removePersistentDomain(forName: "aetheryte-tests")
+        let defaults = UserDefaults(suiteName: "aetheryte-tests")!
+        let core = FakeCore()
+        core.defaultDir = "/Users/ada/Library/Application Support/FINAL FANTASY XIV TC"
+        let make = {
+            LaunchController(
+                core: core, defaults: defaults,
+                dataDir: URL(fileURLWithPath: "/tmp/aetheryte-data"),
+                profilesDir: URL(fileURLWithPath: "/tmp/profiles"))
+        }
+        XCTAssertEqual(make().gameDir, core.defaultDir)
+        defaults.set("/Games/FFXIV", forKey: "gameDir")
+        XCTAssertEqual(make().gameDir, "/Games/FFXIV")
+        UserDefaults.standard.removePersistentDomain(forName: "aetheryte-tests")
     }
 
     func testFailedUpdateBlocksLoginUntilRetrySucceeds() async throws {

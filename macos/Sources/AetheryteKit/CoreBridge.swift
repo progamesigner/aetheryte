@@ -80,6 +80,12 @@ public final class CoreBridge: CoreAPI, @unchecked Sendable {
             ?? JSON.decode(PatchCheckResult.self, from: #"{"ok":false,"error":"無法解析版本檢查回應"}"#)!
     }
 
+    public func defaultGameDir() -> String? {
+        struct Reply: Decodable { let result: String? }
+        let out = Self.take(aetheryte_default_game_dir_json(#"{"region":"taiwan"}"#))
+        return JSON.decode(Reply.self, from: out)?.result
+    }
+
     public func installPatch(
         _ request: PatchRequest,
         progress: @escaping @Sendable (PatchProgress) -> Void

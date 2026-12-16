@@ -260,12 +260,18 @@ private struct StatusRow: View {
             }
         case .checkingUpdate:
             Label("正在確認遊戲版本…", systemImage: "hourglass")
+        case .awaitingInstall(let offer):
+            VStack(alignment: .leading) {
+                Text("\(controller.gameDir) 還沒有安裝遊戲。\(offer.resume ? "繼續安裝" : "安裝")需要下載 \(sizeText(offer.downloadBytes))，安裝後約佔 \(sizeText(offer.installedBytes))。")
+                Button(offer.resume ? "繼續安裝遊戲" : "安裝遊戲") { controller.installGame() }
+                    .buttonStyle(.borderedProminent)
+            }
         case .patching:
             VStack(alignment: .leading) {
                 Text(patchText)
                 if let p = controller.patchProgress, let done = p.downloaded, let total = p.total, total > 0 {
                     ProgressView(value: Double(done), total: Double(total))
-                    Text("\(done / 1_048_576) / \(total / 1_048_576) MB")
+                    Text(transferText(p, done: done, total: total))
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     ProgressView().progressViewStyle(.linear)
@@ -289,6 +295,29 @@ private struct StatusRow: View {
                 Spacer()
                 Button("重試") { controller.retry() }
             }
+        }
+    }
+
+    private func transferText(_ p: PatchProgress, done: Int64, total: Int64) -> String {
+        var text = "\(sizeText(done)) / \(sizeText(total))"
+        if let speed = p.bytesPerSecond, speed > 0 { text += "，每秒 \(sizeText(speed))" }
+        if let eta = p.etaSeconds { text += "，約還要 \(durationText(eta))" }
+        return text
+    }
+
+    /// GB above one GiB, else MB, in binary units like the Windows and Linux apps.
+    private func sizeText(_ bytes: Int64) -> String {
+        let value = Double(bytes)
+        return value >= 1_073_741_824
+            ? String(format: "%.1f GB", value / 1_073_741_824)
+            : String(format: "%.1f MB", value / 1_048_576)
+    }
+
+    private func durationText(_ seconds: Int64) -> String {
+        switch seconds {
+        case ..<60: "不到 1 分鐘"
+        case ..<3600: "\((seconds + 59) / 60) 分鐘"
+        default: "\(seconds / 3600) 小時 \(seconds % 3600 / 60) 分"
         }
     }
 
