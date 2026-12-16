@@ -108,15 +108,20 @@ extension CallResult {
     }
 }
 
+/// Keeps settings in memory so test runs leave no preference files behind.
+final class MemorySettings: SettingsStore {
+    private var values: [String: Any] = [:]
+    func string(forKey key: String) -> String? { values[key] as? String }
+    func set(_ value: Any?, forKey key: String) { values[key] = value }
+}
+
 @MainActor
 final class LaunchControllerTests: XCTestCase {
     private var finished = 0
     private var attention: [String] = []
 
     private func makeController(_ core: FakeCore, gameDir: String, syncDir: String = "") -> LaunchController {
-        // One fixed suite, emptied per test, so runs never pile up preference files.
-        UserDefaults.standard.removePersistentDomain(forName: "aetheryte-tests")
-        let defaults = UserDefaults(suiteName: "aetheryte-tests")!
+        let defaults = MemorySettings()
         defaults.set(syncDir, forKey: "syncDir")
         let controller = LaunchController(
             core: core, defaults: defaults,
@@ -134,6 +139,7 @@ final class LaunchControllerTests: XCTestCase {
 
     private func gameDir() throws -> String {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         let game = dir.appendingPathComponent("game")
         try FileManager.default.createDirectory(at: game, withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: game.appendingPathComponent("ffxiv_dx11.exe").path, contents: Data())
@@ -214,8 +220,7 @@ final class LaunchControllerTests: XCTestCase {
     }
 
     func testSuggestsTheDefaultFolderOnlyWhenNoneIsSaved() {
-        UserDefaults.standard.removePersistentDomain(forName: "aetheryte-tests")
-        let defaults = UserDefaults(suiteName: "aetheryte-tests")!
+        let defaults = MemorySettings()
         let core = FakeCore()
         core.defaultDir = "/Users/ada/Library/Application Support/FINAL FANTASY XIV TC"
         let make = {
@@ -227,7 +232,6 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertEqual(make().gameDir, core.defaultDir)
         defaults.set("/Games/FFXIV", forKey: "gameDir")
         XCTAssertEqual(make().gameDir, "/Games/FFXIV")
-        UserDefaults.standard.removePersistentDomain(forName: "aetheryte-tests")
     }
 
     func testFailedUpdateBlocksLoginUntilRetrySucceeds() async throws {

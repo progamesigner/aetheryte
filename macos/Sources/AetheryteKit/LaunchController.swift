@@ -1,5 +1,13 @@
 import Foundation
 
+/// Where the launcher keeps its settings; tests pass one that never touches the disk.
+public protocol SettingsStore {
+    func string(forKey key: String) -> String?
+    func set(_ value: Any?, forKey key: String)
+}
+
+extension UserDefaults: SettingsStore {}
+
 /// Drives the macOS launch flow; the view only renders its published state.
 @MainActor
 public final class LaunchController: ObservableObject {
@@ -53,7 +61,7 @@ public final class LaunchController: ObservableObject {
     public var onAttention: ((String) -> Void)?
 
     private let core: CoreAPI
-    private let defaults: UserDefaults
+    private let defaults: SettingsStore
     private let dataDir: URL
     private let profilesDir: URL
     private let machine: String
@@ -65,7 +73,7 @@ public final class LaunchController: ObservableObject {
     private static let archKey = "wineArch"
 
     public init(
-        core: CoreAPI, defaults: UserDefaults = .standard, dataDir: URL, profilesDir: URL,
+        core: CoreAPI, defaults: SettingsStore = UserDefaults.standard, dataDir: URL, profilesDir: URL,
         machine: String = "Mac"
     ) {
         self.core = core
