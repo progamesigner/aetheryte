@@ -7,6 +7,7 @@ use aetheryte_core::launch::{self, LaunchSpec};
 use aetheryte_core::machine::StateMachine;
 use aetheryte_core::patch::{self, PatchRequest};
 use aetheryte_core::protocol::{ErrorKind, Event, Intent};
+use aetheryte_core::region::Region;
 use aetheryte_core::sync::{self, Side, SyncOutcome, SyncSpec};
 use aetheryte_core::wine::{self, WineRequest};
 use serde::Deserialize;
@@ -308,6 +309,28 @@ pub unsafe extern "C" fn aetheryte_patch_check_json(request_json: *const c_char)
     into_c_string(payload.to_string())
 }
 
+#[derive(Deserialize)]
+struct RegionRequest {
+    #[serde(default)]
+    region: Region,
+}
+
+/// The folder to suggest for a new installation: `{"ok":true,"result":"<path>"|null}`.
+///
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aetheryte_default_game_dir_json(
+    request_json: *const c_char,
+) -> *mut c_char {
+    let payload = match parse_request::<RegionRequest>(request_json) {
+        Ok(req) => json!({ "ok": true, "result": req.region.default_install_dir() }),
+        Err(err) => json!({ "ok": false, "error": err }),
+    };
+    into_c_string(payload.to_string())
+}
+
 /// Downloads and applies every pending patch; blocks until done, emitting progress events.
 ///
 /// # Safety
@@ -481,6 +504,10 @@ mod tests {
             aetheryte_patch_install_json(global.as_ptr(), None, std::ptr::null_mut())
         });
         let bad = take(unsafe { aetheryte_patch_check_json(std::ptr::null()) });
+        let taiwan = CString::new(r#"{"region":"taiwan"}"#).unwrap();
+        let default_dir = take(unsafe { aetheryte_default_game_dir_json(taiwan.as_ptr()) });
+        let other = CString::new(r#"{"region":"global"}"#).unwrap();
+        let no_default = take(unsafe { aetheryte_default_game_dir_json(other.as_ptr()) });
         std::fs::remove_dir_all(&dir).unwrap();
 
         assert_eq!(checked["ok"], false);
@@ -493,6 +520,9 @@ mod tests {
         assert_eq!(installed["ok"], false);
         assert!(installed["error"].as_str().unwrap().contains("Global"));
         assert_eq!(bad["ok"], false);
+        let default_dir = default_dir["result"].as_str().unwrap();
+        assert!(default_dir.ends_with("FINAL FANTASY XIV TC"));
+        assert_eq!(no_default["result"], serde_json::Value::Null);
     }
 
     #[test]

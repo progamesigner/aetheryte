@@ -2,9 +2,12 @@
 //! real installation.
 //!
 //! ```text
-//! cargo run -p aetheryte-core --example fake_patch_server -- <empty or fake game folder>
+//! cargo run -p aetheryte-core --example fake_patch_server -- [<empty or fake game folder>]
 //!     [--fresh] [--port 47800] [--rate <MiB per second, default 2>] [--self-test]
 //! ```
+//!
+//! Without a folder it uses the default install folder the app suggests, such as
+//! `%LOCALAPPDATA%\FINAL FANTASY XIV TC` on Windows.
 //!
 //! It turns the folder into a fake installation (version files at old versions and a placeholder
 //! `game/ffxiv_dx11.exe`), writes `.aetheryte/patch-server` so Aetheryte checks and downloads
@@ -65,8 +68,9 @@ fn main() {
             other => panic!("unexpected argument {other}"),
         }
     }
-    let game_dir =
-        game_dir.expect("usage: fake_patch_server <game folder> [--port N] [--rate MiB/s]");
+    let game_dir = game_dir
+        .or_else(|| aetheryte_core::region::Region::Taiwan.default_install_dir())
+        .expect("usage: fake_patch_server [<game folder>] [--fresh] [--port N] [--rate MiB/s]");
     let game_dir = std::path::absolute(game_dir).unwrap();
 
     let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind 127.0.0.1");
