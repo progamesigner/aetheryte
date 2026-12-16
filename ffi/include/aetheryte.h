@@ -24,6 +24,10 @@ char *aetheryte_launch_game_json(const char *request_json);
 char *aetheryte_wine_status_json(const char *request_json);
 char *aetheryte_wine_install_json(const char *request_json, AetheryteEventFn on_progress, void *context);
 char *aetheryte_run_game_json(const char *request_json, AetheryteEventFn on_event, void *context);
+/* Sync replies are {"ok":true,"result":{"outcome":...}} or {"ok":false,"error":...}. */
+char *aetheryte_sync_pull_json(const char *request_json);
+char *aetheryte_sync_push_json(const char *request_json);
+char *aetheryte_sync_resolve_json(const char *request_json);
 void aetheryte_free_string(char *ptr);
 
 #ifdef __cplusplus

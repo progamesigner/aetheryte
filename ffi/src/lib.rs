@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::Mutex;
 
@@ -5,7 +6,9 @@ use aetheryte_core::auth::{self, LoginCredentials};
 use aetheryte_core::launch::{self, LaunchSpec};
 use aetheryte_core::machine::StateMachine;
 use aetheryte_core::protocol::{ErrorKind, Event, Intent};
+use aetheryte_core::sync::{self, Side, SyncOutcome, SyncSpec};
 use aetheryte_core::wine::{self, WineRequest};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -248,6 +251,44 @@ pub extern "C" fn aetheryte_run_game_json(
     into_c_string(payload.to_string())
 }
 
+#[derive(Deserialize)]
+struct ResolveRequest {
+    #[serde(flatten)]
+    spec: SyncSpec,
+    choices: BTreeMap<String, Side>,
+}
+
+fn sync_reply<T: DeserializeOwned>(
+    request_json: *const c_char,
+    run: impl FnOnce(T) -> sync::Result<SyncOutcome>,
+) -> *mut c_char {
+    let payload = match parse_request::<T>(request_json) {
+        Ok(req) => match run(req) {
+            Ok(result) => json!({ "ok": true, "result": result }),
+            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+        },
+        Err(err) => json!({ "ok": false, "error": err }),
+    };
+    into_c_string(payload.to_string())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aetheryte_sync_pull_json(request_json: *const c_char) -> *mut c_char {
+    sync_reply(request_json, |spec: SyncSpec| sync::pull(&spec))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aetheryte_sync_push_json(request_json: *const c_char) -> *mut c_char {
+    sync_reply(request_json, |spec: SyncSpec| sync::push(&spec))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aetheryte_sync_resolve_json(request_json: *const c_char) -> *mut c_char {
+    sync_reply(request_json, |req: ResolveRequest| {
+        sync::resolve(&req.spec, &req.choices)
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn aetheryte_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
@@ -318,5 +359,43 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(out["ok"], false);
         assert_eq!(out["error"], "Wine runtime is not installed");
+    }
+
+    #[test]
+    fn syncs_between_two_profiles_over_c_abi() {
+        let root = std::env::temp_dir().join(format!("aetheryte-ffi-sync-{}", std::process::id()));
+        let spec = |name: &str| {
+            json!({
+                "user_path": root.join(name).join("ffxivConfig"),
+                "store": root.join("store"),
+                "profile": "main",
+                "state_file": root.join(name).join("state.json"),
+                "machine": name,
+            })
+        };
+        let call = |f: extern "C" fn(*const c_char) -> *mut c_char, req: Value| {
+            let req = CString::new(req.to_string()).unwrap();
+            take(f(req.as_ptr()))
+        };
+        std::fs::create_dir_all(root.join("a/ffxivConfig")).unwrap();
+        std::fs::write(root.join("a/ffxivConfig/MACROSYS.DAT"), "a").unwrap();
+        std::fs::create_dir_all(root.join("b/ffxivConfig")).unwrap();
+        std::fs::write(root.join("b/ffxivConfig/MACROSYS.DAT"), "b").unwrap();
+
+        let pushed = call(aetheryte_sync_push_json, spec("a"));
+        let conflict = call(aetheryte_sync_pull_json, spec("b"));
+        let mut resolve = spec("b");
+        resolve["choices"] = json!({ "MACROSYS.DAT": "remote" });
+        let resolved = call(aetheryte_sync_resolve_json, resolve);
+        let after = std::fs::read_to_string(root.join("b/ffxivConfig/MACROSYS.DAT")).unwrap();
+        let bad = call(aetheryte_sync_push_json, json!({}));
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(pushed["result"]["outcome"], "pushed");
+        assert_eq!(conflict["result"]["outcome"], "conflict");
+        assert_eq!(conflict["result"]["files"][0]["path"], "MACROSYS.DAT");
+        assert_eq!(resolved["result"]["outcome"], "pushed");
+        assert_eq!(after, "a");
+        assert_eq!(bad["ok"], false);
     }
 }
