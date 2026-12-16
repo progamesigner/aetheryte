@@ -43,8 +43,11 @@ pub extern "C" fn aetheryte_create() -> *mut AetheryteHandle {
     }))
 }
 
+/// # Safety
+///
+/// `handle` must be null or a live handle from `aetheryte_create`; it is invalid afterwards.
 #[unsafe(no_mangle)]
-pub extern "C" fn aetheryte_destroy(handle: *mut AetheryteHandle) {
+pub unsafe extern "C" fn aetheryte_destroy(handle: *mut AetheryteHandle) {
     if !handle.is_null() {
         unsafe {
             drop(Box::from_raw(handle));
@@ -52,8 +55,11 @@ pub extern "C" fn aetheryte_destroy(handle: *mut AetheryteHandle) {
     }
 }
 
+/// # Safety
+///
+/// `handle` must be null or a live handle from `aetheryte_create`.
 #[unsafe(no_mangle)]
-pub extern "C" fn aetheryte_state_json(handle: *mut AetheryteHandle) -> *mut c_char {
+pub unsafe extern "C" fn aetheryte_state_json(handle: *mut AetheryteHandle) -> *mut c_char {
     if handle.is_null() {
         return into_c_string(json!({ "error": "null handle" }).to_string());
     }
@@ -68,8 +74,12 @@ pub extern "C" fn aetheryte_state_json(handle: *mut AetheryteHandle) -> *mut c_c
     into_c_string(payload.to_string())
 }
 
+/// # Safety
+///
+/// `handle` must be null or a live handle from `aetheryte_create`.
+/// `intent_json` must be null or a NUL-terminated string that stays valid during the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn aetheryte_dispatch_json(
+pub unsafe extern "C" fn aetheryte_dispatch_json(
     handle: *mut AetheryteHandle,
     intent_json: *const c_char,
 ) -> *mut c_char {
@@ -124,8 +134,11 @@ pub extern "C" fn aetheryte_dispatch_json(
     into_c_string(serde_json::to_string(&events).unwrap_or_else(|_| "[]".into()))
 }
 
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn aetheryte_login_json(request_json: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn aetheryte_login_json(request_json: *const c_char) -> *mut c_char {
     let raw = match read_c_str(request_json) {
         Ok(s) => s,
         Err(msg) => return into_c_string(json!({ "ok": false, "error": msg }).to_string()),
@@ -135,7 +148,8 @@ pub extern "C" fn aetheryte_login_json(request_json: *const c_char) -> *mut c_ch
         Ok(c) => c,
         Err(err) => {
             return into_c_string(
-                json!({ "ok": false, "error": format!("invalid login request: {err}") }).to_string(),
+                json!({ "ok": false, "error": format!("invalid login request: {err}") })
+                    .to_string(),
             );
         }
     };
@@ -146,8 +160,11 @@ pub extern "C" fn aetheryte_login_json(request_json: *const c_char) -> *mut c_ch
     }
 }
 
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn aetheryte_prepare_launch_json(request_json: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn aetheryte_prepare_launch_json(request_json: *const c_char) -> *mut c_char {
     let raw = match read_c_str(request_json) {
         Ok(s) => s,
         Err(msg) => return into_c_string(json!({ "ok": false, "error": msg }).to_string()),
@@ -169,8 +186,11 @@ pub extern "C" fn aetheryte_prepare_launch_json(request_json: *const c_char) -> 
     }
 }
 
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn aetheryte_launch_game_json(request_json: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn aetheryte_launch_game_json(request_json: *const c_char) -> *mut c_char {
     let raw = match read_c_str(request_json) {
         Ok(s) => s,
         Err(msg) => return into_c_string(json!({ "ok": false, "error": msg }).to_string()),
@@ -204,8 +224,11 @@ fn emit(callback: AetheryteEventFn, context: *mut c_void, event: Value) {
     }
 }
 
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn aetheryte_wine_status_json(request_json: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn aetheryte_wine_status_json(request_json: *const c_char) -> *mut c_char {
     let payload = match parse_request::<WineRequest>(request_json) {
         Ok(req) => json!({ "ok": true, "status": wine::status(&req) }),
         Err(err) => json!({ "ok": false, "error": err }),
@@ -214,15 +237,23 @@ pub extern "C" fn aetheryte_wine_status_json(request_json: *const c_char) -> *mu
 }
 
 /// Blocks until the runtime is installed; call it off the UI thread.
+///
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn aetheryte_wine_install_json(
+pub unsafe extern "C" fn aetheryte_wine_install_json(
     request_json: *const c_char,
     on_progress: AetheryteEventFn,
     context: *mut c_void,
 ) -> *mut c_char {
     let payload = match parse_request::<WineRequest>(request_json) {
         Ok(req) => match wine::install(&req, &mut |p| {
-            emit(on_progress, context, serde_json::to_value(p).unwrap_or_default())
+            emit(
+                on_progress,
+                context,
+                serde_json::to_value(p).unwrap_or_default(),
+            )
         }) {
             Ok(()) => json!({ "ok": true }),
             Err(err) => json!({ "ok": false, "error": err.to_string() }),
@@ -233,15 +264,23 @@ pub extern "C" fn aetheryte_wine_install_json(
 }
 
 /// Blocks until the game and its Wine prefix exit; emits `game_started` with the pid first.
+///
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn aetheryte_run_game_json(
+pub unsafe extern "C" fn aetheryte_run_game_json(
     request_json: *const c_char,
     on_event: AetheryteEventFn,
     context: *mut c_void,
 ) -> *mut c_char {
     let payload = match parse_request::<LaunchSpec>(request_json) {
         Ok(spec) => match launch::run_game(&spec, &mut |pid| {
-            emit(on_event, context, json!({ "type": "game_started", "pid": pid }))
+            emit(
+                on_event,
+                context,
+                json!({ "type": "game_started", "pid": pid }),
+            )
         }) {
             Ok(code) => json!({ "ok": true, "exit_code": code }),
             Err(err) => json!({ "ok": false, "error": err.to_string() }),
@@ -272,25 +311,37 @@ fn sync_reply<T: DeserializeOwned>(
     into_c_string(payload.to_string())
 }
 
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn aetheryte_sync_pull_json(request_json: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn aetheryte_sync_pull_json(request_json: *const c_char) -> *mut c_char {
     sync_reply(request_json, |spec: SyncSpec| sync::pull(&spec))
 }
 
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn aetheryte_sync_push_json(request_json: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn aetheryte_sync_push_json(request_json: *const c_char) -> *mut c_char {
     sync_reply(request_json, |spec: SyncSpec| sync::push(&spec))
 }
 
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn aetheryte_sync_resolve_json(request_json: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn aetheryte_sync_resolve_json(request_json: *const c_char) -> *mut c_char {
     sync_reply(request_json, |req: ResolveRequest| {
         sync::resolve(&req.spec, &req.choices)
     })
 }
 
+/// # Safety
+///
+/// `ptr` must be null or a string this library returned that has not been freed yet.
 #[unsafe(no_mangle)]
-pub extern "C" fn aetheryte_free_string(ptr: *mut c_char) {
+pub unsafe extern "C" fn aetheryte_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         unsafe {
             drop(CString::from_raw(ptr));
@@ -308,37 +359,47 @@ mod tests {
         assert!(!handle.is_null());
 
         let intent = CString::new(r#"{"type":"start","args":["--profile","main"]}"#).unwrap();
-        let out_ptr = aetheryte_dispatch_json(handle, intent.as_ptr());
-        let out_str = unsafe { CStr::from_ptr(out_ptr) }.to_str().unwrap().to_string();
-        aetheryte_free_string(out_ptr);
+        let out_ptr = unsafe { aetheryte_dispatch_json(handle, intent.as_ptr()) };
+        let out_str = unsafe { CStr::from_ptr(out_ptr) }
+            .to_str()
+            .unwrap()
+            .to_string();
+        unsafe { aetheryte_free_string(out_ptr) };
 
         assert!(out_str.contains("checking_update"));
         assert!(out_str.contains("main"));
 
-        let state_ptr = aetheryte_state_json(handle);
-        let state_str = unsafe { CStr::from_ptr(state_ptr) }.to_str().unwrap().to_string();
-        aetheryte_free_string(state_ptr);
+        let state_ptr = unsafe { aetheryte_state_json(handle) };
+        let state_str = unsafe { CStr::from_ptr(state_ptr) }
+            .to_str()
+            .unwrap()
+            .to_string();
+        unsafe { aetheryte_free_string(state_ptr) };
         assert!(state_str.contains("checking_update"));
 
-        aetheryte_destroy(handle);
+        unsafe { aetheryte_destroy(handle) };
     }
 
     fn take(ptr: *mut c_char) -> Value {
         let text = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap().to_string();
-        aetheryte_free_string(ptr);
+        unsafe { aetheryte_free_string(ptr) };
         serde_json::from_str(&text).unwrap()
     }
 
     #[test]
     fn reports_wine_status_and_rejects_bad_requests() {
         let req = CString::new(r#"{"data_dir":"/nonexistent","arch":"x86_64_rosetta"}"#).unwrap();
-        let out = take(aetheryte_wine_status_json(req.as_ptr()));
+        let out = take(unsafe { aetheryte_wine_status_json(req.as_ptr()) });
         assert_eq!(out["ok"], true);
         assert_eq!(out["status"]["runtime_ready"], false);
-        assert_eq!(out["status"]["archive"], "ffxiv-wine-11.23-x86_64-v2026.12.12.tar.xz");
+        assert_eq!(
+            out["status"]["archive"],
+            "ffxiv-wine-11.23-x86_64-v2026.12.12.tar.xz"
+        );
 
         let bad = CString::new("{}").unwrap();
-        let out = take(aetheryte_wine_install_json(bad.as_ptr(), None, std::ptr::null_mut()));
+        let out =
+            take(unsafe { aetheryte_wine_install_json(bad.as_ptr(), None, std::ptr::null_mut()) });
         assert_eq!(out["ok"], false);
     }
 
@@ -355,7 +416,8 @@ mod tests {
             "use_wine": true,
         });
         let req = CString::new(req.to_string()).unwrap();
-        let out = take(aetheryte_run_game_json(req.as_ptr(), None, std::ptr::null_mut()));
+        let out =
+            take(unsafe { aetheryte_run_game_json(req.as_ptr(), None, std::ptr::null_mut()) });
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(out["ok"], false);
         assert_eq!(out["error"], "Wine runtime is not installed");
@@ -373,9 +435,9 @@ mod tests {
                 "machine": name,
             })
         };
-        let call = |f: extern "C" fn(*const c_char) -> *mut c_char, req: Value| {
+        let call = |f: unsafe extern "C" fn(*const c_char) -> *mut c_char, req: Value| {
             let req = CString::new(req.to_string()).unwrap();
-            take(f(req.as_ptr()))
+            take(unsafe { f(req.as_ptr()) })
         };
         std::fs::create_dir_all(root.join("a/ffxivConfig")).unwrap();
         std::fs::write(root.join("a/ffxivConfig/MACROSYS.DAT"), "a").unwrap();
