@@ -14,7 +14,8 @@ export default defineConfig({
     svelte({ configFile: resolve(import.meta.dirname, 'svelte.config.ts') }),
     {
       name: 'inject-recaptcha-site-key',
-      transformIndexHtml: (html) => html.replaceAll('%RECAPTCHA_SITE_KEY%', RECAPTCHA_SITE_KEY),
+      transformIndexHtml: (html) =>
+        html.replaceAll('%RECAPTCHA_SITE_KEY%', RECAPTCHA_SITE_KEY),
     },
   ],
   root: 'src',

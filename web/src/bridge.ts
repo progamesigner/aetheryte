@@ -26,7 +26,10 @@ declare global {
     chrome?: {
       webview?: {
         postMessage(message: string): void;
-        addEventListener(type: 'message', listener: (ev: { data: unknown }) => void): void;
+        addEventListener(
+          type: 'message',
+          listener: (ev: { data: unknown }) => void,
+        ): void;
       };
     };
     webkit?: {
@@ -52,10 +55,14 @@ export function postToHost(message: HostOutbound): void {
   window.webkit?.messageHandlers?.aetheryte?.postMessage(json);
 }
 
-export function onHostMessage(handler: (message: HostInbound) => void): () => void {
+export function onHostMessage(
+  handler: (message: HostInbound) => void,
+): () => void {
   const parseAndDispatch = (raw: unknown) => {
     try {
-      const msg = (typeof raw === 'string' ? JSON.parse(raw) : raw) as HostInbound;
+      const msg = (
+        typeof raw === 'string' ? JSON.parse(raw) : raw
+      ) as HostInbound;
       handler(msg);
     } catch {
       // Ignore malformed host messages.
@@ -97,7 +104,9 @@ export function executeRecaptchaLogin(): Promise<string> {
         return;
       }
       enterprise.ready(() => {
-        enterprise.execute(RECAPTCHA_SITE_KEY, { action: 'LOGIN' }).then(resolve, reject);
+        enterprise
+          .execute(RECAPTCHA_SITE_KEY, { action: 'LOGIN' })
+          .then(resolve, reject);
       });
     }, 800);
   });

@@ -47,7 +47,9 @@
         if (msg.otp !== undefined) otp = msg.otp;
       } else if (msg.type === 'login_result') {
         submitting = false;
-        statusMessage = msg.ok ? '登入成功，準備啟動遊戲...' : (msg.message ?? '登入失敗');
+        statusMessage = msg.ok
+          ? '登入成功，準備啟動遊戲...'
+          : (msg.message ?? '登入失敗');
         if (msg.ok) clearSecrets();
       } else if (msg.type === 'reset') {
         submitting = false;
@@ -58,7 +60,9 @@
 
     void waitForRecaptcha().then((loaded) => {
       recaptchaReady = loaded;
-      statusMessage = loaded ? '' : '無法載入 reCAPTCHA Enterprise，請檢查網路連線。';
+      statusMessage = loaded
+        ? ''
+        : '無法載入 reCAPTCHA Enterprise，請檢查網路連線。';
       postToHost({
         type: 'ready',
         origin: window.location.origin,
