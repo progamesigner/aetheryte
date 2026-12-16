@@ -108,6 +108,7 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertTrue(result.ok)
         await waitFor { controller.phase == .ready }
 
+        XCTAssertEqual(controller.finishedRuns, 1)
         XCTAssertEqual(core.lastRun?.userPath, "/tmp/profiles/raider/ffxivConfig")
         XCTAssertTrue(core.intents.contains(.gameStarted(pid: 42)))
         XCTAssertTrue(core.intents.contains(.gameExited(exitCode: 0)))

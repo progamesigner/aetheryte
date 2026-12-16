@@ -15,6 +15,17 @@
   let recaptchaReady = $state(false);
   let submitting = $state(false);
   let statusMessage = $state('正在載入驗證元件...');
+  let form: HTMLFormElement;
+  let emailInput: HTMLInputElement;
+
+  // form.reset() also clears :user-invalid, which emptying the bound values alone keeps.
+  function clearSecrets() {
+    emailInput.defaultValue = email;
+    form.reset();
+    password = '';
+    otp = '';
+    for (const el of form.querySelectorAll('input')) syncFieldAria(el);
+  }
 
   function syncFieldAria(el: HTMLInputElement) {
     const invalid = el.matches(':user-invalid');
@@ -37,10 +48,11 @@
       } else if (msg.type === 'login_result') {
         submitting = false;
         statusMessage = msg.ok ? '登入成功，準備啟動遊戲...' : (msg.message ?? '登入失敗');
-        if (msg.ok) {
-          password = '';
-          otp = '';
-        }
+        if (msg.ok) clearSecrets();
+      } else if (msg.type === 'reset') {
+        submitting = false;
+        statusMessage = '';
+        clearSecrets();
       }
     });
 
@@ -84,7 +96,7 @@
 <main class="mx-auto max-w-sm p-6">
   <h1 class="mb-4 text-xl font-semibold">登入 Aetheryte</h1>
 
-  <form class="space-y-4" onsubmit={handleSubmit}>
+  <form class="space-y-4" bind:this={form} onsubmit={handleSubmit}>
     <div>
       <label class="mb-1 block text-sm font-medium" for="email">帳號（Email）</label>
       <input
@@ -97,6 +109,7 @@
         aria-invalid="false"
         data-error="email-error"
         required
+        bind:this={emailInput}
         bind:value={email}
         onblur={(e) => syncFieldAria(e.currentTarget)}
         oninput={(e) => syncFieldAria(e.currentTarget)}

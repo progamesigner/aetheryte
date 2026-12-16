@@ -1,4 +1,5 @@
 import AetheryteKit
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
@@ -37,8 +38,15 @@ struct LoginWebView: NSViewRepresentable {
     final class Coordinator: NSObject, WKScriptMessageHandler {
         let controller: LaunchController
         weak var webView: WKWebView?
+        private var finishedRuns: AnyCancellable?
 
-        init(controller: LaunchController) { self.controller = controller }
+        init(controller: LaunchController) {
+            self.controller = controller
+            super.init()
+            finishedRuns = controller.$finishedRuns.dropFirst().sink { [weak self] _ in
+                self?.send(["type": "reset"])
+            }
+        }
 
         func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let text = message.body as? String,

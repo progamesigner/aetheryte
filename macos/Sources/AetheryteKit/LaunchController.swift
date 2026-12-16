@@ -15,6 +15,8 @@ public final class LaunchController: ObservableObject {
     @Published public private(set) var phase: Phase = .checkingRuntime
     @Published public private(set) var wineStatus: WineStatus?
     @Published public private(set) var progress: InstallProgress?
+    /// Counts finished game runs so the login page can clear the previous session's state.
+    @Published public private(set) var finishedRuns = 0
     @Published public var gameDir: String {
         didSet { defaults.set(gameDir, forKey: Self.gameDirKey) }
     }
@@ -163,11 +165,13 @@ public final class LaunchController: ObservableObject {
             core.dispatch(.syncFinished)
             rearm()
             phase = .ready
+            finishedRuns += 1
         } else {
             let message = result.error ?? "遊戲啟動失敗"
             core.dispatch(.fail(kind: "runtime", message: message))
             rearm()
             phase = .failed(message)
+            finishedRuns += 1
         }
     }
 

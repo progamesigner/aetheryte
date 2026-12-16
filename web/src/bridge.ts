@@ -12,7 +12,8 @@ export type HostOutbound =
 
 export type HostInbound =
   | { type: 'prefill'; email?: string; password?: string; otp?: string }
-  | { type: 'login_result'; ok: boolean; message?: string };
+  | { type: 'login_result'; ok: boolean; message?: string }
+  | { type: 'reset' };
 
 interface GrecaptchaEnterprise {
   ready(cb: () => void): void;
