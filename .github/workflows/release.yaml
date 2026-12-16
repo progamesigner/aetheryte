@@ -100,9 +100,9 @@ jobs:
     - run: flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
     - run: >-
         flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse
-        --repo=flatpak-repo --force-clean flatpak-build linux/tw.com.ffxiv.aetheryte.yml
+        --repo=flatpak-repo --force-clean flatpak-build linux/com.progamesigner.Aetheryte.yml
     - run: >-
-        flatpak build-bundle flatpak-repo "Aetheryte-$VERSION-linux-x86_64.flatpak" tw.com.ffxiv.aetheryte
+        flatpak build-bundle flatpak-repo "Aetheryte-$VERSION-linux-x86_64.flatpak" com.progamesigner.Aetheryte
         --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:

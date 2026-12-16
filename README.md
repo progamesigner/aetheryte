@@ -40,7 +40,7 @@ login and pushes after the game exits; conflicts require a choice for each file.
 The window hides while the game runs and closes after a successful sync. Failures
 and conflicts bring it back with a desktop notification.
 
-The Flatpak manifest is `linux/tw.com.ffxiv.aetheryte.yml` (GNOME 49, x86_64).
+The Flatpak manifest is `linux/com.progamesigner.Aetheryte.yml` (GNOME 49, x86_64).
 Build from the repository root after installing the GNOME 49 SDK/runtime and
 `org.freedesktop.Sdk.Extension.rust-stable//25.08`:
 
@@ -48,7 +48,7 @@ Build from the repository root after installing the GNOME 49 SDK/runtime and
 cargo xtask web
 cargo vendor --locked linux/vendor > linux/cargo-vendor.toml
 flatpak-builder --user --install --arch=x86_64 --force-clean \
-  linux/build linux/tw.com.ffxiv.aetheryte.yml
+  linux/build linux/com.progamesigner.Aetheryte.yml
 ```
 
 The manifest grants home-folder access for

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use webkit6::prelude::*;
 
-const APP_ID: &str = "tw.com.ffxiv.aetheryte";
+const APP_ID: &str = "com.progamesigner.Aetheryte";
 const PAGE: &str = "aetheryte-web://aetheryte.ffxiv.com.tw/index.html";
 static BROKER: MessageBroker<Msg> = MessageBroker::new();
 

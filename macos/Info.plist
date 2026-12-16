@@ -9,7 +9,7 @@
 	<key>CFBundleExecutable</key>
 	<string>Aetheryte</string>
 	<key>CFBundleIdentifier</key>
-	<string>dev.aetheryte.Aetheryte</string>
+	<string>com.progamesigner.Aetheryte</string>
 	<key>CFBundleName</key>
 	<string>Aetheryte</string>
 	<key>CFBundlePackageType</key>
