@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use aetheryte_core::auth::{self, LoginCredentials, LoginSession};
 use aetheryte_core::launch::{self, LaunchSpec};
 use aetheryte_core::machine::StateMachine;
-use aetheryte_core::protocol::Intent;
+use aetheryte_core::patch::{self, CheckResult, PatchProgress, PatchRequest};
+use aetheryte_core::protocol::{ErrorKind, Intent};
 use aetheryte_core::proton;
 use aetheryte_core::region::Region;
 use aetheryte_core::runtime::Runtime;
@@ -34,6 +35,9 @@ enum Msg {
     Prepare,
     Prepared(Result<(), String>),
     Progress(u64, u64),
+    Checked(Result<CheckResult, String>),
+    Patching(PatchProgress),
+    Patched(Result<(), String>),
     Web(String),
     Login(Result<LoginSession, String>),
     Started(u32),
@@ -51,6 +55,9 @@ impl std::fmt::Debug for Msg {
             Self::Prepare => "Prepare",
             Self::Prepared(_) => "Prepared",
             Self::Progress(_, _) => "Progress",
+            Self::Checked(_) => "Checked",
+            Self::Patching(_) => "Patching",
+            Self::Patched(_) => "Patched",
             Self::Web(_) => "Web",
             Self::Login(_) => "Login",
             Self::Started(_) => "Started",
@@ -78,6 +85,7 @@ struct App {
     ready: bool,
     after_game: bool,
     game_error: Option<String>,
+    game_version: Option<String>,
     retry: Retry,
     hold: Option<gio::ApplicationHoldGuard>,
 }
@@ -124,6 +132,7 @@ impl Component for App {
             ready: false,
             after_game: false,
             game_error: None,
+            game_version: None,
             retry: Retry::Prepare,
             hold: None,
         };
@@ -222,8 +231,6 @@ impl Component for App {
                 }
                 self.machine.dispatch(Intent::Reset);
                 self.machine.dispatch(Intent::Start { args });
-                self.machine
-                    .dispatch(Intent::UpdateChecked { needs_patch: false });
                 sender.input(Msg::Prepare);
             }
             Msg::Configure => {
@@ -245,8 +252,6 @@ impl Component for App {
                     .unwrap_or_default();
                 self.machine.dispatch(Intent::Reset);
                 self.machine.dispatch(Intent::Start { args });
-                self.machine
-                    .dispatch(Intent::UpdateChecked { needs_patch: false });
                 self.config.game_dir = widgets.game.text().trim().into();
                 self.config.sync_dir = widgets.store.text().trim().into();
                 if let Err(error) = self.save_config() {
@@ -277,8 +282,89 @@ impl Component for App {
                 ));
             }
             Msg::Prepared(result) => match result {
-                Ok(()) => self.synchronize(widgets, &sender, false, None),
+                Ok(()) => {
+                    // Patching happens before login; the game cannot be running yet.
+                    self.working(widgets, "正在確認遊戲版本…");
+                    let request = self.patch_request();
+                    let input = sender.input_sender().clone();
+                    std::thread::spawn(move || {
+                        input.emit(Msg::Checked(
+                            patch::check(&request).map_err(|error| error.to_string()),
+                        ))
+                    });
+                }
                 Err(error) => self.fail(widgets, root, &error),
+            },
+            Msg::Checked(result) => match result {
+                Ok(check) => {
+                    self.game_version = check.installed.game.map(|v| v.to_string());
+                    self.machine.dispatch(Intent::UpdateChecked {
+                        needs_patch: check.needs_patch,
+                    });
+                    if !check.needs_patch {
+                        self.synchronize(widgets, &sender, false, None);
+                        return;
+                    }
+                    self.working(widgets, "正在更新遊戲…");
+                    let request = self.patch_request();
+                    let input = sender.input_sender().clone();
+                    std::thread::spawn(move || {
+                        let result = patch::install(&request, &mut |progress| {
+                            input.emit(Msg::Patching(progress))
+                        })
+                        .map_err(|error| error.to_string());
+                        input.emit(Msg::Patched(result));
+                    });
+                }
+                Err(error) => self.patch_failed(widgets, root, ErrorKind::Network, &error),
+            },
+            Msg::Patching(progress) => {
+                let (label, fraction) = match progress {
+                    PatchProgress::Checking => ("正在確認遊戲版本…".to_owned(), None),
+                    PatchProgress::Downloading {
+                        index,
+                        count,
+                        downloaded,
+                        total,
+                        ..
+                    } => (
+                        format!(
+                            "正在下載更新 {}/{count}：{} / {} MiB",
+                            index + 1,
+                            downloaded / 1_048_576,
+                            total / 1_048_576
+                        ),
+                        Some(downloaded as f64 / total.max(1) as f64),
+                    ),
+                    PatchProgress::Applying {
+                        index,
+                        count,
+                        name,
+                        downloaded,
+                        total,
+                    } => (
+                        format!("正在套用更新 {}/{count}：{name}", index + 1),
+                        Some(downloaded as f64 / total.max(1) as f64),
+                    ),
+                };
+                widgets.status.set_label(&label);
+                if let Some(fraction) = fraction {
+                    widgets.progress.set_visible(true);
+                    widgets.progress.set_fraction(fraction);
+                }
+            }
+            Msg::Patched(result) => match result {
+                Ok(()) => {
+                    self.machine.dispatch(Intent::PatchFinished);
+                    self.game_version =
+                        patch::version::InstalledVersions::read(Path::new(&self.config.game_dir))
+                            .ok()
+                            .and_then(|installed| installed.game)
+                            .map(|v| v.to_string());
+                    widgets.progress.set_visible(false);
+                    self.synchronize(widgets, &sender, false, None);
+                }
+                Err(error) => self.patch_failed(widgets, root, ErrorKind::Patch, &error),
             },
             Msg::Web(raw) => {
                 if widgets.web.uri().as_deref() != Some(PAGE) {
@@ -387,8 +473,6 @@ impl Component for App {
                                 .map(|profile| vec![format!("--profile={profile}")])
                                 .unwrap_or_default(),
                         });
-                        self.machine
-                            .dispatch(Intent::UpdateChecked { needs_patch: false });
                         self.retry = Retry::Prepare;
                         reply(&widgets.web, false, Some(&error));
                         self.fail(widgets, root, &error);
@@ -495,6 +579,29 @@ impl App {
         Ok(())
     }
 
+    fn patch_request(&self) -> PatchRequest {
+        PatchRequest {
+            region: Region::Taiwan,
+            game_dir: self.config.game_dir.clone().into(),
+        }
+    }
+
+    /// Login stays closed until the game is current; Retry runs the whole preparation again.
+    fn patch_failed(
+        &mut self,
+        widgets: &Widgets,
+        root: &adw::ApplicationWindow,
+        kind: ErrorKind,
+        error: &str,
+    ) {
+        self.machine.dispatch(Intent::Fail {
+            kind,
+            message: error.to_owned(),
+        });
+        self.retry = Retry::Prepare;
+        self.fail(widgets, root, &format!("遊戲更新失敗：{error}"));
+    }
+
     fn user_path(&self) -> Option<PathBuf> {
         self.machine.active_profile().map(|profile| {
             glib::home_dir()
@@ -568,7 +675,10 @@ impl App {
         widgets.conflicts.parent().unwrap().set_visible(false);
         widgets.web.set_visible(true);
         widgets.web.set_sensitive(true);
-        widgets.status.set_label("準備就緒，請登入");
+        widgets.status.set_label(&match &self.game_version {
+            Some(version) => format!("準備就緒，請登入（遊戲版本 {version}）"),
+            None => "準備就緒，請登入".to_owned(),
+        });
     }
 
     fn fail(&mut self, widgets: &Widgets, root: &adw::ApplicationWindow, message: &str) {
