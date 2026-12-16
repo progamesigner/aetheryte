@@ -4,14 +4,14 @@
 
 Releases are not code-signed yet, so each platform needs one extra step:
 
-- **Windows 11 (x64)**: install the [Windows App Runtime 2.7](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads),
-  then run `Add-AppxPackage -AllowUnsigned Aetheryte-<version>-windows-x64.msix` in an
-  administrator PowerShell. Double-clicking the MSIX fails with 0x800B010A because App
-  Installer only accepts signed packages.
-- **macOS 15 or later (Apple silicon)**: unzip, move `Aetheryte.app` to `/Applications`, then run
-  `xattr -dr com.apple.quarantine /Applications/Aetheryte.app` so Gatekeeper lets it open.
+- **Windows 10 2004 or later (x64)**: run `Aetheryte-<version>-windows-x64-setup.exe`. It installs
+  for the current user without administrator rights; SmartScreen may ask once (More info, then
+  Run anyway). Remove an earlier 0.1.0 MSIX from Settings first.
+- **macOS 15 or later (Apple silicon)**: open the DMG, drag `Aetheryte.app` to Applications, then
+  run `xattr -dr com.apple.quarantine /Applications/Aetheryte.app` so Gatekeeper lets it open.
 - **Linux (x86_64)**: `flatpak install --user Aetheryte-<version>-linux-x86_64.flatpak`; Flatpak
-  fetches the GNOME 49 runtime from Flathub.
+  fetches the GNOME 49 runtime from Flathub. The `tar.gz` instead needs GTK 4, libadwaita and
+  WebKitGTK 6 from your distribution.
 
 ## Build
 
@@ -21,14 +21,14 @@ Every platform builds through `cargo xtask`:
 |---|---|
 | `cargo xtask web` | `web/dist`, the login page (needs [Bun](https://bun.sh)) |
 | `cargo xtask macos` | `macos/dist/Aetheryte.app`; add `--debug` for a debug Swift build |
-| `cargo xtask windows` | the NativeAOT MSIX in `windows/AppPackages` |
+| `cargo xtask windows` | `windows/dist/Aetheryte-<version>-windows-x64-setup.exe` (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php), else only `windows/dist/app`) |
 | `cargo xtask linux` | `linux/dist/aetheryte` with the login page (needs GTK4, libadwaita and WebKitGTK 6 development packages) |
 
 The macOS and Windows tasks also build the Rust FFI library and the login page. Without Bun they
 reuse an existing `web/dist`, so you can build it on another machine and copy it over.
 
 - macOS signs ad hoc unless `CODESIGN_IDENTITY` names a signing identity.
-- Windows runs `dotnet` from `PATH`, or from `DOTNET` when it is set.
+- Windows runs `dotnet` from `PATH` or `DOTNET`, and Inno Setup from its install folder or `ISCC`.
 - `swift test` in `macos/` needs the static library that `cargo xtask macos` stages.
 
 On x86_64 Linux, the launcher downloads GE-Proton11-16 and umu-launcher 1.4.4 on first
