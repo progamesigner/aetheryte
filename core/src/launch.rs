@@ -41,6 +41,8 @@ pub struct ResolvedLaunch {
 pub enum LaunchParseError {
     #[error("missing value after --profile")]
     MissingProfileValue,
+    #[error("profile names may only use letters, digits, '-' and '_': {0}")]
+    InvalidProfile(String),
     #[error("invalid aetheryte URL: {0}")]
     InvalidUrl(String),
     #[error("unsupported aetheryte URL host: {0}")]
@@ -84,7 +86,7 @@ pub fn parse_launch_args(args: &[String]) -> Result<LaunchRequest, LaunchParseEr
                 .get(idx + 1)
                 .filter(|v| !v.is_empty())
                 .ok_or(LaunchParseError::MissingProfileValue)?;
-            req.profile = Some(value.clone());
+            req.profile = Some(checked_profile(value)?);
             idx += 2;
             continue;
         }
@@ -92,7 +94,7 @@ pub fn parse_launch_args(args: &[String]) -> Result<LaunchRequest, LaunchParseEr
             if value.is_empty() {
                 return Err(LaunchParseError::MissingProfileValue);
             }
-            req.profile = Some(value.to_string());
+            req.profile = Some(checked_profile(value)?);
             idx += 1;
             continue;
         }
@@ -107,13 +109,24 @@ pub fn parse_launch_args(args: &[String]) -> Result<LaunchRequest, LaunchParseEr
                 .query_pairs()
                 .find(|(k, v)| k == "profile" && !v.is_empty())
             {
-                req.profile = Some(value.into_owned());
+                req.profile = Some(checked_profile(&value)?);
             }
         }
         idx += 1;
     }
 
     Ok(req)
+}
+
+/// Profiles name folders on disk and in the sync store, and URLs come from any web page.
+fn checked_profile(name: &str) -> Result<String, LaunchParseError> {
+    let plain = name.chars().count() <= 64
+        && name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_');
+    if plain {
+        Ok(name.to_owned())
+    } else {
+        Err(LaunchParseError::InvalidProfile(name.to_owned()))
+    }
 }
 
 pub fn format_user_path(path: &Path, use_wine: bool) -> Result<String, LaunchError> {
@@ -218,6 +231,19 @@ mod tests {
             parse_launch_args(&["aetheryte://unknown?profile=a".into()]),
             Err(LaunchParseError::UnsupportedUrlHost("unknown".into()))
         );
+    }
+
+    #[test]
+    fn rejects_profile_names_that_are_not_plain_folder_names() {
+        for bad in ["..", "../x", "a/b", r"a\b", ".hidden", "C:", &"x".repeat(65)] {
+            let query: String = url::form_urlencoded::byte_serialize(bad.as_bytes()).collect();
+            let url = format!("aetheryte://launch?profile={query}");
+            for args in [vec!["--profile".into(), bad.to_string()], vec![url]] {
+                let err = Err(LaunchParseError::InvalidProfile(bad.into()));
+                assert_eq!(parse_launch_args(&args), err);
+            }
+        }
+        assert!(parse_launch_args(&["--profile=主角-2_b".into()]).is_ok());
     }
 
     #[test]
