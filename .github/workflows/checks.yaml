@@ -54,10 +54,8 @@ jobs:
 
   linux:
     runs-on: ubuntu-latest
-    # Fedora ships the GTK 4, libadwaita and WebKitGTK 6 versions the launcher builds against.
-    container: fedora:latest
     steps:
-    - run: dnf -y install gcc git unzip pkgconf-pkg-config gtk4-devel libadwaita-devel webkitgtk6.0-devel
+    - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       with:
