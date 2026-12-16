@@ -325,7 +325,7 @@ fn write_verified(
             actual: downloaded,
         });
     }
-    let actual = format!("{:x}", hasher.finalize());
+    let actual = crate::auth::to_hex(hasher.finalize());
     if actual != build.sha256 {
         return Err(WineError::Checksum {
             expected: build.sha256.into(),
@@ -439,7 +439,7 @@ mod tests {
         WineBuild {
             tag: "test",
             archive: X86_64_BUILD.archive,
-            sha256: Box::leak(format!("{:x}", Sha256::digest(content)).into_boxed_str()),
+            sha256: Box::leak(crate::auth::to_hex(Sha256::digest(content)).into_boxed_str()),
             size: content.len() as u64,
             windows_dir: X86_64_BUILD.windows_dir,
         }

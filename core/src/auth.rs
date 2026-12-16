@@ -51,9 +51,10 @@ pub enum AuthError {
     Rejected(String),
 }
 
-pub fn to_hex(input: &str) -> String {
+pub fn to_hex(input: impl AsRef<[u8]>) -> String {
+    let input = input.as_ref();
     let mut out = String::with_capacity(input.len() * 2);
-    for byte in input.as_bytes() {
+    for byte in input {
         use std::fmt::Write;
         let _ = write!(&mut out, "{byte:02x}");
     }

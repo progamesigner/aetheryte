@@ -196,7 +196,7 @@ fn write_verified(
     if downloaded != archive.size {
         return Err(ProtonError::Size);
     }
-    if format!("{:x}", hash.finalize()) != archive.sha256 {
+    if crate::auth::to_hex(hash.finalize()) != archive.sha256 {
         return Err(ProtonError::Checksum);
     }
     Ok(())
