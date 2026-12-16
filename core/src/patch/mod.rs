@@ -32,6 +32,8 @@ const CACHE_DIR: &str = ".aetheryte/patches";
 const INSTALLING_MARKER: &str = ".aetheryte/installing";
 /// Files an operating system drops into folders it shows; they do not make a folder non-empty.
 const OS_CLUTTER: [&str; 4] = [".aetheryte", ".DS_Store", "desktop.ini", "Thumbs.db"];
+/// What an official launcher leaves before its first game download; the game goes beside it.
+const OFFICIAL_LAUNCHER: [&str; 4] = ["boot", "etc", ".data", "boot.log"];
 /// A file holding `http://127.0.0.1:<port>` sends this installation to a local test server.
 const TEST_SERVER_FILE: &str = ".aetheryte/patch-server";
 
@@ -173,8 +175,9 @@ pub fn check(request: &PatchRequest) -> Result<CheckResult, PatchError> {
     })
 }
 
-/// Classifies the game folder. Anything that is neither an installation nor empty is refused,
-/// so an install never mixes game files into an unrelated folder.
+/// Classifies the game folder. Anything that is neither an installation, empty, nor an official
+/// launcher without its game is refused, so an install never mixes game files into an unrelated
+/// folder.
 fn state(game_dir: &Path) -> Result<InstallState, PatchError> {
     if !game_dir.is_absolute() {
         return Err(PatchError::NotInstalled(game_dir.to_owned()));
@@ -195,13 +198,19 @@ fn state(game_dir: &Path) -> Result<InstallState, PatchError> {
         }
         Err(error) => return Err(error.into()),
     };
+    let mut launcher_files = false;
     for entry in entries {
-        if !OS_CLUTTER
-            .iter()
-            .any(|name| entry.as_ref().is_ok_and(|e| e.file_name() == *name))
-        {
+        let name = entry?.file_name();
+        if OS_CLUTTER.iter().any(|clutter| name == *clutter) {
+            continue;
+        }
+        if !OFFICIAL_LAUNCHER.iter().any(|launcher| name == *launcher) {
             return Err(PatchError::NotEmpty(game_dir.to_owned()));
         }
+        launcher_files = true;
+    }
+    if launcher_files && !game_dir.join("boot").is_dir() {
+        return Err(PatchError::NotEmpty(game_dir.to_owned()));
     }
     Ok(InstallState::Empty)
 }
@@ -910,6 +919,13 @@ pub(crate) mod tests {
         fs::create_dir_all(root.join(".aetheryte")).unwrap();
         fs::write(root.join(TEST_SERVER_FILE), "http://127.0.0.1:1").unwrap();
         fs::write(root.join(".DS_Store"), "").unwrap();
+        assert_eq!(state(root).unwrap(), InstallState::Empty);
+        fs::write(root.join("boot.log"), "").unwrap();
+        assert!(matches!(state(root), Err(PatchError::NotEmpty(_))));
+        fs::create_dir_all(root.join("boot")).unwrap();
+        fs::write(root.join("boot/FfxivUpdaterTC.exe"), "").unwrap();
+        fs::create_dir_all(root.join("etc/EBWebView")).unwrap();
+        fs::create_dir_all(root.join(".data")).unwrap();
         assert_eq!(state(root).unwrap(), InstallState::Empty);
         fs::write(root.join("notes.txt"), "mine").unwrap();
         let error = state(root).unwrap_err();
