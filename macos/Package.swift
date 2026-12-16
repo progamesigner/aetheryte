@@ -1,7 +1,7 @@
 // swift-tools-version: 5.10
 import PackageDescription
 
-// build.sh stages only the static libaetheryte_ffi.a here, so the linker never picks a dylib.
+// `cargo xtask macos` stages only libaetheryte_ffi.a here, so the linker never picks a dylib.
 let ffiLibDir = Context.packageDirectory + "/.ffi/lib"
 
 let package = Package(

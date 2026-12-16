@@ -1,0 +1,206 @@
+//! Build entry point for every platform: `cargo xtask <web|macos|windows>`.
+
+use std::env;
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+const USAGE: &str = "usage: cargo xtask <task>
+
+tasks:
+  web               build the Svelte login page into web/dist
+  macos [--debug]   build macos/dist/Aetheryte.app
+  windows           build the NativeAOT MSIX into windows/AppPackages
+
+env:
+  CODESIGN_IDENTITY  macOS signing identity (default: ad-hoc)
+  DOTNET             dotnet executable when it is not on PATH";
+
+/// Must match `platforms` in macos/Package.swift, or ring's C objects target the SDK version.
+const MACOS_DEPLOYMENT_TARGET: &str = "15.0";
+
+type Result<T = ()> = std::result::Result<T, String>;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = match args.as_slice() {
+        ["web"] => web(),
+        ["macos"] => macos("release"),
+        ["macos", "--debug"] => macos("debug"),
+        ["windows"] => windows(),
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("xtask: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask lives in the workspace")
+        .to_path_buf()
+}
+
+fn web() -> Result {
+    let dir = repo().join("web");
+    if found("bun") {
+        run(Command::new("bun")
+            .args(["install", "--frozen-lockfile"])
+            .current_dir(&dir))?;
+        run(Command::new("bun").args(["run", "build"]).current_dir(&dir))?;
+    } else if dir.join("dist/index.html").is_file() {
+        eprintln!("xtask: bun not found, reusing the existing web/dist");
+    } else {
+        return Err("bun not found and web/dist is missing: install bun or copy web/dist".into());
+    }
+    Ok(())
+}
+
+fn ffi() -> Result {
+    let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    cargo
+        .args(["build", "--release", "--package", "aetheryte-ffi"])
+        .current_dir(repo());
+    if cfg!(target_os = "macos") {
+        cargo.env("MACOSX_DEPLOYMENT_TARGET", MACOS_DEPLOYMENT_TARGET);
+    }
+    run(&mut cargo)
+}
+
+fn macos(config: &str) -> Result {
+    let repo = repo();
+    let here = repo.join("macos");
+    ffi()?;
+    // Only the static library is staged, so the Swift linker can never pick the dylib.
+    let staged = here.join(".ffi/lib");
+    fs::create_dir_all(&staged).map_err(io_err(&staged))?;
+    copy(
+        &repo.join("target/release/libaetheryte_ffi.a"),
+        &staged.join("libaetheryte_ffi.a"),
+    )?;
+    web()?;
+
+    let swift = |extra: &[&str]| {
+        let mut cmd = Command::new("swift");
+        cmd.args(["build", "--package-path"]).arg(&here);
+        cmd.args(["-c", config, "--product", "Aetheryte"])
+            .args(extra);
+        cmd
+    };
+    run(&mut swift(&[]))?;
+    let bin = PathBuf::from(output(&mut swift(&["--show-bin-path"]))?);
+
+    let app = here.join("dist/Aetheryte.app");
+    if app.exists() {
+        fs::remove_dir_all(&app).map_err(io_err(&app))?;
+    }
+    let contents = app.join("Contents");
+    fs::create_dir_all(contents.join("MacOS")).map_err(io_err(&contents))?;
+    copy(&bin.join("Aetheryte"), &contents.join("MacOS/Aetheryte"))?;
+    copy(&here.join("Info.plist"), &contents.join("Info.plist"))?;
+    copy_dir(&repo.join("web/dist"), &contents.join("Resources/web"))?;
+    let identity = env::var("CODESIGN_IDENTITY").unwrap_or_else(|_| "-".into());
+    run(Command::new("codesign")
+        .args(["--force", "--sign", &identity])
+        .arg(&app))?;
+    println!("{}", app.display());
+    Ok(())
+}
+
+fn windows() -> Result {
+    let repo = repo();
+    ffi()?;
+    web()?;
+    let dotnet = env::var_os("DOTNET").unwrap_or_else(|| "dotnet".into());
+    run(Command::new(dotnet)
+        .args([
+            "publish",
+            "windows/Aetheryte.Windows.csproj",
+            "-c",
+            "Release",
+        ])
+        .args([
+            "-r",
+            "win-x64",
+            "-p:Platform=x64",
+            "-p:GenerateAppxPackageOnBuild=true",
+        ])
+        .current_dir(&repo))?;
+    let packages = repo.join("windows").join("AppPackages");
+    let msix = fs::read_dir(&packages)
+        .map_err(io_err(&packages))?
+        .filter_map(|entry| entry.ok())
+        .flat_map(|entry| fs::read_dir(entry.path()).into_iter().flatten().flatten())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension() == Some(OsStr::new("msix")))
+        .max_by_key(|path| fs::metadata(path).and_then(|m| m.modified()).ok())
+        .ok_or("dotnet publish finished but produced no .msix")?;
+    println!("{}", msix.display());
+    Ok(())
+}
+
+fn found(program: &str) -> bool {
+    Command::new(program).arg("--version").output().is_ok()
+}
+
+fn run(cmd: &mut Command) -> Result {
+    eprintln!("xtask: {}", describe(cmd));
+    let status = cmd
+        .status()
+        .map_err(|e| format!("{}: {e}", describe(cmd)))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{} failed with {status}", describe(cmd)))
+    }
+}
+
+fn output(cmd: &mut Command) -> Result<String> {
+    let out = cmd
+        .output()
+        .map_err(|e| format!("{}: {e}", describe(cmd)))?;
+    if !out.status.success() {
+        return Err(format!("{} failed with {}", describe(cmd), out.status));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+fn describe(cmd: &Command) -> String {
+    let mut parts = vec![cmd.get_program().to_string_lossy().into_owned()];
+    parts.extend(cmd.get_args().map(|a| a.to_string_lossy().into_owned()));
+    parts.join(" ")
+}
+
+fn copy(from: &Path, to: &Path) -> Result {
+    fs::copy(from, to).map(drop).map_err(io_err(from))
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result {
+    fs::create_dir_all(to).map_err(io_err(to))?;
+    for entry in fs::read_dir(from).map_err(io_err(from))? {
+        let entry = entry.map_err(io_err(from))?;
+        let target = to.join(entry.file_name());
+        if entry.file_type().map_err(io_err(&entry.path()))?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            copy(&entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+fn io_err(path: &Path) -> impl FnOnce(io::Error) -> String + use<> {
+    let path = path.display().to_string();
+    move |e| format!("{path}: {e}")
+}
