@@ -57,3 +57,21 @@ umu. Settings and pinned downloads live under `$XDG_DATA_HOME/aetheryte`; profil
 settings use `~/.aetheryte/profiles/<profile>/ffxivConfig`. Do not run two sessions
 against the same prefix at once. The Flatpak build consumes the prebuilt login
 page and vendored crates without network access.
+
+## License
+
+The [MIT License](LICENSE) covers only Aetheryte’s original code.
+FINAL FANTASY XIV assets, patches, game data and trademarks remain with
+Square Enix and their respective owners. The game’s regional terms apply.
+
+Aetheryte downloads the following tools separately.
+
+- On macOS, [ffxiv-wine](https://github.com/PlusoneChiang/ffxiv-wine/blob/main/LICENSE)
+  uses GPL-3.0.
+- On Linux, [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher/blob/main/LICENSE)
+  uses GPL-3.0. [GE-Proton](https://github.com/GloriousEggroll/proton-ge-custom/blob/GE-Proton11-16/LICENSE)
+  uses BSD-3-Clause for [Proton’s top-level files](https://github.com/GloriousEggroll/proton-ge-custom/blob/GE-Proton11-16/LICENSE.proton).
+
+Bundled components, dependencies and individual packages in the
+[Steam Linux Runtime](https://github.com/ValveSoftware/steam-runtime/blob/master/COPYING)
+retain their own licenses.
