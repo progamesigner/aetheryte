@@ -4,7 +4,7 @@ namespace Aetheryte.Windows;
 
 public partial class App : Application
 {
-    private Window? _window;
+    private static MainWindow? s_window;
 
     public App()
     {
@@ -13,7 +13,14 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        _window = new MainWindow(Environment.GetCommandLineArgs().Skip(1).ToArray());
-        _window.Activate();
+        s_window = new MainWindow(Environment.GetCommandLineArgs().Skip(1).ToArray());
+        s_window.Activate();
+    }
+
+    /// <summary>Runs on a background thread when a second launch redirects to this process.</summary>
+    internal static void Relaunch(string[] args)
+    {
+        var window = s_window;
+        window?.DispatcherQueue.TryEnqueue(() => window.Relaunch(args));
     }
 }

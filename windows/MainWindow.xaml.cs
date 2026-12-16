@@ -14,7 +14,7 @@ public sealed partial class MainWindow : Window
 {
     private enum RetryAction { None, Pull, Push }
 
-    private readonly string[] _launchArgs;
+    private string[] _launchArgs;
     private readonly CoreBridge _core = new();
     private static readonly string AppDataDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -26,6 +26,8 @@ public sealed partial class MainWindow : Window
     private bool _loadingConfig;
     private bool _gameRunning;
     private bool _conflictAfterGame;
+    /// <summary>A pull, push, resolve or login request is in flight.</summary>
+    private bool _busy;
     private RetryAction _retry;
     private string? _activeProfile;
     private TrayIcon? _tray;
@@ -48,19 +50,7 @@ public sealed partial class MainWindow : Window
         _initialized = true;
 
         LoadConfig();
-
-        var startIntent = BuildJson(w =>
-        {
-            w.WriteString("type", "start");
-            w.WriteStartArray("args");
-            foreach (var arg in _launchArgs) w.WriteStringValue(arg);
-            w.WriteEndArray();
-        });
-        _core.DispatchJson(startIntent);
-        // M1 skips patching and transitions straight to login.
-        _core.DispatchJson("""{"type":"update_checked","needs_patch":false}""");
-        _activeProfile = ReadActiveProfile();
-        UpdateSyncHint();
+        Start();
 
         await LoginWebView.EnsureCoreWebView2Async();
         var webView = LoginWebView.CoreWebView2;
@@ -77,6 +67,34 @@ public sealed partial class MainWindow : Window
         };
 
         webView.Navigate("https://aetheryte.ffxiv.com.tw/index.html");
+        await PullAsync();
+    }
+
+    private void Start()
+    {
+        _core.DispatchJson(BuildJson(w =>
+        {
+            w.WriteString("type", "start");
+            w.WriteStartArray("args");
+            foreach (var arg in _launchArgs) w.WriteStringValue(arg);
+            w.WriteEndArray();
+        }));
+        // M1 skips patching and transitions straight to login.
+        _core.DispatchJson("""{"type":"update_checked","needs_patch":false}""");
+        _activeProfile = ReadActiveProfile();
+        UpdateSyncHint();
+    }
+
+    /// <summary>Same rules as macOS: a new launch replaces an idle session and never a busy one.</summary>
+    public async void Relaunch(string[] launchArgs)
+    {
+        AppWindow.Show();
+        Activate();
+        if (!_initialized || _busy || _gameRunning || _conflictAfterGame || _retry == RetryAction.Push) return;
+        _launchArgs = launchArgs;
+        _core.DispatchJson("""{"type":"reset"}""");
+        Start();
+        LoginWebView.CoreWebView2?.PostWebMessageAsJson("""{"type":"reset"}""");
         await PullAsync();
     }
 
@@ -227,7 +245,9 @@ public sealed partial class MainWindow : Window
             return;
         }
         ShowStatus("正在同步角色設定...");
+        _busy = true;
         var reply = await Task.Run(() => CoreBridge.SyncPullJson(spec));
+        _busy = false;
         HandleSyncReply(reply, afterGame: false);
     }
 
@@ -240,7 +260,9 @@ public sealed partial class MainWindow : Window
             return;
         }
         ShowStatus("正在同步角色設定...");
+        _busy = true;
         var reply = await Task.Run(() => CoreBridge.SyncPushJson(spec));
+        _busy = false;
         HandleSyncReply(reply, afterGame: true);
     }
 
@@ -379,7 +401,9 @@ public sealed partial class MainWindow : Window
         });
         if (!enabled) return;
         ShowStatus("正在同步角色設定...");
+        _busy = true;
         var reply = await Task.Run(() => CoreBridge.SyncResolveJson(request));
+        _busy = false;
         HandleSyncReply(reply, afterGame);
     }
 
@@ -410,6 +434,19 @@ public sealed partial class MainWindow : Window
         }
 
         if (type != "submit_login") return;
+        _busy = true;
+        try
+        {
+            await SubmitLoginAsync(webView, root);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task SubmitLoginAsync(CoreWebView2 webView, JsonElement root)
+    {
 
         var gameDir = GameDirBox.Text.Trim();
         var gameExe = Path.Combine(gameDir, "game", "ffxiv_dx11.exe");
