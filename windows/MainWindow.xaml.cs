@@ -170,8 +170,18 @@ public sealed partial class MainWindow : Window
         }
         finally
         {
+            if (GameDirBox.Text.Trim().Length == 0) GameDirBox.Text = DefaultGameDir() ?? string.Empty;
             _loadingConfig = false;
         }
+    }
+
+    /// <summary>The official TC install folder, %LOCALAPPDATA%\FINAL FANTASY XIV TC.</summary>
+    private static string? DefaultGameDir()
+    {
+        using var doc = JsonDocument.Parse(CoreBridge.DefaultGameDirJson("""{"region":"taiwan"}"""));
+        return doc.RootElement.TryGetProperty("result", out var dir) && dir.ValueKind == JsonValueKind.String
+            ? dir.GetString()
+            : null;
     }
 
     private void SaveConfig()
@@ -248,11 +258,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Checks the game version and patches it before login; login stays hidden until current.</summary>
     private async Task PrepareAsync()
     {
-        var request = BuildJson(w =>
-        {
-            w.WriteString("region", "taiwan");
-            w.WriteString("game_dir", GameDirBox.Text.Trim());
-        });
+        var request = PatchRequest(installGame: false);
         _busy = true;
         try
         {
@@ -270,29 +276,17 @@ public sealed partial class MainWindow : Window
             _gameVersion = result.GetProperty("installed").TryGetProperty("game", out var game)
                 ? game.GetString()
                 : null;
-            _core.DispatchJson(BuildJson(w =>
+            var state = result.TryGetProperty("state", out var stateProp) ? stateProp.GetString() : "installed";
+            if (state != "installed")
             {
-                w.WriteString("type", "update_checked");
-                w.WriteBoolean("needs_patch", needsPatch);
-            }));
-            if (needsPatch)
-            {
-                ShowStatus("正在更新遊戲...");
-                PatchProgress.Value = 0;
-                PatchProgress.Visibility = Visibility.Visible;
-                var installed = await Task.Run(() => CoreBridge.PatchInstallJson(
-                    request,
-                    json => DispatcherQueue.TryEnqueue(() => ShowPatchProgress(json))));
-                PatchProgress.Visibility = Visibility.Collapsed;
-                using var installDoc = JsonDocument.Parse(installed);
-                if (!IsOk(installDoc.RootElement))
-                {
-                    PatchFailed("patch", ErrorText(installDoc.RootElement));
-                    return;
-                }
-                _core.DispatchJson("""{"type":"patch_finished"}""");
-                _gameVersion = ReadGameVersion();
+                OfferInstall(
+                    state == "installing",
+                    result.GetProperty("total_bytes").GetInt64(),
+                    result.GetProperty("installed_bytes").GetInt64());
+                return;
             }
+            _core.DispatchJson(UpdateChecked(needsPatch));
+            if (needsPatch && !await PatchAsync(installGame: false)) return;
         }
         finally
         {
@@ -300,6 +294,78 @@ public sealed partial class MainWindow : Window
         }
         await PullAsync();
     }
+
+    /// <summary>Installing the whole game waits for the user: it is about 100 GB.</summary>
+    private void OfferInstall(bool resume, long download, long installed)
+    {
+        var action = resume ? "繼續安裝" : "安裝";
+        ShowStatus($"{GameDirBox.Text.Trim()} 還沒有安裝遊戲。{action}需要下載 {SizeText(download)}，安裝後約佔 {SizeText(installed)}。");
+        InstallButton.Content = resume ? "繼續安裝遊戲" : "安裝遊戲";
+        InstallButton.Visibility = Visibility.Visible;
+    }
+
+    private async void Install_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            _core.DispatchJson(UpdateChecked(true));
+            if (!await PatchAsync(installGame: true)) return;
+        }
+        finally
+        {
+            _busy = false;
+        }
+        await PullAsync();
+    }
+
+    /// <summary>Updates, or installs, the game; false after reporting a failure.</summary>
+    private async Task<bool> PatchAsync(bool installGame)
+    {
+        ShowStatus(installGame ? "正在安裝遊戲..." : "正在更新遊戲...");
+        PatchProgress.Value = 0;
+        PatchProgress.Visibility = Visibility.Visible;
+        var request = PatchRequest(installGame);
+        var installed = await Task.Run(() => CoreBridge.PatchInstallJson(
+            request,
+            json => DispatcherQueue.TryEnqueue(() => ShowPatchProgress(json))));
+        PatchProgress.Visibility = Visibility.Collapsed;
+        using var installDoc = JsonDocument.Parse(installed);
+        if (!IsOk(installDoc.RootElement))
+        {
+            PatchFailed("patch", ErrorText(installDoc.RootElement));
+            return false;
+        }
+        _core.DispatchJson("""{"type":"patch_finished"}""");
+        _gameVersion = ReadGameVersion();
+        return true;
+    }
+
+    private string PatchRequest(bool installGame) => BuildJson(w =>
+    {
+        w.WriteString("region", "taiwan");
+        w.WriteString("game_dir", GameDirBox.Text.Trim());
+        w.WriteBoolean("install_game", installGame);
+    });
+
+    private string UpdateChecked(bool needsPatch) => BuildJson(w =>
+    {
+        w.WriteString("type", "update_checked");
+        w.WriteBoolean("needs_patch", needsPatch);
+    });
+
+    /// <summary>GB above one GiB, else MB, in the binary units Explorer shows.</summary>
+    private static string SizeText(long bytes) => bytes >= 1L << 30
+        ? $"{bytes / (double)(1L << 30):0.0} GB"
+        : $"{bytes / (double)(1L << 20):0.0} MB";
+
+    private static string DurationText(long seconds) => seconds switch
+    {
+        < 60 => "不到 1 分鐘",
+        < 3600 => $"{(seconds + 59) / 60} 分鐘",
+        _ => $"{seconds / 3600} 小時 {seconds % 3600 / 60} 分",
+    };
 
     private void ShowPatchProgress(string json)
     {
@@ -316,9 +382,17 @@ public sealed partial class MainWindow : Window
         var downloaded = root.GetProperty("downloaded").GetInt64();
         var total = Math.Max(1, root.GetProperty("total").GetInt64());
         PatchProgress.Value = (double)downloaded / total;
-        StatusText.Text = stage == "applying"
-            ? $"正在套用更新 {index}/{count}：{root.GetProperty("name").GetString()}"
-            : $"正在下載更新 {index}/{count}：{downloaded / 1048576} / {total / 1048576} MiB";
+        if (stage == "applying")
+        {
+            StatusText.Text = $"正在套用更新 {index}/{count}：{root.GetProperty("name").GetString()}";
+            return;
+        }
+        var text = $"正在下載更新 {index}/{count}：{SizeText(downloaded)} / {SizeText(total)}";
+        if (root.TryGetProperty("bytes_per_second", out var speed) && speed.GetInt64() > 0)
+            text += $"，每秒 {SizeText(speed.GetInt64())}";
+        if (root.TryGetProperty("eta_seconds", out var eta) && eta.ValueKind == JsonValueKind.Number)
+            text += $"，約還要 {DurationText(eta.GetInt64())}";
+        StatusText.Text = text;
     }
 
     private void PatchFailed(string kind, string error)
@@ -443,6 +517,7 @@ public sealed partial class MainWindow : Window
     {
         StatusText.Text = message;
         RetryButton.Visibility = retry ? Visibility.Visible : Visibility.Collapsed;
+        InstallButton.Visibility = Visibility.Collapsed;
         LoginWebView.Visibility = Visibility.Collapsed;
         ConflictPanel.Visibility = Visibility.Collapsed;
     }
@@ -455,6 +530,7 @@ public sealed partial class MainWindow : Window
             ? "請輸入帳號、密碼與 OTP"
             : $"遊戲版本 {_gameVersion}：請輸入帳號、密碼與 OTP";
         RetryButton.Visibility = Visibility.Collapsed;
+        InstallButton.Visibility = Visibility.Collapsed;
         ConflictPanel.Visibility = Visibility.Collapsed;
         LoginWebView.Visibility = Visibility.Visible;
     }

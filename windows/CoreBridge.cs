@@ -38,6 +38,9 @@ internal sealed partial class CoreBridge : IDisposable
     public static string SyncResolveJson(string requestJson) =>
         TakeOwnedString(NativeSyncResolveJson(requestJson));
 
+    public static string DefaultGameDirJson(string requestJson) =>
+        TakeOwnedString(NativeDefaultGameDirJson(requestJson));
+
     public static string PatchCheckJson(string requestJson) =>
         TakeOwnedString(NativePatchCheckJson(requestJson));
 
@@ -120,6 +123,9 @@ internal sealed partial class CoreBridge : IDisposable
 
     [LibraryImport(LibraryName, EntryPoint = "aetheryte_sync_resolve_json", StringMarshalling = StringMarshalling.Utf8)]
     private static partial nint NativeSyncResolveJson(string requestJson);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_default_game_dir_json", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint NativeDefaultGameDirJson(string requestJson);
 
     [LibraryImport(LibraryName, EntryPoint = "aetheryte_patch_check_json", StringMarshalling = StringMarshalling.Utf8)]
     private static partial nint NativePatchCheckJson(string requestJson);

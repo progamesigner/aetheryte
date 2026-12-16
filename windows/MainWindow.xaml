@@ -31,7 +31,10 @@
                 <TextBlock x:Name="StatusText" Text="正在初始化..." TextWrapping="Wrap" />
                 <ProgressBar x:Name="PatchProgress" Maximum="1" Visibility="Collapsed" />
             </StackPanel>
-            <Button x:Name="RetryButton" Grid.Column="1" Content="重試" Visibility="Collapsed" Click="Retry_Click" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Spacing="8">
+                <Button x:Name="InstallButton" Content="安裝遊戲" Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed" Click="Install_Click" />
+                <Button x:Name="RetryButton" Content="重試" Visibility="Collapsed" Click="Retry_Click" />
+            </StackPanel>
         </Grid>
         <WebView2 x:Name="LoginWebView" Grid.Row="4" Visibility="Collapsed" />
         <ScrollViewer x:Name="ConflictPanel" Grid.Row="4" Visibility="Collapsed">
