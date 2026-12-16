@@ -12,7 +12,7 @@ namespace Aetheryte.Windows;
 
 public sealed partial class MainWindow : Window
 {
-    private enum RetryAction { None, Pull, Push }
+    private enum RetryAction { None, Prepare, Pull, Push }
 
     private string[] _launchArgs;
     private readonly CoreBridge _core = new();
@@ -30,6 +30,7 @@ public sealed partial class MainWindow : Window
     private bool _busy;
     private RetryAction _retry;
     private string? _activeProfile;
+    private string? _gameVersion;
     private TrayIcon? _tray;
 
     public MainWindow(string[] launchArgs)
@@ -67,7 +68,7 @@ public sealed partial class MainWindow : Window
         };
 
         webView.Navigate("https://aetheryte.ffxiv.com.tw/index.html");
-        await PullAsync();
+        await PrepareAsync();
     }
 
     private void Start()
@@ -79,8 +80,6 @@ public sealed partial class MainWindow : Window
             foreach (var arg in _launchArgs) w.WriteStringValue(arg);
             w.WriteEndArray();
         }));
-        // M1 skips patching and transitions straight to login.
-        _core.DispatchJson("""{"type":"update_checked","needs_patch":false}""");
         _activeProfile = ReadActiveProfile();
         UpdateSyncHint();
     }
@@ -95,7 +94,7 @@ public sealed partial class MainWindow : Window
         _core.DispatchJson("""{"type":"reset"}""");
         Start();
         LoginWebView.CoreWebView2?.PostWebMessageAsJson("""{"type":"reset"}""");
-        await PullAsync();
+        await PrepareAsync();
     }
 
     private string? ReadActiveProfile()
@@ -206,6 +205,7 @@ public sealed partial class MainWindow : Window
         {
             GameDirBox.Text = folder;
             SaveConfig();
+            await RestartAsync();
         }
     }
 
@@ -223,7 +223,8 @@ public sealed partial class MainWindow : Window
         SyncDirBox.Text = folder;
         SaveConfig();
         UpdateSyncHint();
-        if (!_conflictAfterGame) await PullAsync();
+        // Login only appears after a successful update check, so never pull past a pending one.
+        if (!_conflictAfterGame && !_busy && _retry != RetryAction.Prepare) await PullAsync();
     }
 
     private async Task<string?> PickFolderAsync()
@@ -234,6 +235,123 @@ public sealed partial class MainWindow : Window
         var folder = await picker.PickSingleFolderAsync();
         return folder?.Path;
     }
+
+    /// <summary>Returns the core to CheckingUpdate with the same launch arguments, then prepares.</summary>
+    private async Task RestartAsync()
+    {
+        if (!_initialized || _busy || _gameRunning || _conflictAfterGame || _retry == RetryAction.Push) return;
+        _core.DispatchJson("""{"type":"reset"}""");
+        Start();
+        await PrepareAsync();
+    }
+
+    /// <summary>Checks the game version and patches it before login; login stays hidden until current.</summary>
+    private async Task PrepareAsync()
+    {
+        var request = BuildJson(w =>
+        {
+            w.WriteString("region", "taiwan");
+            w.WriteString("game_dir", GameDirBox.Text.Trim());
+        });
+        _busy = true;
+        try
+        {
+            ShowStatus("正在確認遊戲版本...");
+            var reply = await Task.Run(() => CoreBridge.PatchCheckJson(request));
+            using var doc = JsonDocument.Parse(reply);
+            var root = doc.RootElement;
+            if (!IsOk(root))
+            {
+                PatchFailed("network", ErrorText(root));
+                return;
+            }
+            var result = root.GetProperty("result");
+            var needsPatch = result.GetProperty("needs_patch").GetBoolean();
+            _gameVersion = result.GetProperty("installed").TryGetProperty("game", out var game)
+                ? game.GetString()
+                : null;
+            _core.DispatchJson(BuildJson(w =>
+            {
+                w.WriteString("type", "update_checked");
+                w.WriteBoolean("needs_patch", needsPatch);
+            }));
+            if (needsPatch)
+            {
+                ShowStatus("正在更新遊戲...");
+                PatchProgress.Value = 0;
+                PatchProgress.Visibility = Visibility.Visible;
+                var installed = await Task.Run(() => CoreBridge.PatchInstallJson(
+                    request,
+                    json => DispatcherQueue.TryEnqueue(() => ShowPatchProgress(json))));
+                PatchProgress.Visibility = Visibility.Collapsed;
+                using var installDoc = JsonDocument.Parse(installed);
+                if (!IsOk(installDoc.RootElement))
+                {
+                    PatchFailed("patch", ErrorText(installDoc.RootElement));
+                    return;
+                }
+                _core.DispatchJson("""{"type":"patch_finished"}""");
+                _gameVersion = ReadGameVersion();
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+        await PullAsync();
+    }
+
+    private void ShowPatchProgress(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        var stage = root.GetProperty("stage").GetString();
+        if (stage == "checking")
+        {
+            StatusText.Text = "正在確認遊戲版本...";
+            return;
+        }
+        var index = root.GetProperty("index").GetInt32() + 1;
+        var count = root.GetProperty("count").GetInt32();
+        var downloaded = root.GetProperty("downloaded").GetInt64();
+        var total = Math.Max(1, root.GetProperty("total").GetInt64());
+        PatchProgress.Value = (double)downloaded / total;
+        StatusText.Text = stage == "applying"
+            ? $"正在套用更新 {index}/{count}：{root.GetProperty("name").GetString()}"
+            : $"正在下載更新 {index}/{count}：{downloaded / 1048576} / {total / 1048576} MiB";
+    }
+
+    private void PatchFailed(string kind, string error)
+    {
+        var message = $"遊戲更新失敗：{error}";
+        PatchProgress.Visibility = Visibility.Collapsed;
+        _core.DispatchJson(BuildJson(w =>
+        {
+            w.WriteString("type", "fail");
+            w.WriteString("kind", kind);
+            w.WriteString("message", message);
+        }));
+        _retry = RetryAction.Prepare;
+        ShowStatus(message, retry: true);
+    }
+
+    private string? ReadGameVersion()
+    {
+        try
+        {
+            var path = Path.Combine(GameDirBox.Text.Trim(), "game", "ffxivgame.ver");
+            return File.ReadAllText(path).Trim('\uFEFF', ' ', '\r', '\n');
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool IsOk(JsonElement root) => root.TryGetProperty("ok", out var ok) && ok.GetBoolean();
+
+    private static string ErrorText(JsonElement root) =>
+        root.TryGetProperty("error", out var e) ? e.GetString() ?? "未知錯誤" : "未知錯誤";
 
     /// <summary>Before login, so a conflict is settled before the OTP starts its clock.</summary>
     private async Task PullAsync()
@@ -333,7 +451,9 @@ public sealed partial class MainWindow : Window
     {
         _retry = RetryAction.None;
         _conflictAfterGame = false;
-        StatusText.Text = "請確認遊戲目錄後輸入帳號、密碼與 OTP";
+        StatusText.Text = _gameVersion is null
+            ? "請輸入帳號、密碼與 OTP"
+            : $"遊戲版本 {_gameVersion}：請輸入帳號、密碼與 OTP";
         RetryButton.Visibility = Visibility.Collapsed;
         ConflictPanel.Visibility = Visibility.Collapsed;
         LoginWebView.Visibility = Visibility.Visible;
@@ -413,6 +533,11 @@ public sealed partial class MainWindow : Window
         {
             _core.DispatchJson("""{"type":"retry"}""");
             await PushAsync();
+        }
+        else if (_retry == RetryAction.Prepare)
+        {
+            _retry = RetryAction.None;
+            await RestartAsync();
         }
         else
         {

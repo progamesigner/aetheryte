@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Aetheryte.Windows;
@@ -36,6 +37,37 @@ internal sealed partial class CoreBridge : IDisposable
 
     public static string SyncResolveJson(string requestJson) =>
         TakeOwnedString(NativeSyncResolveJson(requestJson));
+
+    public static string PatchCheckJson(string requestJson) =>
+        TakeOwnedString(NativePatchCheckJson(requestJson));
+
+    /// <summary>Blocks until patching ends; <paramref name="onProgress"/> runs on the calling thread.</summary>
+    public static unsafe string PatchInstallJson(string requestJson, Action<string> onProgress)
+    {
+        var context = GCHandle.Alloc(onProgress);
+        try
+        {
+            return TakeOwnedString(NativePatchInstallJson(requestJson, &OnEvent, GCHandle.ToIntPtr(context)));
+        }
+        finally
+        {
+            context.Free();
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnEvent(nint json, nint context)
+    {
+        try
+        {
+            var handler = (Action<string>)GCHandle.FromIntPtr(context).Target!;
+            handler(Marshal.PtrToStringUTF8(json) ?? string.Empty);
+        }
+        catch
+        {
+            // An exception must not unwind into Rust; a lost progress event is harmless.
+        }
+    }
 
     public void Dispose()
     {
@@ -88,6 +120,15 @@ internal sealed partial class CoreBridge : IDisposable
 
     [LibraryImport(LibraryName, EntryPoint = "aetheryte_sync_resolve_json", StringMarshalling = StringMarshalling.Utf8)]
     private static partial nint NativeSyncResolveJson(string requestJson);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_patch_check_json", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint NativePatchCheckJson(string requestJson);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_patch_install_json", StringMarshalling = StringMarshalling.Utf8)]
+    private static unsafe partial nint NativePatchInstallJson(
+        string requestJson,
+        delegate* unmanaged[Cdecl]<nint, nint, void> onProgress,
+        nint context);
 
     [LibraryImport(LibraryName, EntryPoint = "aetheryte_free_string")]
     private static partial void NativeFreeString(nint ptr);
