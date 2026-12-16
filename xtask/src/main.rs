@@ -1,7 +1,6 @@
 //! Build entry point for every platform: `cargo xtask <web|macos|windows|linux>`.
 
 use std::env;
-use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,12 +11,13 @@ const USAGE: &str = "usage: cargo xtask <task>
 tasks:
   web               build the Svelte login page into web/dist
   macos [--debug]   build macos/dist/Aetheryte.app
-  windows           build the NativeAOT MSIX into windows/AppPackages
+  windows           build windows/dist/Aetheryte-<version>-windows-x64-setup.exe
   linux             build linux/dist/aetheryte and stage the login page
 
 env:
   CODESIGN_IDENTITY  macOS signing identity (default: ad-hoc)
-  DOTNET             dotnet executable when it is not on PATH";
+  DOTNET             dotnet executable when it is not on PATH
+  ISCC               Inno Setup compiler (default: the Inno Setup 6 install folder)";
 
 /// Must match `platforms` in macos/Package.swift, or ring's C objects target the SDK version.
 const MACOS_DEPLOYMENT_TARGET: &str = "15.0";
@@ -124,6 +124,12 @@ fn windows() -> Result {
     let repo = repo();
     ffi()?;
     web()?;
+    let version = env!("CARGO_PKG_VERSION");
+    let dist = repo.join("windows").join("dist");
+    let app = dist.join("app");
+    if app.exists() {
+        fs::remove_dir_all(&app).map_err(io_err(&app))?;
+    }
     let dotnet = env::var_os("DOTNET").unwrap_or_else(|| "dotnet".into());
     run(Command::new(dotnet)
         .args([
@@ -132,23 +138,26 @@ fn windows() -> Result {
             "-c",
             "Release",
         ])
-        .args([
-            "-r",
-            "win-x64",
-            "-p:Platform=x64",
-            "-p:GenerateAppxPackageOnBuild=true",
-        ])
+        .args(["-r", "win-x64", "-p:Platform=x64"])
+        .arg(format!("-p:Version={version}"))
+        .arg("-o")
+        .arg(&app)
         .current_dir(&repo))?;
-    let packages = repo.join("windows").join("AppPackages");
-    let msix = fs::read_dir(&packages)
-        .map_err(io_err(&packages))?
-        .filter_map(|entry| entry.ok())
-        .flat_map(|entry| fs::read_dir(entry.path()).into_iter().flatten().flatten())
-        .map(|entry| entry.path())
-        .filter(|path| path.extension() == Some(OsStr::new("msix")))
-        .max_by_key(|path| fs::metadata(path).and_then(|m| m.modified()).ok())
-        .ok_or("dotnet publish finished but produced no .msix")?;
-    println!("{}", msix.display());
+    let iscc = env::var_os("ISCC")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"));
+    if !iscc.is_file() {
+        eprintln!("xtask: Inno Setup not found, so no installer; set ISCC to build one");
+        println!("{}", app.join("Aetheryte.exe").display());
+        return Ok(());
+    }
+    run(Command::new(&iscc)
+        .arg(format!("/DAppVersion={version}"))
+        .arg(format!("/DSourceDir={}", app.display()))
+        .arg(format!("/O{}", dist.display()))
+        .arg(repo.join("windows/installer/Aetheryte.iss")))?;
+    let setup = dist.join(format!("Aetheryte-{version}-windows-x64-setup.exe"));
+    println!("{}", setup.display());
     Ok(())
 }
 

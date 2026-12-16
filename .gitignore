@@ -3,7 +3,7 @@
 /web/dist
 /windows/bin
 /windows/obj
-/windows/AppPackages
+/windows/dist
 /linux/dist
 /linux/build
 /linux/vendor

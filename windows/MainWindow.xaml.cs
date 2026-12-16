@@ -53,7 +53,10 @@ public sealed partial class MainWindow : Window
         LoadConfig();
         Start();
 
-        await LoginWebView.EnsureCoreWebView2Async();
+        // Unpackaged, WebView2 would otherwise keep its profile beside the executable.
+        var environment = await CoreWebView2Environment.CreateWithOptionsAsync(
+            null, Path.Combine(AppDataDir, "WebView2"), null);
+        await LoginWebView.EnsureCoreWebView2Async(environment);
         var webView = LoginWebView.CoreWebView2;
 
         var webDir = Path.Combine(AppContext.BaseDirectory, "Assets", "web");

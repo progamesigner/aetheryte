@@ -9,8 +9,11 @@
     <Platforms>x64</Platforms>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
     <UseWinUI>true</UseWinUI>
+    <!-- Unpackaged and self-contained: the installer ships the Windows App SDK runtime too. -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <!-- Still needed without MSIX: it generates Aetheryte.pri, or XAML fails at startup. -->
     <EnableMsixTooling>true</EnableMsixTooling>
-    <WindowsAppSDKSelfContained>false</WindowsAppSDKSelfContained>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <PublishAot>true</PublishAot>
     <PublishTrimmed>true</PublishTrimmed>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -18,13 +21,9 @@
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AppxPackageSigningEnabled>false</AppxPackageSigningEnabled>
-    <GenerateAppInstallerFile>false</GenerateAppInstallerFile>
-    <AppxBundle>Never</AppxBundle>
   </PropertyGroup>
 
   <ItemGroup>
-    <Content Include="Assets\*.png" />
     <Content Include="..\web\dist\**" Condition="Exists('..\web\dist\index.html')" Link="Assets\web\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\target\release\aetheryte_ffi.dll" Condition="Exists('..\target\release\aetheryte_ffi.dll')" Link="aetheryte_ffi.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

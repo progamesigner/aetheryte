@@ -1,0 +1,45 @@
+; Per-user installer for the unpackaged launcher; `cargo xtask windows` defines AppVersion and SourceDir.
+
+#ifndef AppVersion
+  #error Define AppVersion, for example /DAppVersion=0.1.0
+#endif
+#ifndef SourceDir
+  #error Define SourceDir as the dotnet publish output folder
+#endif
+
+[Setup]
+AppId={{AF45DFA9-E141-4BDB-9915-9F9A4F197FD7}
+AppName=Aetheryte
+AppVersion={#AppVersion}
+AppPublisher=0x148
+VersionInfoVersion={#AppVersion}
+PrivilegesRequired=lowest
+DefaultDirName={autopf}\Aetheryte
+DisableProgramGroupPage=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.19041
+OutputBaseFilename=Aetheryte-{#AppVersion}-windows-x64-setup
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+UninstallDisplayIcon={app}\Aetheryte.exe
+CloseApplications=yes
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "chinesetraditional"; MessagesFile: "ChineseTraditional.isl"
+
+[Files]
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{autoprograms}\Aetheryte"; Filename: "{app}\Aetheryte.exe"
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\aetheryte"; ValueType: string; ValueData: "URL:Aetheryte"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\aetheryte"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\aetheryte\shell\open\command"; ValueType: string; ValueData: """{app}\Aetheryte.exe"" ""%1"""
+
+[Run]
+Filename: "{app}\Aetheryte.exe"; Flags: nowait postinstall skipifsilent
