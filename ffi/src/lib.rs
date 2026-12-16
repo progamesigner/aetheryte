@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use aetheryte_core::auth::{self, LoginCredentials};
 use aetheryte_core::launch::{self, LaunchSpec};
 use aetheryte_core::machine::StateMachine;
+use aetheryte_core::patch::{self, PatchRequest};
 use aetheryte_core::protocol::{ErrorKind, Event, Intent};
 use aetheryte_core::sync::{self, Side, SyncOutcome, SyncSpec};
 use aetheryte_core::wine::{self, WineRequest};
@@ -290,6 +291,50 @@ pub unsafe extern "C" fn aetheryte_run_game_json(
     into_c_string(payload.to_string())
 }
 
+/// Asks the patch server what the installation needs; blocks on the network.
+///
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aetheryte_patch_check_json(request_json: *const c_char) -> *mut c_char {
+    let payload = match parse_request::<PatchRequest>(request_json) {
+        Ok(req) => match patch::check(&req) {
+            Ok(result) => json!({ "ok": true, "result": result }),
+            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+        },
+        Err(err) => json!({ "ok": false, "error": err }),
+    };
+    into_c_string(payload.to_string())
+}
+
+/// Downloads and applies every pending patch; blocks until done, emitting progress events.
+///
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aetheryte_patch_install_json(
+    request_json: *const c_char,
+    on_progress: AetheryteEventFn,
+    context: *mut c_void,
+) -> *mut c_char {
+    let payload = match parse_request::<PatchRequest>(request_json) {
+        Ok(req) => match patch::install(&req, &mut |p| {
+            emit(
+                on_progress,
+                context,
+                serde_json::to_value(p).unwrap_or_default(),
+            )
+        }) {
+            Ok(()) => json!({ "ok": true }),
+            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+        },
+        Err(err) => json!({ "ok": false, "error": err }),
+    };
+    into_c_string(payload.to_string())
+}
+
 #[derive(Deserialize)]
 struct ResolveRequest {
     #[serde(flatten)]
@@ -421,6 +466,27 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(out["ok"], false);
         assert_eq!(out["error"], "Wine runtime is not installed");
+    }
+
+    #[test]
+    fn patch_calls_report_errors_without_touching_the_network() {
+        let dir = std::env::temp_dir().join(format!("aetheryte-ffi-patch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let req = CString::new(json!({ "game_dir": dir }).to_string()).unwrap();
+        let checked = take(unsafe { aetheryte_patch_check_json(req.as_ptr()) });
+        let global =
+            CString::new(json!({ "region": "global", "game_dir": dir }).to_string()).unwrap();
+        let installed = take(unsafe {
+            aetheryte_patch_install_json(global.as_ptr(), None, std::ptr::null_mut())
+        });
+        let bad = take(unsafe { aetheryte_patch_check_json(std::ptr::null()) });
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(checked["ok"], false);
+        assert!(checked["error"].as_str().unwrap().contains("ffxivgame.ver"));
+        assert_eq!(installed["ok"], false);
+        assert!(installed["error"].as_str().unwrap().contains("Global"));
+        assert_eq!(bad["ok"], false);
     }
 
     #[test]
