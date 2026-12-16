@@ -6,7 +6,8 @@ Releases are not code-signed yet, so each platform needs one extra step:
 
 - **Windows 11 (x64)**: install the [Windows App Runtime 2.7](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads),
   then run `Add-AppxPackage -AllowUnsigned Aetheryte-<version>-windows-x64.msix` in an
-  administrator PowerShell.
+  administrator PowerShell. Double-clicking the MSIX fails with 0x800B010A because App
+  Installer only accepts signed packages.
 - **macOS 15 or later (Apple silicon)**: unzip, move `Aetheryte.app` to `/Applications`, then run
   `xattr -dr com.apple.quarantine /Applications/Aetheryte.app` so Gatekeeper lets it open.
 - **Linux (x86_64)**: `flatpak install --user Aetheryte-<version>-linux-x86_64.flatpak`; Flatpak
