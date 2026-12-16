@@ -259,7 +259,10 @@ fn serve(stream: TcpStream, patches: &[Patch], rate: f64) -> std::io::Result<()>
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
     let mut stream = stream;
-    println!("{method} {path}");
+    match headers.get("range") {
+        Some(range) => println!("{method} {path} ({range})"),
+        None => println!("{method} {path}"),
+    }
     match method {
         "POST" => version_check(&mut stream, &path, &String::from_utf8_lossy(&body), patches),
         "GET" => download(&mut stream, &path, headers.get("range"), patches, rate),
