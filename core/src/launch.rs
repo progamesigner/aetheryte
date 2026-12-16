@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
+use crate::proton::{ProtonError, ProtonLayout};
 use crate::region::{Region, UnsupportedRegion};
 use crate::runtime::Runtime;
 use crate::wine::{WineError, WineLayout};
@@ -25,7 +26,7 @@ pub struct LaunchSpec {
     pub session_id: String,
     #[serde(default)]
     pub runtime: Runtime,
-    /// App data folder holding the Wine runtime and prefix; required for `WineMac`.
+    /// App data folder holding the Wine runtime and prefix; required for `WineMac` and `Proton`.
     #[serde(default)]
     pub data_dir: Option<PathBuf>,
 }
@@ -65,14 +66,14 @@ pub enum LaunchError {
     Spawn(std::io::Error),
     #[error("failed to wait for game process: {0}")]
     Wait(std::io::Error),
-    #[error("runtime not supported yet: {0:?}")]
-    UnsupportedRuntime(Runtime),
-    #[error("data_dir is required for the Wine runtime")]
+    #[error("data_dir is required for the Wine or Proton runtime")]
     MissingDataDir,
     #[error("Wine runtime is not installed")]
     WineNotReady,
     #[error(transparent)]
     Wine(#[from] WineError),
+    #[error(transparent)]
+    Proton(#[from] ProtonError),
 }
 
 pub fn parse_launch_args(args: &[String]) -> Result<LaunchRequest, LaunchParseError> {
@@ -193,7 +194,16 @@ fn game_command(spec: &LaunchSpec) -> Result<(Command, Option<WineLayout>), Laun
             }
             (layout.command(&resolved.executable), Some(layout))
         }
-        other => return Err(LaunchError::UnsupportedRuntime(other)),
+        Runtime::Proton => {
+            let data_dir = spec
+                .data_dir
+                .as_deref()
+                .ok_or(LaunchError::MissingDataDir)?;
+            (
+                ProtonLayout::new(data_dir).command(&resolved.executable)?,
+                None,
+            )
+        }
     };
     cmd.current_dir(&resolved.working_dir).args(&resolved.args);
     Ok((cmd, layout))
@@ -266,6 +276,87 @@ mod tests {
     fn formats_wine_user_path_with_z_drive() {
         let formatted = format_user_path(Path::new("/Users/me/ffxivConfig"), true).unwrap();
         assert_eq!(formatted, r"Z:\Users\me\ffxivConfig");
+    }
+
+    #[test]
+    fn builds_proton_command_without_a_shell() {
+        let directory = tempfile::tempdir().unwrap();
+        let layout = crate::proton::tests::installed(directory.path());
+        let game_dir = directory.path().join("game with spaces");
+        fs::create_dir_all(game_dir.join("game")).unwrap();
+        fs::write(game_dir.join("game/ffxiv_dx11.exe"), "").unwrap();
+        let spec = LaunchSpec {
+            region: Region::Taiwan,
+            game_dir: game_dir.clone(),
+            user_path: Some(directory.path().join("settings")),
+            session_id: "SID".into(),
+            runtime: Runtime::Proton,
+            data_dir: Some(directory.path().into()),
+        };
+        let (command, wine) = game_command(&spec).unwrap();
+        assert!(wine.is_none());
+        assert_eq!(command.get_program(), layout.umu.join("umu-run"));
+        assert_eq!(
+            command.get_current_dir(),
+            Some(game_dir.join("game").as_path())
+        );
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args[0], game_dir.join("game/ffxiv_dx11.exe"));
+        assert!(
+            args.iter()
+                .any(|arg| arg.to_string_lossy().starts_with("UserPath=Z:"))
+        );
+        let env: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+        for (key, value) in [
+            ("GAMEID", "0"),
+            ("STORE", "none"),
+            ("PROTON_VERB", "waitforexitandrun"),
+        ] {
+            assert_eq!(
+                env[std::ffi::OsStr::new(key)],
+                Some(std::ffi::OsStr::new(value))
+            );
+        }
+        assert_eq!(
+            env[std::ffi::OsStr::new("PROTONPATH")],
+            Some(layout.proton.as_os_str())
+        );
+        assert_eq!(
+            env[std::ffi::OsStr::new("WINEPREFIX")],
+            Some(layout.prefix.as_os_str())
+        );
+        let mut missing = spec;
+        missing.data_dir = None;
+        assert!(matches!(
+            game_command(&missing),
+            Err(LaunchError::MissingDataDir)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn waits_for_umu_and_reports_its_exit_status() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let layout = crate::proton::tests::installed(directory.path());
+        let runner = layout.umu.join("umu-run");
+        fs::write(&runner, "#!/bin/sh\nsleep 0.1\nexit 7\n").unwrap();
+        fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(directory.path().join("game")).unwrap();
+        fs::write(directory.path().join("game/ffxiv_dx11.exe"), "").unwrap();
+        let spec = LaunchSpec {
+            region: Region::Taiwan,
+            game_dir: directory.path().into(),
+            user_path: None,
+            session_id: "SID".into(),
+            runtime: Runtime::Proton,
+            data_dir: Some(directory.path().into()),
+        };
+        let mut started = Vec::new();
+        let code = run_game(&spec, &mut |pid| started.push(pid)).unwrap();
+        assert_eq!(code, 7);
+        assert_eq!(started.len(), 1);
+        assert!(started[0] > 0);
     }
 
     #[test]
