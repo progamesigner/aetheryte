@@ -7,11 +7,13 @@ mod taiwan;
 pub mod version;
 pub mod zipatch;
 
+use std::collections::VecDeque;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -106,6 +108,10 @@ pub enum PatchProgress {
         name: String,
         downloaded: u64,
         total: u64,
+        /// Over the last few seconds; 0 until there is enough to measure.
+        bytes_per_second: u64,
+        /// Time left for the downloads at that speed.
+        eta_seconds: Option<u64>,
     },
     Applying {
         index: usize,
@@ -422,16 +428,21 @@ fn install_batch(
 
         let result = (|| {
             let mut ready: Vec<Option<PathBuf>> = vec![None; count];
+            let mut meter = Meter::default();
             let mut next = 0;
             while next < count {
                 match rx.recv() {
                     Ok(Message::Downloaded { index, bytes }) => {
+                        let downloaded = before[index] + bytes;
+                        let speed = meter.record(Instant::now(), downloaded);
                         progress(PatchProgress::Downloading {
                             index,
                             count,
                             name: patches[index].name.clone(),
-                            downloaded: before[index] + bytes,
+                            downloaded,
                             total,
+                            bytes_per_second: speed,
+                            eta_seconds: (speed > 0).then(|| (total - downloaded).div_ceil(speed)),
                         })
                     }
                     Ok(Message::Ready { index, result }) => ready[index] = Some(result?),
@@ -459,6 +470,30 @@ fn install_batch(
         applied.1.notify_all();
         result
     })
+}
+
+/// Download speed over a sliding window, so a stall or a burst shows within seconds.
+#[derive(Default)]
+struct Meter {
+    samples: VecDeque<(Instant, u64)>,
+}
+
+impl Meter {
+    const WINDOW: Duration = Duration::from_secs(10);
+
+    /// Records the running byte count and returns bytes per second, or 0 below one second.
+    fn record(&mut self, now: Instant, downloaded: u64) -> u64 {
+        self.samples.push_back((now, downloaded));
+        while self.samples.len() > 2 && now - self.samples[1].0 >= Self::WINDOW {
+            self.samples.pop_front();
+        }
+        let (start, from) = self.samples[0];
+        let elapsed = (now - start).as_secs_f64();
+        if elapsed < 1.0 {
+            return 0;
+        }
+        (downloaded.saturating_sub(from) as f64 / elapsed) as u64
+    }
 }
 
 /// Validates the whole file, applies it, then commits the version. Until the version file
@@ -981,6 +1016,20 @@ pub(crate) mod tests {
             assert!(!windows_path_within(Path::new(outside), root), "{outside}");
         }
         assert!(!windows_path_within(Path::new(r"C:\x"), Path::new("")));
+    }
+
+    #[test]
+    fn measures_speed_over_the_last_ten_seconds() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut meter = Meter::default();
+        assert_eq!(meter.record(at(0), 0), 0);
+        assert_eq!(meter.record(at(0) + Duration::from_millis(500), 500), 0);
+        assert_eq!(meter.record(at(2), 2_000), 1_000);
+        assert_eq!(meter.record(at(10), 10_000), 1_000);
+        // A stall from 10 s on: samples older than ten seconds leave the window.
+        assert_eq!(meter.record(at(15), 10_000), 8_000 / 13);
+        assert_eq!(meter.record(at(25), 10_000), 0);
     }
 
     #[test]
