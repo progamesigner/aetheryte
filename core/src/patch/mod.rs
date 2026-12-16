@@ -146,8 +146,6 @@ pub enum PatchError {
     NoSpace { needed: u64, free: u64 },
     #[error("{0} 不是遊戲安裝資料夾，也不是空資料夾；請選擇空資料夾來安裝遊戲")]
     NotEmpty(PathBuf),
-    #[error("不能把遊戲安裝在 {0}：解除安裝 Aetheryte 時，Windows 可能會一併刪除這裡的檔案")]
-    PackageStorage(PathBuf),
     #[error("update cancelled")]
     Cancelled,
     #[error(transparent)]
@@ -208,8 +206,8 @@ fn state(game_dir: &Path) -> Result<InstallState, PatchError> {
     Ok(InstallState::Empty)
 }
 
-/// Gets the folder ready for `install_with`: an install from scratch needs `install_game` and a
-/// folder outside package storage, and gets its marker before the first download.
+/// Gets the folder ready for `install_with`: an install from scratch needs `install_game`, and
+/// gets its marker before the first download.
 fn begin(game_dir: &Path, install_game: bool) -> Result<(), PatchError> {
     let state = state(game_dir)?;
     if state == InstallState::Installed {
@@ -218,9 +216,6 @@ fn begin(game_dir: &Path, install_game: bool) -> Result<(), PatchError> {
     if !install_game {
         return Err(PatchError::NotInstalled(game_dir.to_owned()));
     }
-    if let Some(root) = package_storage(game_dir) {
-        return Err(PatchError::PackageStorage(root));
-    }
     if state == InstallState::Empty {
         let marker = game_dir.join(INSTALLING_MARKER);
         fs::create_dir_all(marker.parent().unwrap_or(game_dir))?;
@@ -228,29 +223,6 @@ fn begin(game_dir: &Path, install_game: bool) -> Result<(), PatchError> {
         file.sync_all()?;
     }
     Ok(())
-}
-
-/// The per-user AppData folder holding `path`, when Windows may redirect a packaged app's
-/// writes there into package storage that uninstalling deletes.
-fn package_storage(path: &Path) -> Option<PathBuf> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let roots = ["LOCALAPPDATA", "APPDATA"].map(|name| std::env::var_os(name).map(PathBuf::from));
-    roots
-        .into_iter()
-        .flatten()
-        .find(|root| windows_path_within(path, root))
-}
-
-/// Case-insensitive, separator-agnostic test of whether `path` is `root` or below it.
-fn windows_path_within(path: &Path, root: &Path) -> bool {
-    let normal = |p: &Path| {
-        let text = p.to_string_lossy().replace('/', "\\").to_lowercase();
-        text.trim_end_matches('\\').to_owned()
-    };
-    let (path, root) = (normal(path), normal(root));
-    !root.is_empty() && (path == root || path.starts_with(&format!("{root}\\")))
 }
 
 /// Downloads, verifies and applies everything the server lists, then checks again until the
@@ -995,27 +967,6 @@ pub(crate) mod tests {
         let done = installed(&game_dir).unwrap();
         assert_eq!(done.get(Repository::Expansion(1)), f.catalog[2].version);
         assert!(game_dir.join("game/movie/ex1/new.bk2").is_file());
-    }
-
-    #[test]
-    fn recognises_appdata_paths_whatever_their_spelling() {
-        let root = Path::new(r"C:\Users\Ada\AppData\Local");
-        for inside in [
-            r"C:\Users\Ada\AppData\Local",
-            r"c:\users\ada\appdata\local\Games\FFXIV",
-            "C:/Users/Ada/AppData/Local/Packages/x/LocalCache",
-            r"C:\Users\Ada\AppData\Local\",
-        ] {
-            assert!(windows_path_within(Path::new(inside), root), "{inside}");
-        }
-        for outside in [
-            r"C:\Users\Ada\AppData\LocalLow\x",
-            r"D:\Games\FFXIV",
-            r"C:\Users",
-        ] {
-            assert!(!windows_path_within(Path::new(outside), root), "{outside}");
-        }
-        assert!(!windows_path_within(Path::new(r"C:\x"), Path::new("")));
     }
 
     #[test]
