@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use aetheryte_core::auth::{self, LoginCredentials, LoginSession};
 use aetheryte_core::launch::{self, LaunchSpec};
 use aetheryte_core::machine::StateMachine;
-use aetheryte_core::patch::{self, CheckResult, PatchProgress, PatchRequest};
+use aetheryte_core::patch::{self, CheckResult, InstallState, PatchProgress, PatchRequest};
 use aetheryte_core::protocol::{ErrorKind, Intent};
 use aetheryte_core::proton;
 use aetheryte_core::region::Region;
@@ -36,6 +36,7 @@ enum Msg {
     Prepared(Result<(), String>),
     Progress(u64, u64),
     Checked(Result<CheckResult, String>),
+    Install,
     Patching(PatchProgress),
     Patched(Result<(), String>),
     Web(String),
@@ -56,6 +57,7 @@ impl std::fmt::Debug for Msg {
             Self::Prepared(_) => "Prepared",
             Self::Progress(_, _) => "Progress",
             Self::Checked(_) => "Checked",
+            Self::Install => "Install",
             Self::Patching(_) => "Patching",
             Self::Patched(_) => "Patched",
             Self::Web(_) => "Web",
@@ -96,6 +98,7 @@ struct Widgets {
     store: gtk::Entry,
     status: gtk::Label,
     progress: gtk::ProgressBar,
+    install: gtk::Button,
     retry: gtk::Button,
     web: webkit6::WebView,
     conflicts: gtk::Box,
@@ -120,10 +123,17 @@ impl Component for App {
 
     fn init(_: (), root: Self::Root, sender: ComponentSender<Self>) -> ComponentParts<Self> {
         let data = glib::user_data_dir().join("aetheryte");
-        let config = std::fs::read(data.join("config.json"))
+        let mut config: Config = std::fs::read(data.join("config.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        if config.game_dir.is_empty() {
+            // Suggested only; it is saved once the user applies the settings.
+            config.game_dir = Region::Taiwan
+                .default_install_dir()
+                .map(|dir| dir.to_string_lossy().into_owned())
+                .unwrap_or_default();
+        }
         let model = Self {
             machine: StateMachine::new(),
             config,
@@ -173,6 +183,12 @@ impl Component for App {
         let progress = gtk::ProgressBar::new();
         progress.set_visible(false);
         content.append(&progress);
+        let install = gtk::Button::with_label("安裝遊戲");
+        install.add_css_class("suggested-action");
+        install.set_visible(false);
+        let input = sender.input_sender().clone();
+        install.connect_clicked(move |_| input.emit(Msg::Install));
+        content.append(&install);
         let retry = gtk::Button::with_label("重試");
         retry.set_visible(false);
         let input = sender.input_sender().clone();
@@ -204,6 +220,7 @@ impl Component for App {
                 store,
                 status,
                 progress,
+                install,
                 retry,
                 web,
                 conflicts,
@@ -298,6 +315,10 @@ impl Component for App {
             Msg::Checked(result) => match result {
                 Ok(check) => {
                     self.game_version = check.installed.game.map(|v| v.to_string());
+                    if check.state != InstallState::Installed {
+                        self.offer_install(widgets, &check);
+                        return;
+                    }
                     self.machine.dispatch(Intent::UpdateChecked {
                         needs_patch: check.needs_patch,
                     });
@@ -306,18 +327,16 @@ impl Component for App {
                         return;
                     }
                     self.working(widgets, "正在更新遊戲…");
-                    let request = self.patch_request();
-                    let input = sender.input_sender().clone();
-                    std::thread::spawn(move || {
-                        let result = patch::install(&request, &mut |progress| {
-                            input.emit(Msg::Patching(progress))
-                        })
-                        .map_err(|error| error.to_string());
-                        input.emit(Msg::Patched(result));
-                    });
+                    self.run_install(&sender, false);
                 }
                 Err(error) => self.patch_failed(widgets, root, ErrorKind::Network, &error),
             },
+            Msg::Install => {
+                self.working(widgets, "正在安裝遊戲…");
+                self.machine
+                    .dispatch(Intent::UpdateChecked { needs_patch: true });
+                self.run_install(&sender, true);
+            }
             Msg::Patching(progress) => {
                 let (label, fraction) = match progress {
                     PatchProgress::Checking => ("正在確認遊戲版本…".to_owned(), None),
@@ -326,16 +345,24 @@ impl Component for App {
                         count,
                         downloaded,
                         total,
+                        bytes_per_second,
+                        eta_seconds,
                         ..
-                    } => (
-                        format!(
-                            "正在下載更新 {}/{count}：{} / {} MiB",
+                    } => {
+                        let mut label = format!(
+                            "正在下載更新 {}/{count}：{} / {}",
                             index + 1,
-                            downloaded / 1_048_576,
-                            total / 1_048_576
-                        ),
-                        Some(downloaded as f64 / total.max(1) as f64),
-                    ),
+                            size_text(downloaded),
+                            size_text(total)
+                        );
+                        if bytes_per_second > 0 {
+                            label += &format!("，每秒 {}", size_text(bytes_per_second));
+                        }
+                        if let Some(eta) = eta_seconds {
+                            label += &format!("，約還要 {}", duration_text(eta));
+                        }
+                        (label, Some(downloaded as f64 / total.max(1) as f64))
+                    }
                     PatchProgress::Applying {
                         index,
                         count,
@@ -583,7 +610,45 @@ impl App {
         PatchRequest {
             region: Region::Taiwan,
             game_dir: self.config.game_dir.clone().into(),
+            install_game: false,
         }
+    }
+
+    /// Installing the whole game waits for the user: it is about 100 GB.
+    fn offer_install(&mut self, widgets: &Widgets, check: &CheckResult) {
+        self.busy = false;
+        widgets.settings.set_sensitive(true);
+        widgets.progress.set_visible(false);
+        let resume = check.state == InstallState::Installing;
+        let action = if resume { "繼續安裝" } else { "安裝" };
+        widgets.status.set_label(&format!(
+            "{} 還沒有安裝遊戲。{action}需要下載 {}，安裝後約佔 {}。",
+            self.config.game_dir,
+            size_text(check.total_bytes),
+            size_text(check.installed_bytes)
+        ));
+        widgets.install.set_label(if resume {
+            "繼續安裝遊戲"
+        } else {
+            "安裝遊戲"
+        });
+        widgets.install.set_visible(true);
+    }
+
+    /// Updates, or with `install_game` installs, the game on a worker thread.
+    fn run_install(&self, sender: &ComponentSender<Self>, install_game: bool) {
+        let request = PatchRequest {
+            install_game,
+            ..self.patch_request()
+        };
+        let input = sender.input_sender().clone();
+        std::thread::spawn(move || {
+            let result = patch::install(&request, &mut |progress| {
+                input.emit(Msg::Patching(progress))
+            })
+            .map_err(|error| error.to_string());
+            input.emit(Msg::Patched(result));
+        });
     }
 
     /// Login stays closed until the game is current; Retry runs the whole preparation again.
@@ -660,6 +725,7 @@ impl App {
         self.busy = true;
         self.ready = false;
         widgets.settings.set_sensitive(false);
+        widgets.install.set_visible(false);
         widgets.retry.set_visible(false);
         widgets.web.set_sensitive(false);
         widgets.status.set_label(message);
@@ -686,10 +752,29 @@ impl App {
         self.ready = false;
         widgets.settings.set_sensitive(!self.after_game);
         widgets.progress.set_visible(false);
+        widgets.install.set_visible(false);
         widgets.web.set_visible(false);
         widgets.status.set_label(message);
         widgets.retry.set_visible(true);
         attention(root, message);
+    }
+}
+
+/// Bytes as GB above one GiB, else MB, in the binary units file managers show.
+fn size_text(bytes: u64) -> String {
+    let bytes = bytes as f64;
+    if bytes >= 1_073_741_824.0 {
+        format!("{:.1} GB", bytes / 1_073_741_824.0)
+    } else {
+        format!("{:.1} MB", bytes / 1_048_576.0)
+    }
+}
+
+fn duration_text(seconds: u64) -> String {
+    match seconds {
+        0..60 => "不到 1 分鐘".to_owned(),
+        60..3600 => format!("{} 分鐘", seconds.div_ceil(60)),
+        _ => format!("{} 小時 {} 分", seconds / 3600, seconds % 3600 / 60),
     }
 }
 
