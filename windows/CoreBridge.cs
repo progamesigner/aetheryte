@@ -30,6 +30,13 @@ internal sealed partial class CoreBridge : IDisposable
     public static string LaunchGameJson(string requestJson) =>
         TakeOwnedString(NativeLaunchGameJson(requestJson));
 
+    public static string SyncPullJson(string specJson) => TakeOwnedString(NativeSyncPullJson(specJson));
+
+    public static string SyncPushJson(string specJson) => TakeOwnedString(NativeSyncPushJson(specJson));
+
+    public static string SyncResolveJson(string requestJson) =>
+        TakeOwnedString(NativeSyncResolveJson(requestJson));
+
     public void Dispose()
     {
         if (_handle != 0)
@@ -72,6 +79,15 @@ internal sealed partial class CoreBridge : IDisposable
 
     [LibraryImport(LibraryName, EntryPoint = "aetheryte_launch_game_json", StringMarshalling = StringMarshalling.Utf8)]
     private static partial nint NativeLaunchGameJson(string requestJson);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_sync_pull_json", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint NativeSyncPullJson(string specJson);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_sync_push_json", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint NativeSyncPushJson(string specJson);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_sync_resolve_json", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint NativeSyncResolveJson(string requestJson);
 
     [LibraryImport(LibraryName, EntryPoint = "aetheryte_free_string")]
     private static partial void NativeFreeString(nint ptr);

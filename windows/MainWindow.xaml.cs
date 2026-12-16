@@ -12,22 +12,34 @@ namespace Aetheryte.Windows;
 
 public sealed partial class MainWindow : Window
 {
+    private enum RetryAction { None, Pull, Push }
+
     private readonly string[] _launchArgs;
     private readonly CoreBridge _core = new();
-    private readonly string _configPath = Path.Combine(
+    private static readonly string AppDataDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Aetheryte",
-        "config.json");
+        "Aetheryte");
+    private readonly string _configPath = Path.Combine(AppDataDir, "config.json");
+    private readonly Dictionary<string, string> _choices = [];
+    private readonly List<string> _conflictPaths = [];
     private bool _initialized;
     private bool _loadingConfig;
+    private bool _gameRunning;
+    private bool _conflictAfterGame;
+    private RetryAction _retry;
     private string? _activeProfile;
+    private TrayIcon? _tray;
 
     public MainWindow(string[] launchArgs)
     {
         _launchArgs = launchArgs;
         InitializeComponent();
         Activated += MainWindow_Activated;
-        Closed += (_, _) => _core.Dispose();
+        Closed += (_, _) =>
+        {
+            _tray?.Dispose();
+            _core.Dispose();
+        };
     }
 
     private async void MainWindow_Activated(object sender, WindowActivatedEventArgs args)
@@ -48,6 +60,7 @@ public sealed partial class MainWindow : Window
         // M1 skips patching and transitions straight to login.
         _core.DispatchJson("""{"type":"update_checked","needs_patch":false}""");
         _activeProfile = ReadActiveProfile();
+        UpdateSyncHint();
 
         await LoginWebView.EnsureCoreWebView2Async();
         var webView = LoginWebView.CoreWebView2;
@@ -64,7 +77,7 @@ public sealed partial class MainWindow : Window
         };
 
         webView.Navigate("https://aetheryte.ffxiv.com.tw/index.html");
-        StatusText.Text = "請確認遊戲目錄後輸入帳號、密碼與 OTP";
+        await PullAsync();
     }
 
     private string? ReadActiveProfile()
@@ -88,6 +101,36 @@ public sealed partial class MainWindow : Window
             "ffxivConfig");
     }
 
+    /// <summary>Only profiles sync; without one the game keeps its default settings folder.</summary>
+    private bool WriteSyncSpec(Utf8JsonWriter w)
+    {
+        var syncDir = SyncDirBox.Text;
+        var userPath = ResolveUserPath();
+        if (string.IsNullOrEmpty(syncDir) || userPath is null) return false;
+        w.WriteString("user_path", userPath);
+        w.WriteString("store", syncDir);
+        w.WriteString("profile", _activeProfile);
+        w.WriteString("state_file", Path.Combine(AppDataDir, "sync", $"{_activeProfile}.json"));
+        w.WriteString("machine", Environment.MachineName);
+        return true;
+    }
+
+    private string? SyncSpecJson()
+    {
+        var enabled = false;
+        var json = BuildJson(w => enabled = WriteSyncSpec(w));
+        return enabled ? json : null;
+    }
+
+    private void UpdateSyncHint()
+    {
+        SyncHint.Text = _activeProfile is null
+            ? "只有指定 profile 時才同步，例如 --profile main 或 aetheryte://launch?profile=main。"
+            : string.IsNullOrEmpty(SyncDirBox.Text)
+                ? $"Profile「{_activeProfile}」：選擇同步資料夾後，遊戲啟動前取回、結束後上傳。"
+                : $"Profile「{_activeProfile}」：遊戲啟動前取回、結束後上傳。FFXIV.cfg 等本機設定不同步。";
+    }
+
     private void LoadConfig()
     {
         _loadingConfig = true;
@@ -98,6 +141,10 @@ public sealed partial class MainWindow : Window
             if (doc.RootElement.TryGetProperty("gameDir", out var prop) && prop.ValueKind == JsonValueKind.String)
             {
                 GameDirBox.Text = prop.GetString() ?? string.Empty;
+            }
+            if (doc.RootElement.TryGetProperty("syncDir", out var sync) && sync.ValueKind == JsonValueKind.String)
+            {
+                SyncDirBox.Text = sync.GetString() ?? string.Empty;
             }
         }
         catch
@@ -110,13 +157,16 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void SaveConfig(string gameDir)
+    private void SaveConfig()
     {
         try
         {
-            var dir = Path.GetDirectoryName(_configPath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            var json = BuildJson(w => w.WriteString("gameDir", gameDir));
+            Directory.CreateDirectory(AppDataDir);
+            var json = BuildJson(w =>
+            {
+                w.WriteString("gameDir", GameDirBox.Text.Trim());
+                w.WriteString("syncDir", SyncDirBox.Text);
+            });
             File.WriteAllText(_configPath, json, Encoding.UTF8);
         }
         catch
@@ -128,19 +178,221 @@ public sealed partial class MainWindow : Window
     private void GameDirBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_loadingConfig) return;
-        SaveConfig(GameDirBox.Text.Trim());
+        SaveConfig();
     }
 
     private async void BrowseGameDir_Click(object sender, RoutedEventArgs e)
+    {
+        var folder = await PickFolderAsync();
+        if (folder is not null)
+        {
+            GameDirBox.Text = folder;
+            SaveConfig();
+        }
+    }
+
+    private async void BrowseSyncDir_Click(object sender, RoutedEventArgs e)
+    {
+        var folder = await PickFolderAsync();
+        if (folder is not null) await SetSyncDirAsync(folder);
+    }
+
+    private async void ClearSyncDir_Click(object sender, RoutedEventArgs e) => await SetSyncDirAsync("");
+
+    private async Task SetSyncDirAsync(string folder)
+    {
+        if (_gameRunning || folder == SyncDirBox.Text) return;
+        SyncDirBox.Text = folder;
+        SaveConfig();
+        UpdateSyncHint();
+        if (!_conflictAfterGame) await PullAsync();
+    }
+
+    private async Task<string?> PickFolderAsync()
     {
         var picker = new FolderPicker();
         picker.FileTypeFilter.Add("*");
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
         var folder = await picker.PickSingleFolderAsync();
-        if (folder is not null)
+        return folder?.Path;
+    }
+
+    /// <summary>Before login, so a conflict is settled before the OTP starts its clock.</summary>
+    private async Task PullAsync()
+    {
+        var spec = SyncSpecJson();
+        if (spec is null)
         {
-            GameDirBox.Text = folder.Path;
-            SaveConfig(folder.Path);
+            ShowLogin();
+            return;
+        }
+        ShowStatus("正在同步角色設定...");
+        var reply = await Task.Run(() => CoreBridge.SyncPullJson(spec));
+        HandleSyncReply(reply, afterGame: false);
+    }
+
+    private async Task PushAsync()
+    {
+        var spec = SyncSpecJson();
+        if (spec is null)
+        {
+            Finish();
+            return;
+        }
+        ShowStatus("正在同步角色設定...");
+        var reply = await Task.Run(() => CoreBridge.SyncPushJson(spec));
+        HandleSyncReply(reply, afterGame: true);
+    }
+
+    private void HandleSyncReply(string reply, bool afterGame)
+    {
+        using var doc = JsonDocument.Parse(reply);
+        var root = doc.RootElement;
+        if (!root.TryGetProperty("ok", out var ok) || !ok.GetBoolean())
+        {
+            var error = root.TryGetProperty("error", out var e) ? e.GetString() : null;
+            var message = $"角色設定同步失敗：{error ?? "未知錯誤"}";
+            _retry = afterGame ? RetryAction.Push : RetryAction.Pull;
+            if (afterGame)
+            {
+                _core.DispatchJson(BuildJson(w =>
+                {
+                    w.WriteString("type", "fail");
+                    w.WriteString("kind", "sync");
+                    w.WriteString("message", message);
+                }));
+                Attention(message);
+            }
+            ShowStatus(message, retry: true);
+            return;
+        }
+
+        var result = root.GetProperty("result");
+        if (result.GetProperty("outcome").GetString() == "conflict")
+        {
+            ShowConflict(result.GetProperty("files"), afterGame);
+            if (afterGame) Attention("角色設定在其他電腦上也改過，請選擇要保留的版本");
+        }
+        else if (afterGame)
+        {
+            Finish();
+        }
+        else
+        {
+            ShowLogin();
+        }
+    }
+
+    /// <summary>The game exited and its settings are pushed: nothing is left for the launcher.</summary>
+    private void Finish()
+    {
+        _core.DispatchJson("""{"type":"sync_finished"}""");
+        _tray?.Dispose();
+        _tray = null;
+        Application.Current.Exit();
+    }
+
+    private void Attention(string message)
+    {
+        AppWindow.Show();
+        Activate();
+        _tray?.Notify(message);
+    }
+
+    private void ShowStatus(string message, bool retry = false)
+    {
+        StatusText.Text = message;
+        RetryButton.Visibility = retry ? Visibility.Visible : Visibility.Collapsed;
+        LoginWebView.Visibility = Visibility.Collapsed;
+        ConflictPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void ShowLogin()
+    {
+        _retry = RetryAction.None;
+        _conflictAfterGame = false;
+        StatusText.Text = "請確認遊戲目錄後輸入帳號、密碼與 OTP";
+        RetryButton.Visibility = Visibility.Collapsed;
+        ConflictPanel.Visibility = Visibility.Collapsed;
+        LoginWebView.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>One choice per differing file; a file changed on only one side starts on that side.</summary>
+    private void ShowConflict(JsonElement files, bool afterGame)
+    {
+        _conflictAfterGame = afterGame;
+        _choices.Clear();
+        _conflictPaths.Clear();
+        ConflictList.Children.Clear();
+        foreach (var file in files.EnumerateArray())
+        {
+            var path = file.GetProperty("path").GetString() ?? "";
+            var hashBase = Hash(file, "base");
+            var local = Hash(file, "local");
+            var remote = Hash(file, "remote");
+            var localChanged = local != hashBase;
+            var remoteChanged = remote != hashBase;
+            var change = (localChanged, remoteChanged) switch
+            {
+                (true, true) => "兩邊都改過",
+                (true, false) => local is null ? "這台電腦刪除了" : "這台電腦改過",
+                _ => remote is null ? "其他電腦刪除了" : "其他電腦改過",
+            };
+
+            var radios = new RadioButtons { Header = $"{path}（{change}）", MaxColumns = 2 };
+            radios.Items.Add("這台電腦");
+            radios.Items.Add("同步資料夾");
+            if (localChanged != remoteChanged)
+            {
+                radios.SelectedIndex = localChanged ? 0 : 1;
+                _choices[path] = localChanged ? "local" : "remote";
+            }
+            radios.SelectionChanged += (_, _) =>
+            {
+                _choices[path] = radios.SelectedIndex == 0 ? "local" : "remote";
+                ApplyButton.IsEnabled = _conflictPaths.All(_choices.ContainsKey);
+            };
+            _conflictPaths.Add(path);
+            ConflictList.Children.Add(radios);
+        }
+
+        StatusText.Text = "兩邊都改過角色設定，請逐一選擇要保留的版本";
+        RetryButton.Visibility = Visibility.Collapsed;
+        LoginWebView.Visibility = Visibility.Collapsed;
+        ConflictPanel.Visibility = Visibility.Visible;
+        ApplyButton.IsEnabled = _conflictPaths.All(_choices.ContainsKey);
+    }
+
+    private static string? Hash(JsonElement file, string side) =>
+        file.TryGetProperty(side, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private async void Apply_Click(object sender, RoutedEventArgs e)
+    {
+        var afterGame = _conflictAfterGame;
+        var enabled = false;
+        var request = BuildJson(w =>
+        {
+            enabled = WriteSyncSpec(w);
+            w.WriteStartObject("choices");
+            foreach (var (path, side) in _choices) w.WriteString(path, side);
+            w.WriteEndObject();
+        });
+        if (!enabled) return;
+        ShowStatus("正在同步角色設定...");
+        var reply = await Task.Run(() => CoreBridge.SyncResolveJson(request));
+        HandleSyncReply(reply, afterGame);
+    }
+
+    private async void Retry_Click(object sender, RoutedEventArgs e)
+    {
+        if (_retry == RetryAction.Push)
+        {
+            _core.DispatchJson("""{"type":"retry"}""");
+            await PushAsync();
+        }
+        else
+        {
+            await PullAsync();
         }
     }
 
@@ -153,7 +405,7 @@ public sealed partial class MainWindow : Window
         if (type == "ready")
         {
             var loaded = root.TryGetProperty("recaptchaLoaded", out var l) && l.GetBoolean();
-            StatusText.Text = loaded ? "準備登入" : "無法載入 reCAPTCHA Enterprise";
+            if (!loaded) StatusText.Text = "無法載入 reCAPTCHA Enterprise";
             return;
         }
 
@@ -282,35 +534,52 @@ public sealed partial class MainWindow : Window
             w.WriteNumber("pid", pid);
         }));
 
-        StatusText.Text = $"遊戲已啟動（PID {pid}）";
+        StatusText.Text = $"遊戲執行中（PID {pid}）";
         SendLoginResult(webView, true, null);
+        HideToTray();
         _ = WatchGameExitAsync(proc);
+    }
+
+    /// <summary>While the game runs the launcher lives in the notification area only.</summary>
+    private void HideToTray()
+    {
+        _gameRunning = true;
+        _tray ??= new TrayIcon(WindowNative.GetWindowHandle(this), () =>
+        {
+            AppWindow.Show();
+            Activate();
+        });
+        _tray.Show("Aetheryte：遊戲執行中");
+        AppWindow.Hide();
     }
 
     private async Task WatchGameExitAsync(Process proc)
     {
+        int exitCode;
         try
         {
             using (proc)
             {
                 await proc.WaitForExitAsync();
-                var exitCode = proc.ExitCode;
-                DispatcherQueue.TryEnqueue(() =>
-                {
-                    _core.DispatchJson(BuildJson(w =>
-                    {
-                        w.WriteString("type", "game_exited");
-                        w.WriteNumber("exit_code", exitCode);
-                    }));
-                    _core.DispatchJson("""{"type":"sync_finished"}""");
-                    StatusText.Text = $"遊戲已結束（exit {exitCode}）";
-                });
+                exitCode = proc.ExitCode;
             }
         }
         catch
         {
             // Process may have already exited before monitoring attached.
+            exitCode = -1;
         }
+
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            _gameRunning = false;
+            _core.DispatchJson(BuildJson(w =>
+            {
+                w.WriteString("type", "game_exited");
+                w.WriteNumber("exit_code", exitCode);
+            }));
+            await PushAsync();
+        });
     }
 
     private static string FormatWindowsArgs(IEnumerable<string> args)
