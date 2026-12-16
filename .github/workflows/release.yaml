@@ -47,7 +47,7 @@ jobs:
         toolchain: stable
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
     - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-    - uses: actions/setup-dotnet@0f4a354d6fe1a3c3d1fb45bd4ab5d50ef3edd6d9 # v6.1.0
+    - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       with:
         dotnet-version: 10.0.x
     - run: |
