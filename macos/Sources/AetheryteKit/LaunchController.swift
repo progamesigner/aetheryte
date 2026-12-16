@@ -154,7 +154,7 @@ public final class LaunchController: ObservableObject {
         let core = core
         let result = await Self.background {
             core.installWine(request) { event in
-                Task { @MainActor [weak self] in self?.progress = event }
+                Task { @MainActor in self.progress = event }
             }
         }
         progress = nil
@@ -219,9 +219,9 @@ public final class LaunchController: ObservableObject {
         let core = core
         let result = await Self.background {
             core.runGame(request) { pid in
-                Task { @MainActor [weak self] in
-                    self?.core.dispatch(.gameStarted(pid: pid))
-                    self?.phase = .gameRunning(pid: pid)
+                Task { @MainActor in
+                    self.core.dispatch(.gameStarted(pid: pid))
+                    self.phase = .gameRunning(pid: pid)
                 }
             }
         }
