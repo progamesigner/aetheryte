@@ -15,7 +15,7 @@
     "@types/bun": "latest",
     "svelte": "^5.46.1",
     "tailwindcss": "^4.1.18",
-    "vite": "^7.3.1"
+    "vite": "^8.4.2"
   },
   "peerDependencies": {
     "typescript": "^5.9.3"
