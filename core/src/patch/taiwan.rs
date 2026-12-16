@@ -7,13 +7,24 @@ use reqwest::blocking::Client;
 use url::Url;
 
 use super::version::{GameVersion, InstalledVersions, Repository};
-use super::{PatchError, PatchFile};
+use super::{Endpoints, PatchError, PatchFile};
 
-/// Plain HTTP only: port 443 on this host refuses connections (checked 2026-12-16).
-const CHECK_URL: &str = "http://patch-gamever.ffxiv.com.tw/http/win32/ffxivtc_release_tc_game";
-pub(super) const DOWNLOAD_HOST: &str = "patch-dl.ffxiv.com.tw";
+const CHECK_PATH: &str = "/http/win32/ffxivtc_release_tc_game";
 
-pub(super) fn fetch(installed: &InstalledVersions) -> Result<Vec<PatchFile>, PatchError> {
+/// Plain HTTP only for the check: port 443 on that host refuses connections (2026-12-16).
+pub(super) fn endpoints() -> Endpoints {
+    Endpoints {
+        check_base: "http://patch-gamever.ffxiv.com.tw".into(),
+        download_host: "patch-dl.ffxiv.com.tw".into(),
+        download_port: None,
+        https: true,
+    }
+}
+
+pub(super) fn fetch(
+    installed: &InstalledVersions,
+    endpoints: &Endpoints,
+) -> Result<Vec<PatchFile>, PatchError> {
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
@@ -21,7 +32,7 @@ pub(super) fn fetch(installed: &InstalledVersions) -> Result<Vec<PatchFile>, Pat
         .map_err(|e| PatchError::Network(e.to_string()))?;
     let game = installed.get(Repository::Game);
     let response = client
-        .post(format!("{CHECK_URL}/{game}/"))
+        .post(format!("{}{CHECK_PATH}/{game}/", endpoints.check_base))
         .header("X-Hash-Check", "enabled")
         .body(request_body(installed))
         .send()
@@ -32,7 +43,7 @@ pub(super) fn fetch(installed: &InstalledVersions) -> Result<Vec<PatchFile>, Pat
             let text = response
                 .text()
                 .map_err(|e| PatchError::Network(e.to_string()))?;
-            parse_list(&text, installed)
+            parse_list(&text, installed, endpoints)
         }
         status => Err(PatchError::Network(format!(
             "patch server answered HTTP {}",
@@ -55,6 +66,7 @@ pub(super) fn request_body(installed: &InstalledVersions) -> String {
 pub(super) fn parse_list(
     text: &str,
     installed: &InstalledVersions,
+    endpoints: &Endpoints,
 ) -> Result<Vec<PatchFile>, PatchError> {
     let mut patches: Vec<PatchFile> = Vec::new();
     let mut rows = 0;
@@ -64,7 +76,7 @@ pub(super) fn parse_list(
             continue;
         }
         rows += 1;
-        let Some(patch) = parse_row(&fields)? else {
+        let Some(patch) = parse_row(&fields, endpoints)? else {
             continue;
         };
         // Lists are per repository in ascending order; keep only what is newer than what is
@@ -87,7 +99,7 @@ pub(super) fn parse_list(
     Ok(patches)
 }
 
-fn parse_row(fields: &[&str]) -> Result<Option<PatchFile>, PatchError> {
+fn parse_row(fields: &[&str], endpoints: &Endpoints) -> Result<Option<PatchFile>, PatchError> {
     let bad = |what: &str| PatchError::BadList(format!("{what}: {}", fields.join("\t")));
     let (hash_fields, url) = match fields.len() {
         9 => (Some(&fields[5..8]), fields[8]),
@@ -97,15 +109,17 @@ fn parse_row(fields: &[&str]) -> Result<Option<PatchFile>, PatchError> {
     let size: u64 = fields[0].parse().map_err(|_| bad("bad size"))?;
     let version: GameVersion = fields[4].parse().map_err(|_| bad("bad version"))?;
     let mut url = Url::parse(url).map_err(|_| bad("bad URL"))?;
-    if url.host_str() != Some(DOWNLOAD_HOST)
+    if url.host_str() != Some(endpoints.download_host.as_str())
         || !url.username().is_empty()
         || url.password().is_some()
-        || url.port().is_some()
+        || url.port() != endpoints.download_port
         || url.query().is_some()
     {
         return Err(bad("URL is not on the patch host"));
     }
-    url.set_scheme("https").map_err(|_| bad("bad URL"))?;
+    if endpoints.https {
+        url.set_scheme("https").map_err(|_| bad("bad URL"))?;
+    }
     let segments: Vec<&str> = url
         .path_segments()
         .map(Iterator::collect)
@@ -202,7 +216,7 @@ mod tests {
     #[ignore = "talks to the live TC patch server"]
     fn live_server_lists_patches_for_an_old_install() {
         let old = installed("2026.11.02.0000.0000", &[(1, "2026.08.31.0000.0000")]);
-        let list = fetch(&old).unwrap();
+        let list = fetch(&old, &endpoints()).unwrap();
         assert_eq!(list[0].repository, Repository::Game);
         assert!(
             list.iter()
@@ -226,7 +240,7 @@ mod tests {
                 .collect(),
             boot: None,
         };
-        assert_eq!(fetch(&current).unwrap(), Vec::new());
+        assert_eq!(fetch(&current, &endpoints()).unwrap(), Vec::new());
     }
 
     #[test]
@@ -252,7 +266,7 @@ mod tests {
             &row(120_000_000, "2025.05.29.0000.0000", "game/ex2/27355e9f"),
             &row(100, "2026.01.01.0000.0000", "boot/2b5cbc63"),
         ]);
-        let list = parse_list(&text, &i).unwrap();
+        let list = parse_list(&text, &i, &endpoints()).unwrap();
         let summary: Vec<_> = list
             .iter()
             .map(|p| {
@@ -293,10 +307,13 @@ mod tests {
             good.replace("63214ecf", "zz214ecf"),
             good.replace("2026.11.05.0000.0000\tsha1", "2026.11.5.0000.0000\tsha1"),
         ] {
-            assert!(parse_list(&answer(&[&bad]), &i).is_err(), "{bad}");
+            assert!(
+                parse_list(&answer(&[&bad]), &i, &endpoints()).is_err(),
+                "{bad}"
+            );
         }
         assert!(matches!(
-            parse_list("<html>oops</html>", &i),
+            parse_list("<html>oops</html>", &i, &endpoints()),
             Err(PatchError::BadList(_))
         ));
         // A list that covers the file with too few block hashes is not trusted either.
@@ -305,6 +322,6 @@ mod tests {
             "",
             1,
         );
-        assert!(parse_list(&answer(&[&short]), &i).is_err());
+        assert!(parse_list(&answer(&[&short]), &i, &endpoints()).is_err());
     }
 }

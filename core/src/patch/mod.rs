@@ -25,6 +25,19 @@ const LOOKAHEAD: usize = 2;
 /// Installing may reveal newer patches; re-checking more often than this means a loop.
 const MAX_ROUNDS: usize = 3;
 const CACHE_DIR: &str = ".aetheryte/patches";
+/// A file holding `http://127.0.0.1:<port>` sends this installation to a local test server.
+const TEST_SERVER_FILE: &str = ".aetheryte/patch-server";
+
+/// Where one region's version check and downloads go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Endpoints {
+    /// Scheme and authority of the version check, without a trailing slash.
+    check_base: String,
+    download_host: String,
+    download_port: Option<u16>,
+    /// Production downloads are forced to HTTPS; only the loopback test server uses HTTP.
+    https: bool,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PatchRequest {
@@ -102,7 +115,8 @@ pub enum PatchError {
 /// Reads the installed versions and asks the region's server what is missing.
 pub fn check(request: &PatchRequest) -> Result<CheckResult, PatchError> {
     let installed = installed(&request.game_dir)?;
-    let patches = list(request.region, &installed)?;
+    let endpoints = endpoints(request)?;
+    let patches = list(request.region, &installed, &endpoints)?;
     Ok(CheckResult {
         needs_patch: !patches.is_empty(),
         total_bytes: patches.iter().map(|p| p.size).sum(),
@@ -117,13 +131,11 @@ pub fn install(
     request: &PatchRequest,
     progress: &mut dyn FnMut(PatchProgress),
 ) -> Result<(), PatchError> {
-    if request.region != Region::Taiwan {
-        return Err(PatchError::UnsupportedRegion(request.region));
-    }
-    let client = download::client(taiwan::DOWNLOAD_HOST)?;
+    let endpoints = endpoints(request)?;
+    let client = download::client(&endpoints)?;
     install_with(
         &request.game_dir,
-        &mut |installed| list(request.region, installed),
+        &mut |installed| list(request.region, installed, &endpoints),
         &client,
         &game_running,
         progress,
@@ -138,9 +150,50 @@ fn installed(game_dir: &Path) -> Result<InstalledVersions, PatchError> {
     Ok(installed)
 }
 
-fn list(region: Region, installed: &InstalledVersions) -> Result<Vec<PatchFile>, PatchError> {
+/// The region's servers, unless the installation folder names a loopback test server. That
+/// file is the only switch: launch URLs and web pages cannot reach it, and it accepts nothing
+/// but `http://127.0.0.1:<port>`.
+fn endpoints(request: &PatchRequest) -> Result<Endpoints, PatchError> {
+    let production = match request.region {
+        Region::Taiwan => taiwan::endpoints(),
+        other => return Err(PatchError::UnsupportedRegion(other)),
+    };
+    let text = match fs::read_to_string(request.game_dir.join(TEST_SERVER_FILE)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(production),
+        Err(error) => return Err(error.into()),
+    };
+    let invalid = || {
+        PatchError::BadList(format!(
+            "{TEST_SERVER_FILE} must be http://127.0.0.1:<port>"
+        ))
+    };
+    let url = url::Url::parse(text.trim()).map_err(|_| invalid())?;
+    let port = url.port().ok_or_else(invalid)?;
+    if url.scheme() != "http"
+        || url.host_str() != Some("127.0.0.1")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(Endpoints {
+        check_base: format!("http://127.0.0.1:{port}"),
+        download_host: "127.0.0.1".into(),
+        download_port: Some(port),
+        https: false,
+    })
+}
+
+fn list(
+    region: Region,
+    installed: &InstalledVersions,
+    endpoints: &Endpoints,
+) -> Result<Vec<PatchFile>, PatchError> {
     match region {
-        Region::Taiwan => taiwan::fetch(installed),
+        Region::Taiwan => taiwan::fetch(installed, endpoints),
         other => Err(PatchError::UnsupportedRegion(other)),
     }
 }
@@ -647,6 +700,41 @@ pub(crate) mod tests {
         let error =
             install_with(&f.game_dir, &mut always, &f.server, &|_| false, &mut |_| {}).unwrap_err();
         assert!(matches!(error, PatchError::BadList(_)));
+    }
+
+    #[test]
+    fn only_a_loopback_file_in_the_game_folder_overrides_the_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        let request = PatchRequest {
+            region: Region::Taiwan,
+            game_dir: dir.path().into(),
+        };
+        assert_eq!(endpoints(&request).unwrap(), taiwan::endpoints());
+        assert!(taiwan::endpoints().https);
+
+        fs::create_dir_all(dir.path().join(".aetheryte")).unwrap();
+        let file = dir.path().join(TEST_SERVER_FILE);
+        fs::write(&file, "http://127.0.0.1:47123\n").unwrap();
+        let local = endpoints(&request).unwrap();
+        assert_eq!(local.check_base, "http://127.0.0.1:47123");
+        assert_eq!((local.download_port, local.https), (Some(47123), false));
+
+        for bad in [
+            "https://127.0.0.1:47123",
+            "http://127.0.0.1",
+            "http://localhost:47123",
+            "http://10.0.0.2:47123",
+            "http://patch-dl.ffxiv.com.tw:80",
+            "http://user@127.0.0.1:47123",
+            "http://127.0.0.1:47123/elsewhere",
+            "not a url",
+        ] {
+            fs::write(&file, bad).unwrap();
+            assert!(
+                matches!(endpoints(&request), Err(PatchError::BadList(_))),
+                "{bad}"
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]

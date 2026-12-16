@@ -12,19 +12,24 @@ use reqwest::blocking::{Client, Response};
 use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 use sha1::{Digest, Sha1};
 
-use super::{PatchError, PatchFile};
+use super::{Endpoints, PatchError, PatchFile};
 
 const ATTEMPTS: u32 = 4;
 const BUFFER: usize = 256 * 1024;
 
-pub(super) fn client(host: &'static str) -> Result<Client, PatchError> {
+pub(super) fn client(endpoints: &Endpoints) -> Result<Client, PatchError> {
+    let (host, port) = (endpoints.download_host.clone(), endpoints.download_port);
     Client::builder()
-        .https_only(true)
+        .https_only(endpoints.https)
         .connect_timeout(Duration::from_secs(30))
         // The blocking client applies this to every read, so it only fires on a stalled transfer.
         .timeout(Duration::from_secs(60))
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() < 5 && attempt.url().host_str() == Some(host) {
+            let url = attempt.url();
+            if attempt.previous().len() < 5
+                && url.host_str() == Some(host.as_str())
+                && url.port() == port
+            {
                 attempt.follow()
             } else {
                 attempt.error("patch download redirected off the patch host")
