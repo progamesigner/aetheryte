@@ -15,6 +15,7 @@ public struct CoreEvent: Decodable, Equatable, Sendable {
 public enum Intent: Encodable, Equatable, Sendable {
     case start(args: [String])
     case updateChecked(needsPatch: Bool)
+    case patchFinished
     case submitLogin
     case loginSucceeded(sessionId: String, remainSeconds: Int64, subscriptionType: Int64)
     case gameStarted(pid: UInt32)
@@ -38,6 +39,8 @@ public enum Intent: Encodable, Equatable, Sendable {
         case .updateChecked(let needsPatch):
             try c.encode("update_checked", forKey: .type)
             try c.encode(needsPatch, forKey: .needsPatch)
+        case .patchFinished:
+            try c.encode("patch_finished", forKey: .type)
         case .submitLogin:
             try c.encode("submit_login", forKey: .type)
             for key in [Key.email, .password, .otp, .recaptchaToken] { try c.encode("", forKey: key) }
@@ -150,6 +153,40 @@ public struct GameRunRequest: Encodable, Sendable {
     }
 }
 
+/// The installation folder holds `game/`; region picks the patch server.
+public struct PatchRequest: Encodable, Sendable {
+    public var region = "taiwan"
+    public var gameDir: String
+
+    public init(gameDir: String) { self.gameDir = gameDir }
+}
+
+/// `stage` is checking, downloading or applying; byte counts cover the whole update.
+public struct PatchProgress: Decodable, Equatable, Sendable {
+    public let stage: String
+    public let index: Int?
+    public let count: Int?
+    public let name: String?
+    public let downloaded: Int64?
+    public let total: Int64?
+}
+
+public struct PatchCheck: Decodable, Equatable, Sendable {
+    public struct Installed: Decodable, Equatable, Sendable {
+        public let game: String?
+    }
+
+    public let needsPatch: Bool
+    public let installed: Installed
+    public let totalBytes: Int64
+}
+
+public struct PatchCheckResult: Decodable, Sendable {
+    public let ok: Bool
+    public let error: String?
+    public let result: PatchCheck?
+}
+
 public struct CallResult: Decodable, Sendable {
     public let ok: Bool
     public let error: String?
@@ -228,6 +265,8 @@ public protocol CoreAPI: Sendable {
     func syncPull(_ spec: SyncSpec) -> SyncResult
     func syncPush(_ spec: SyncSpec) -> SyncResult
     func syncResolve(_ spec: SyncSpec, choices: [String: SyncSide]) -> SyncResult
+    func patchCheck(_ request: PatchRequest) -> PatchCheckResult
+    func installPatch(_ request: PatchRequest, progress: @escaping @Sendable (PatchProgress) -> Void) -> CallResult
 }
 
 enum JSON {

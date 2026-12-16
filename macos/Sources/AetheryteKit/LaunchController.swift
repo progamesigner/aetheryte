@@ -6,6 +6,8 @@ public final class LaunchController: ObservableObject {
     public enum Phase: Equatable, Sendable {
         case checkingRuntime
         case installingRuntime
+        case checkingUpdate
+        case patching
         case syncing
         case ready
         case loggingIn
@@ -18,11 +20,17 @@ public final class LaunchController: ObservableObject {
     @Published public private(set) var phase: Phase = .checkingRuntime
     @Published public private(set) var wineStatus: WineStatus?
     @Published public private(set) var progress: InstallProgress?
+    @Published public private(set) var patchProgress: PatchProgress?
+    /// The installed game version, shown once the update check succeeds.
+    @Published public private(set) var gameVersion: String?
     @Published public private(set) var profile: String?
     /// Counts finished game runs so the login page can clear the previous session's state.
     @Published public private(set) var finishedRuns = 0
     @Published public var gameDir: String {
-        didSet { defaults.set(gameDir, forKey: Self.gameDirKey) }
+        didSet {
+            defaults.set(gameDir, forKey: Self.gameDirKey)
+            if oldValue != gameDir && canChangeSettings { restart() }
+        }
     }
     @Published public var syncDir: String {
         didSet {
@@ -33,7 +41,7 @@ public final class LaunchController: ObservableObject {
     @Published public var arch: MacArch {
         didSet {
             defaults.set(arch.rawValue, forKey: Self.archKey)
-            if oldValue != arch { prepareRuntime() }
+            if oldValue != arch { restart() }
         }
     }
 
@@ -104,12 +112,16 @@ public final class LaunchController: ObservableObject {
         prepareRuntime()
     }
 
-    /// Brings the core back to AwaitingLogin with the original launch arguments.
+    /// Brings the core back to CheckingUpdate with the original launch arguments.
     private func rearm() {
         core.dispatch(.reset)
         core.dispatch(.start(args: arguments))
-        // M2 has no patcher yet, so the update check always passes.
-        core.dispatch(.updateChecked(needsPatch: false))
+    }
+
+    /// Runs the whole preparation again: runtime, update check and patching, settings pull.
+    private func restart() {
+        rearm()
+        prepareRuntime()
     }
 
     public func retry() {
@@ -117,7 +129,7 @@ public final class LaunchController: ObservableObject {
             core.dispatch(.retry)
             Task { await pushSettings() }
         } else {
-            prepareRuntime()
+            restart()
         }
     }
 
@@ -135,7 +147,7 @@ public final class LaunchController: ObservableObject {
             switch status.host {
             case .supported:
                 if status.runtimeReady && status.prefixReady {
-                    await pullSettings()
+                    await updateGame()
                 } else {
                     await install(request)
                 }
@@ -160,10 +172,45 @@ public final class LaunchController: ObservableObject {
         progress = nil
         if result.ok {
             wineStatus = core.wineStatus(request).status
-            await pullSettings()
+            await updateGame()
         } else {
             phase = .failed("Wine 安裝失敗：\(result.error ?? "未知錯誤")")
         }
+    }
+
+    /// Checks the game version and patches before login; login stays closed until it succeeds.
+    private func updateGame() async {
+        phase = .checkingUpdate
+        let core = core
+        let request = PatchRequest(gameDir: gameDir)
+        let checked = await Self.background { core.patchCheck(request) }
+        guard let check = checked.result else {
+            return updateFailed(kind: "network", checked.error)
+        }
+        gameVersion = check.installed.game
+        core.dispatch(.updateChecked(needsPatch: check.needsPatch))
+        if check.needsPatch {
+            phase = .patching
+            let installed = await Self.background {
+                core.installPatch(request) { event in
+                    Task { @MainActor in self.patchProgress = event }
+                }
+            }
+            patchProgress = nil
+            guard installed.ok else { return updateFailed(kind: "patch", installed.error) }
+            core.dispatch(.patchFinished)
+            let after = await Self.background { core.patchCheck(request) }
+            gameVersion = after.result?.installed.game ?? gameVersion
+        }
+        await pullSettings()
+    }
+
+    /// Leaves the core in CheckingUpdate so Retry can run the whole preparation again.
+    private func updateFailed(kind: String, _ error: String?) {
+        let message = "遊戲更新失敗：\(error ?? "未知錯誤")"
+        core.dispatch(.fail(kind: kind, message: message))
+        rearm()
+        phase = .failed(message)
     }
 
     /// Before login, so a conflict is settled before the OTP starts its clock.
@@ -274,6 +321,8 @@ public final class LaunchController: ObservableObject {
     private func finish() {
         core.dispatch(.syncFinished)
         rearm()
+        // The version was checked right before this run; the next launch checks again.
+        core.dispatch(.updateChecked(needsPatch: false))
         phase = .ready
         finishedRuns += 1
         onFinished?()

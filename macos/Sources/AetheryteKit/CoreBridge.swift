@@ -74,6 +74,24 @@ public final class CoreBridge: CoreAPI, @unchecked Sendable {
         Self.syncResult(Self.take(aetheryte_sync_resolve_json(JSON.resolveRequest(spec, choices: choices))))
     }
 
+    public func patchCheck(_ request: PatchRequest) -> PatchCheckResult {
+        let out = Self.take(aetheryte_patch_check_json(JSON.encode(request)))
+        return JSON.decode(PatchCheckResult.self, from: out)
+            ?? JSON.decode(PatchCheckResult.self, from: #"{"ok":false,"error":"無法解析版本檢查回應"}"#)!
+    }
+
+    public func installPatch(
+        _ request: PatchRequest,
+        progress: @escaping @Sendable (PatchProgress) -> Void
+    ) -> CallResult {
+        let out = Self.withSink({ json in
+            if let event = JSON.decode(PatchProgress.self, from: json) { progress(event) }
+        }) { callback, context in
+            aetheryte_patch_install_json(JSON.encode(request), callback, context)
+        }
+        return Self.result(out)
+    }
+
     private static func syncResult(_ text: String) -> SyncResult {
         JSON.decode(SyncResult.self, from: text)
             ?? JSON.decode(SyncResult.self, from: #"{"ok":false,"error":"無法解析同步回應"}"#)!

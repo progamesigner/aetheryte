@@ -258,10 +258,25 @@ private struct StatusRow: View {
                     ProgressView().progressViewStyle(.linear)
                 }
             }
+        case .checkingUpdate:
+            Label("正在確認遊戲版本…", systemImage: "hourglass")
+        case .patching:
+            VStack(alignment: .leading) {
+                Text(patchText)
+                if let p = controller.patchProgress, let done = p.downloaded, let total = p.total, total > 0 {
+                    ProgressView(value: Double(done), total: Double(total))
+                    Text("\(done / 1_048_576) / \(total / 1_048_576) MB")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ProgressView().progressViewStyle(.linear)
+                }
+            }
         case .syncing:
             Label("正在同步角色設定…", systemImage: "arrow.triangle.2.circlepath")
         case .ready:
-            Label("準備就緒，請登入", systemImage: "checkmark.circle")
+            Label(
+                controller.gameVersion.map { "準備就緒，請登入（遊戲版本 \($0)）" } ?? "準備就緒，請登入",
+                systemImage: "checkmark.circle")
         case .loggingIn:
             Label("正在登入…", systemImage: "person.badge.key")
         case .gameRunning(let pid):
@@ -274,6 +289,16 @@ private struct StatusRow: View {
                 Spacer()
                 Button("重試") { controller.retry() }
             }
+        }
+    }
+
+    private var patchText: String {
+        guard let p = controller.patchProgress, let index = p.index, let count = p.count else {
+            return "正在更新遊戲…"
+        }
+        switch p.stage {
+        case "applying": return "正在套用更新 \(index + 1)/\(count)：\(p.name ?? "")"
+        default: return "正在下載更新 \(index + 1)/\(count)"
         }
     }
 

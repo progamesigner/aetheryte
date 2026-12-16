@@ -15,6 +15,9 @@ final class FakeCore: CoreAPI, @unchecked Sendable {
     var pullReply = #"{"ok":true,"result":{"outcome":"up_to_date"}}"#
     var pushReplies = [#"{"ok":true,"result":{"outcome":"pushed","snapshot":"s"}}"#]
     var resolveReply = #"{"ok":true,"result":{"outcome":"pushed","snapshot":"m"}}"#
+    var checkReplies = [#"{"ok":true,"result":{"needs_patch":false,"installed":{"game":"2026.11.05.0000.0000"},"patches":[],"total_bytes":0}}"#]
+    var installReply = #"{"ok":true}"#
+    var patchCalls: [String] = []
     var syncCalls: [String] = []
     var lastSpec: SyncSpec?
     var lastChoices: [String: SyncSide]?
@@ -59,6 +62,19 @@ final class FakeCore: CoreAPI, @unchecked Sendable {
     func syncResolve(_ spec: SyncSpec, choices: [String: SyncSide]) -> SyncResult {
         lastChoices = choices
         return sync("resolve", spec, resolveReply)
+    }
+
+    func patchCheck(_ request: PatchRequest) -> PatchCheckResult {
+        patchCalls.append("check")
+        let reply = checkReplies.count > 1 ? checkReplies.removeFirst() : checkReplies[0]
+        return JSON.decode(PatchCheckResult.self, from: reply)!
+    }
+
+    func installPatch(_ request: PatchRequest, progress: @escaping @Sendable (PatchProgress) -> Void) -> CallResult {
+        patchCalls.append("install")
+        progress(JSON.decode(PatchProgress.self, from:
+            #"{"stage":"downloading","index":0,"count":1,"name":"D.patch","downloaded":5,"total":10}"#)!)
+        return JSON.decode(CallResult.self, from: installReply)!
     }
 
     private func sync(_ call: String, _ spec: SyncSpec, _ reply: String) -> SyncResult {
@@ -150,6 +166,39 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertEqual(Array(core.intents.suffix(3)), [
             .reset, .start(args: ["--profile", "raider"]), .updateChecked(needsPatch: false),
         ])
+    }
+
+    func testPatchesBeforeLoginThenPulls() async throws {
+        let core = FakeCore()
+        core.checkReplies = [
+            #"{"ok":true,"result":{"needs_patch":true,"installed":{"game":"2026.11.02.0000.0000"},"patches":[],"total_bytes":10}}"#,
+            #"{"ok":true,"result":{"needs_patch":false,"installed":{"game":"2026.11.05.0000.0000"},"patches":[],"total_bytes":0}}"#,
+        ]
+        let controller = makeController(core, gameDir: try gameDir(), syncDir: "/sync")
+        controller.start(arguments: ["--profile", "raider"])
+        await waitFor { controller.phase == .ready }
+        XCTAssertEqual(core.patchCalls, ["check", "install", "check"])
+        XCTAssertEqual(core.syncCalls, ["pull"])
+        XCTAssertEqual(controller.gameVersion, "2026.11.05.0000.0000")
+        XCTAssertEqual(Array(core.intents.suffix(2)), [.updateChecked(needsPatch: true), .patchFinished])
+    }
+
+    func testFailedUpdateBlocksLoginUntilRetrySucceeds() async throws {
+        let core = FakeCore()
+        core.checkReplies = [
+            #"{"ok":false,"error":"patch server unreachable"}"#,
+            #"{"ok":true,"result":{"needs_patch":false,"installed":{"game":"2026.11.05.0000.0000"},"patches":[],"total_bytes":0}}"#,
+        ]
+        let controller = makeController(core, gameDir: try gameDir())
+        controller.start(arguments: [])
+        await waitFor { if case .failed = controller.phase { true } else { false } }
+        XCTAssertFalse(controller.canLogin)
+        XCTAssertEqual(Array(core.intents.suffix(2)), [.reset, .start(args: [])])
+
+        controller.retry()
+        await waitFor { controller.phase == .ready }
+        XCTAssertEqual(core.patchCalls, ["check", "check"])
+        XCTAssertEqual(core.intents.last, .updateChecked(needsPatch: false))
     }
 
     func testRejectsLoginWithoutGameExecutable() async {
