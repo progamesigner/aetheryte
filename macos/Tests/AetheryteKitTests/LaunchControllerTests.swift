@@ -93,7 +93,9 @@ final class LaunchControllerTests: XCTestCase {
     private var attention: [String] = []
 
     private func makeController(_ core: FakeCore, gameDir: String, syncDir: String = "") -> LaunchController {
-        let defaults = UserDefaults(suiteName: "aetheryte-tests-\(UUID())")!
+        // One fixed suite, emptied per test, so runs never pile up preference files.
+        UserDefaults.standard.removePersistentDomain(forName: "aetheryte-tests")
+        let defaults = UserDefaults(suiteName: "aetheryte-tests")!
         defaults.set(syncDir, forKey: "syncDir")
         let controller = LaunchController(
             core: core, defaults: defaults,
