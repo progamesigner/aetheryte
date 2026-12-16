@@ -28,7 +28,8 @@ char *aetheryte_run_game_json(const char *request_json, AetheryteEventFn on_even
 char *aetheryte_sync_pull_json(const char *request_json);
 char *aetheryte_sync_push_json(const char *request_json);
 char *aetheryte_sync_resolve_json(const char *request_json);
-/* Check replies {"ok":true,"result":{"needs_patch","installed","patches","total_bytes"}}. */
+/* Requests are {"game_dir","region"?,"install_game"?}; install_game permits a full install. */
+/* Check replies {"ok":true,"result":{"state":"installed|empty|installing","needs_patch",...}}. */
 /* Install replies {"ok":true}; its progress events carry "stage": checking|downloading|applying. */
 char *aetheryte_patch_check_json(const char *request_json);
 char *aetheryte_patch_install_json(const char *request_json, AetheryteEventFn on_progress, void *context);

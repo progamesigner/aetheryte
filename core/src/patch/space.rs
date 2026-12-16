@@ -36,22 +36,29 @@ pub(super) fn needed(game_dir: &Path, patches: &[PatchFile]) -> io::Result<u64> 
         .max()
         .unwrap_or(0);
 
-    let mut repositories: Vec<Repository> = patches.iter().map(|p| p.repository).collect();
-    repositories.sort_by_key(|r| r.to_string());
-    repositories.dedup();
     let mut growth = 0;
-    for repository in repositories {
-        // The list gives the repository's whole size after each patch; the largest one bounds it.
-        let target = patches
-            .iter()
-            .filter(|p| p.repository == repository)
-            .map(|p| p.installed_size)
-            .max()
-            .unwrap_or(0);
+    for (repository, target) in targets(patches) {
         growth += target.saturating_sub(repository_size(&game_dir.join("game"), repository)?);
     }
     let total = downloads + growth;
     Ok(total + margin(total))
+}
+
+/// The size the listed patches give the repositories they touch, all together.
+pub(super) fn installed_size(patches: &[PatchFile]) -> u64 {
+    targets(patches).into_iter().map(|(_, size)| size).sum()
+}
+
+/// Each repository's largest listed size: the list gives its whole size after every patch.
+fn targets(patches: &[PatchFile]) -> Vec<(Repository, u64)> {
+    let mut targets: Vec<(Repository, u64)> = Vec::new();
+    for patch in patches {
+        match targets.iter_mut().find(|(r, _)| *r == patch.repository) {
+            Some((_, size)) => *size = (*size).max(patch.installed_size),
+            None => targets.push((patch.repository, patch.installed_size)),
+        }
+    }
+    targets
 }
 
 /// Bytes on disk of a repository: `sqpack/exN` and `movie/exN` for an expansion, the rest of
@@ -197,6 +204,7 @@ mod tests {
         let total = 50 + 70 + 5000 + 900;
         assert_eq!(needed(dir.path(), &patches).unwrap(), total + margin(total));
         assert_eq!(needed(dir.path(), &[]).unwrap(), margin(0));
+        assert_eq!(installed_size(&patches), 7000 + 400 + 900);
     }
 
     #[test]

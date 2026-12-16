@@ -102,6 +102,7 @@ fn run_self_test(game_dir: &Path) {
     let request = PatchRequest {
         region: Default::default(),
         game_dir: game_dir.to_owned(),
+        install_game: false,
     };
     let before = patch::check(&request).expect("check");
     assert!(before.needs_patch);

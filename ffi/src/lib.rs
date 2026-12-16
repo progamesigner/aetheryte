@@ -472,6 +472,7 @@ mod tests {
     fn patch_calls_report_errors_without_touching_the_network() {
         let dir = std::env::temp_dir().join(format!("aetheryte-ffi-patch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), "").unwrap();
         let req = CString::new(json!({ "game_dir": dir }).to_string()).unwrap();
         let checked = take(unsafe { aetheryte_patch_check_json(req.as_ptr()) });
         let global =
@@ -483,7 +484,12 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
 
         assert_eq!(checked["ok"], false);
-        assert!(checked["error"].as_str().unwrap().contains("ffxivgame.ver"));
+        assert!(
+            checked["error"]
+                .as_str()
+                .unwrap()
+                .contains("不是遊戲安裝資料夾")
+        );
         assert_eq!(installed["ok"], false);
         assert!(installed["error"].as_str().unwrap().contains("Global"));
         assert_eq!(bad["ok"], false);

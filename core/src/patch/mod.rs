@@ -26,6 +26,10 @@ const LOOKAHEAD: usize = 2;
 /// Installing may reveal newer patches; re-checking more often than this means a loop.
 const MAX_ROUNDS: usize = 3;
 const CACHE_DIR: &str = ".aetheryte/patches";
+/// Present from the start of an install from scratch until the installation is current.
+const INSTALLING_MARKER: &str = ".aetheryte/installing";
+/// Files an operating system drops into folders it shows; they do not make a folder non-empty.
+const OS_CLUTTER: [&str; 4] = [".aetheryte", ".DS_Store", "desktop.ini", "Thumbs.db"];
 /// A file holding `http://127.0.0.1:<port>` sends this installation to a local test server.
 const TEST_SERVER_FILE: &str = ".aetheryte/patch-server";
 
@@ -46,6 +50,20 @@ pub struct PatchRequest {
     pub region: Region,
     /// The installation folder, holding `game/` (and `boot/` on TC).
     pub game_dir: PathBuf,
+    /// Allows installing the whole game into an empty folder, or resuming such an install.
+    #[serde(default)]
+    pub install_game: bool,
+}
+
+/// What the game folder holds, as far as patching is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallState {
+    Installed,
+    /// Missing or empty: the whole game can be installed here.
+    Empty,
+    /// An install from scratch started here and has not finished.
+    Installing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -71,6 +89,10 @@ pub struct CheckResult {
     pub installed: InstalledVersions,
     pub patches: Vec<PatchFile>,
     pub total_bytes: u64,
+    pub state: InstallState,
+    /// The largest size the listed patches give each repository: the installed size of a new
+    /// install.
+    pub installed_bytes: u64,
 }
 
 /// `downloaded` and `total` count bytes over the whole batch, for one progress bar.
@@ -116,6 +138,10 @@ pub enum PatchError {
         gigabytes(.free)
     )]
     NoSpace { needed: u64, free: u64 },
+    #[error("{0} 不是遊戲安裝資料夾，也不是空資料夾；請選擇空資料夾來安裝遊戲")]
+    NotEmpty(PathBuf),
+    #[error("不能把遊戲安裝在 {0}：解除安裝 Aetheryte 時，Windows 可能會一併刪除這裡的檔案")]
+    PackageStorage(PathBuf),
     #[error("update cancelled")]
     Cancelled,
     #[error(transparent)]
@@ -129,15 +155,96 @@ fn gigabytes(bytes: &u64) -> f64 {
 
 /// Reads the installed versions and asks the region's server what is missing.
 pub fn check(request: &PatchRequest) -> Result<CheckResult, PatchError> {
-    let installed = installed(&request.game_dir)?;
+    let state = state(&request.game_dir)?;
+    let installed = InstalledVersions::read(&request.game_dir)?;
     let endpoints = endpoints(request)?;
     let patches = list(request.region, &installed, &endpoints)?;
     Ok(CheckResult {
-        needs_patch: !patches.is_empty(),
+        needs_patch: !patches.is_empty() || state != InstallState::Installed,
         total_bytes: patches.iter().map(|p| p.size).sum(),
+        installed_bytes: space::installed_size(&patches),
         installed,
         patches,
+        state,
     })
+}
+
+/// Classifies the game folder. Anything that is neither an installation nor empty is refused,
+/// so an install never mixes game files into an unrelated folder.
+fn state(game_dir: &Path) -> Result<InstallState, PatchError> {
+    if !game_dir.is_absolute() {
+        return Err(PatchError::NotInstalled(game_dir.to_owned()));
+    }
+    if game_dir.join(INSTALLING_MARKER).exists() {
+        return Ok(InstallState::Installing);
+    }
+    if game_dir.join(Repository::Game.version_file()).exists() {
+        return Ok(InstallState::Installed);
+    }
+    let entries = match fs::read_dir(game_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return match game_dir.parent() {
+                Some(parent) if parent.is_dir() => Ok(InstallState::Empty),
+                _ => Err(PatchError::NotInstalled(game_dir.to_owned())),
+            };
+        }
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        if !OS_CLUTTER
+            .iter()
+            .any(|name| entry.as_ref().is_ok_and(|e| e.file_name() == *name))
+        {
+            return Err(PatchError::NotEmpty(game_dir.to_owned()));
+        }
+    }
+    Ok(InstallState::Empty)
+}
+
+/// Gets the folder ready for `install_with`: an install from scratch needs `install_game` and a
+/// folder outside package storage, and gets its marker before the first download.
+fn begin(game_dir: &Path, install_game: bool) -> Result<(), PatchError> {
+    let state = state(game_dir)?;
+    if state == InstallState::Installed {
+        return Ok(());
+    }
+    if !install_game {
+        return Err(PatchError::NotInstalled(game_dir.to_owned()));
+    }
+    if let Some(root) = package_storage(game_dir) {
+        return Err(PatchError::PackageStorage(root));
+    }
+    if state == InstallState::Empty {
+        let marker = game_dir.join(INSTALLING_MARKER);
+        fs::create_dir_all(marker.parent().unwrap_or(game_dir))?;
+        let file = fs::File::create(&marker)?;
+        file.sync_all()?;
+    }
+    Ok(())
+}
+
+/// The per-user AppData folder holding `path`, when Windows may redirect a packaged app's
+/// writes there into package storage that uninstalling deletes.
+fn package_storage(path: &Path) -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let roots = ["LOCALAPPDATA", "APPDATA"].map(|name| std::env::var_os(name).map(PathBuf::from));
+    roots
+        .into_iter()
+        .flatten()
+        .find(|root| windows_path_within(path, root))
+}
+
+/// Case-insensitive, separator-agnostic test of whether `path` is `root` or below it.
+fn windows_path_within(path: &Path, root: &Path) -> bool {
+    let normal = |p: &Path| {
+        let text = p.to_string_lossy().replace('/', "\\").to_lowercase();
+        text.trim_end_matches('\\').to_owned()
+    };
+    let (path, root) = (normal(path), normal(root));
+    !root.is_empty() && (path == root || path.starts_with(&format!("{root}\\")))
 }
 
 /// Downloads, verifies and applies everything the server lists, then checks again until the
@@ -147,6 +254,7 @@ pub fn install(
     progress: &mut dyn FnMut(PatchProgress),
 ) -> Result<(), PatchError> {
     let endpoints = endpoints(request)?;
+    begin(&request.game_dir, request.install_game)?;
     let client = download::client(&endpoints)?;
     install_with(
         &request.game_dir,
@@ -158,9 +266,11 @@ pub fn install(
     )
 }
 
+/// The installed versions; without `ffxivgame.ver` only an unfinished install from scratch
+/// counts, starting from the base version.
 fn installed(game_dir: &Path) -> Result<InstalledVersions, PatchError> {
     let installed = InstalledVersions::read(game_dir)?;
-    if installed.game.is_none() {
+    if installed.game.is_none() && !game_dir.join(INSTALLING_MARKER).exists() {
         return Err(PatchError::NotInstalled(game_dir.to_owned()));
     }
     Ok(installed)
@@ -229,7 +339,11 @@ fn install_with(
         let patches = list(&installed(game_dir)?)?;
         if patches.is_empty() {
             let _ = fs::remove_dir_all(game_dir.join(CACHE_DIR));
-            return Ok(());
+            // The install from scratch is complete only once the server has nothing more.
+            match fs::remove_file(game_dir.join(INSTALLING_MARKER)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+                _ => return Ok(()),
+            }
         }
         if running(game_dir) {
             return Err(PatchError::GameRunning);
@@ -708,15 +822,22 @@ pub(crate) mod tests {
         assert!(f.server.requests.lock().unwrap().is_empty());
 
         let empty = tempfile::tempdir().unwrap();
-        let error = check(&PatchRequest {
-            region: Region::Taiwan,
-            game_dir: empty.path().into(),
-        })
+        let error = begin(empty.path(), false).unwrap_err();
+        assert!(matches!(error, PatchError::NotInstalled(_)));
+        let error = install_with(
+            empty.path(),
+            &mut lister(&f.catalog),
+            &f.server,
+            &|_| false,
+            &plenty,
+            &mut |_| {},
+        )
         .unwrap_err();
         assert!(matches!(error, PatchError::NotInstalled(_)));
         let error = check(&PatchRequest {
             region: Region::Global,
             game_dir: f.game_dir.clone(),
+            install_game: false,
         })
         .unwrap_err();
         assert!(matches!(
@@ -766,6 +887,103 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn classifies_game_folders_and_refuses_unrelated_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(state(&root.join("new")).unwrap(), InstallState::Empty);
+        assert!(matches!(
+            state(&root.join("missing/new")),
+            Err(PatchError::NotInstalled(_))
+        ));
+        assert!(matches!(
+            state(Path::new("relative")),
+            Err(PatchError::NotInstalled(_))
+        ));
+        assert_eq!(state(root).unwrap(), InstallState::Empty);
+        fs::create_dir_all(root.join(".aetheryte")).unwrap();
+        fs::write(root.join(TEST_SERVER_FILE), "http://127.0.0.1:1").unwrap();
+        fs::write(root.join(".DS_Store"), "").unwrap();
+        assert_eq!(state(root).unwrap(), InstallState::Empty);
+        fs::write(root.join("notes.txt"), "mine").unwrap();
+        let error = state(root).unwrap_err();
+        assert!(matches!(error, PatchError::NotEmpty(_)));
+        assert!(error.to_string().contains("不是遊戲安裝資料夾"));
+        assert!(matches!(begin(root, true), Err(PatchError::NotEmpty(_))));
+        assert!(!root.join(INSTALLING_MARKER).exists());
+        fs::create_dir_all(root.join("game")).unwrap();
+        fs::write(root.join("game/ffxivgame.ver"), "2026.11.05.0000.0000").unwrap();
+        assert_eq!(state(root).unwrap(), InstallState::Installed);
+        fs::write(root.join(INSTALLING_MARKER), "").unwrap();
+        assert_eq!(state(root).unwrap(), InstallState::Installing);
+    }
+
+    #[test]
+    fn installs_from_scratch_and_a_crash_resumes_as_installing() {
+        let f = fixture();
+        let dir = tempfile::tempdir_in(scratch()).unwrap();
+        let game_dir = dir.path().join("FINAL FANTASY XIV TC");
+        assert!(matches!(
+            begin(&game_dir, false),
+            Err(PatchError::NotInstalled(_))
+        ));
+        begin(&game_dir, true).unwrap();
+        assert_eq!(state(&game_dir).unwrap(), InstallState::Installing);
+
+        // The connection drops on the second patch, after the first one was applied.
+        f.server
+            .broken
+            .lock()
+            .unwrap()
+            .push(f.catalog[1].url.clone());
+        let install = || {
+            install_with(
+                &game_dir,
+                &mut lister(&f.catalog),
+                &f.server,
+                &|_| false,
+                &plenty,
+                &mut |_| {},
+            )
+        };
+        assert!(matches!(install(), Err(PatchError::Network(_))));
+        assert_eq!(state(&game_dir).unwrap(), InstallState::Installing);
+        let partial = installed(&game_dir).unwrap();
+        assert_eq!(partial.game, Some(f.catalog[0].version));
+        assert!(partial.expansions.is_empty());
+
+        f.server.broken.lock().unwrap().clear();
+        begin(&game_dir, true).unwrap();
+        install().unwrap();
+        assert_eq!(state(&game_dir).unwrap(), InstallState::Installed);
+        assert!(!game_dir.join(INSTALLING_MARKER).exists());
+        assert!(!game_dir.join(CACHE_DIR).exists());
+        let done = installed(&game_dir).unwrap();
+        assert_eq!(done.get(Repository::Expansion(1)), f.catalog[2].version);
+        assert!(game_dir.join("game/movie/ex1/new.bk2").is_file());
+    }
+
+    #[test]
+    fn recognises_appdata_paths_whatever_their_spelling() {
+        let root = Path::new(r"C:\Users\Ada\AppData\Local");
+        for inside in [
+            r"C:\Users\Ada\AppData\Local",
+            r"c:\users\ada\appdata\local\Games\FFXIV",
+            "C:/Users/Ada/AppData/Local/Packages/x/LocalCache",
+            r"C:\Users\Ada\AppData\Local\",
+        ] {
+            assert!(windows_path_within(Path::new(inside), root), "{inside}");
+        }
+        for outside in [
+            r"C:\Users\Ada\AppData\LocalLow\x",
+            r"D:\Games\FFXIV",
+            r"C:\Users",
+        ] {
+            assert!(!windows_path_within(Path::new(outside), root), "{outside}");
+        }
+        assert!(!windows_path_within(Path::new(r"C:\x"), Path::new("")));
+    }
+
+    #[test]
     fn stops_when_the_server_never_settles() {
         let f = fixture();
         let mut always = |_: &InstalledVersions| Ok(vec![f.catalog[0].clone()]);
@@ -787,6 +1005,7 @@ pub(crate) mod tests {
         let request = PatchRequest {
             region: Region::Taiwan,
             game_dir: dir.path().into(),
+            install_game: false,
         };
         assert_eq!(endpoints(&request).unwrap(), taiwan::endpoints());
         assert!(taiwan::endpoints().https);
