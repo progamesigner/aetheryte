@@ -9,13 +9,13 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
-    "@sveltejs/vite-plugin-svelte": "^6.2.3",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tailwindcss/vite": "^4.3.5",
     "@tsconfig/svelte": "^5.0.9",
     "@types/bun": "latest",
     "svelte": "^5.61.0",
     "tailwindcss": "^4.3.5",
-    "vite": "^7.3.1"
+    "vite": "^8.4.2"
   },
   "peerDependencies": {
     "typescript": "^5.9.3"
