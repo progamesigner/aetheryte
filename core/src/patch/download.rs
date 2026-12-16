@@ -273,6 +273,7 @@ pub(crate) mod tests {
             name: "D2026.11.05.0000.0000.patch".into(),
             url: "https://patch-dl.ffxiv.com.tw/game/x/D2026.11.05.0000.0000.patch".into(),
             size: content.len() as u64,
+            installed_size: content.len() as u64,
             block_size,
             hashes: content
                 .chunks(block_size as usize)

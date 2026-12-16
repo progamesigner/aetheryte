@@ -107,6 +107,7 @@ fn parse_row(fields: &[&str], endpoints: &Endpoints) -> Result<Option<PatchFile>
         _ => return Err(bad("unexpected field count")),
     };
     let size: u64 = fields[0].parse().map_err(|_| bad("bad size"))?;
+    let installed_size: u64 = fields[1].parse().map_err(|_| bad("bad installed size"))?;
     let version: GameVersion = fields[4].parse().map_err(|_| bad("bad version"))?;
     let mut url = Url::parse(url).map_err(|_| bad("bad URL"))?;
     if url.host_str() != Some(endpoints.download_host.as_str())
@@ -167,6 +168,7 @@ fn parse_row(fields: &[&str], endpoints: &Endpoints) -> Result<Option<PatchFile>
         name: name.to_owned(),
         url: url.into(),
         size,
+        installed_size,
         block_size,
         hashes,
     }))

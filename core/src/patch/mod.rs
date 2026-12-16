@@ -2,6 +2,7 @@
 //! download, verification and ZiPatch steps are shared.
 
 mod download;
+mod space;
 mod taiwan;
 pub mod version;
 pub mod zipatch;
@@ -54,6 +55,9 @@ pub struct PatchFile {
     pub name: String,
     pub url: String,
     pub size: u64,
+    /// The repository's whole size once this patch is applied.
+    #[serde(skip)]
+    pub installed_size: u64,
     #[serde(skip)]
     pub block_size: u64,
     /// Lowercase hex SHA-1 per `block_size` bytes; empty when the server gives none.
@@ -106,10 +110,21 @@ pub enum PatchError {
     Checksum { file: String, block: usize },
     #[error("cannot apply {file}: {source}")]
     Apply { file: String, source: ZiPatchError },
+    #[error(
+        "磁碟空間不足：更新約需 {:.1} GB，但遊戲資料夾所在的磁碟只剩 {:.1} GB",
+        gigabytes(.needed),
+        gigabytes(.free)
+    )]
+    NoSpace { needed: u64, free: u64 },
     #[error("update cancelled")]
     Cancelled,
     #[error(transparent)]
     Io(#[from] io::Error),
+}
+
+/// In the binary gigabytes that Windows and most file managers call GB.
+fn gigabytes(bytes: &u64) -> f64 {
+    *bytes as f64 / f64::from(1 << 30)
 }
 
 /// Reads the installed versions and asks the region's server what is missing.
@@ -138,6 +153,7 @@ pub fn install(
         &mut |installed| list(request.region, installed, &endpoints),
         &client,
         &game_running,
+        &space::free,
         progress,
     )
 }
@@ -205,6 +221,7 @@ fn install_with(
     list: &mut Lister<'_>,
     source: &(dyn Source + Sync),
     running: &dyn Fn(&Path) -> bool,
+    free: &dyn Fn(&Path) -> io::Result<u64>,
     progress: &mut dyn FnMut(PatchProgress),
 ) -> Result<(), PatchError> {
     for _ in 0..MAX_ROUNDS {
@@ -216,6 +233,10 @@ fn install_with(
         }
         if running(game_dir) {
             return Err(PatchError::GameRunning);
+        }
+        let (needed, free) = (space::needed(game_dir, &patches)?, free(game_dir)?);
+        if needed > free {
+            return Err(PatchError::NoSpace { needed, free });
         }
         install_batch(game_dir, &patches, source, running, progress)?;
     }
@@ -421,6 +442,10 @@ pub(crate) mod tests {
         }
     }
 
+    fn plenty(_: &Path) -> io::Result<u64> {
+        Ok(u64::MAX)
+    }
+
     /// Serves patches by URL; a URL listed in `broken` drops every connection.
     struct Server {
         files: HashMap<String, Vec<u8>>,
@@ -531,6 +556,7 @@ pub(crate) mod tests {
             &mut lister(&f.catalog),
             &f.server,
             &|_| false,
+            &plenty,
             &mut |p| events.push(p),
         )
         .unwrap();
@@ -579,6 +605,7 @@ pub(crate) mod tests {
             &mut lister(&f.catalog),
             &f.server,
             &|_| false,
+            &plenty,
             &mut |_| {},
         )
         .unwrap_err();
@@ -597,6 +624,7 @@ pub(crate) mod tests {
             &mut lister(&f.catalog),
             &f.server,
             &|_| false,
+            &plenty,
             &mut |_| {},
         )
         .unwrap();
@@ -619,6 +647,7 @@ pub(crate) mod tests {
             &mut lister(&clean.catalog),
             &clean.server,
             &|_| false,
+            &plenty,
             &mut |_| {},
         )
         .unwrap();
@@ -632,6 +661,7 @@ pub(crate) mod tests {
             &mut lister(&f.catalog),
             &f.server,
             &running,
+            &plenty,
             &mut |_| {},
         )
         .unwrap_err();
@@ -651,6 +681,7 @@ pub(crate) mod tests {
             &mut lister(&f.catalog),
             &f.server,
             &|_| false,
+            &plenty,
             &mut |_| {},
         )
         .unwrap();
@@ -669,6 +700,7 @@ pub(crate) mod tests {
             &mut lister(&f.catalog),
             &f.server,
             &|_| true,
+            &plenty,
             &mut |_| {},
         )
         .unwrap_err();
@@ -694,11 +726,58 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_short_disk_fails_before_any_download() {
+        let f = fixture();
+        let error = install_with(
+            &f.game_dir,
+            &mut lister(&f.catalog),
+            &f.server,
+            &|_| false,
+            &|_| Ok(1 << 29),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        let PatchError::NoSpace { needed, free } = error else {
+            panic!("expected NoSpace, got {error:?}");
+        };
+        assert_eq!(free, 1 << 29);
+        assert!(needed > 1 << 30);
+        assert_eq!(
+            PatchError::NoSpace {
+                needed: 5 << 29,
+                free: 3 << 29
+            }
+            .to_string(),
+            "磁碟空間不足：更新約需 2.5 GB，但遊戲資料夾所在的磁碟只剩 1.5 GB"
+        );
+        assert!(f.server.requests.lock().unwrap().is_empty());
+        assert!(!f.game_dir.join(CACHE_DIR).exists());
+
+        let error = install_with(
+            &f.game_dir,
+            &mut lister(&f.catalog),
+            &f.server,
+            &|_| false,
+            &|_| Err(io::Error::other("statvfs failed")),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(error, PatchError::Io(_)));
+    }
+
+    #[test]
     fn stops_when_the_server_never_settles() {
         let f = fixture();
         let mut always = |_: &InstalledVersions| Ok(vec![f.catalog[0].clone()]);
-        let error =
-            install_with(&f.game_dir, &mut always, &f.server, &|_| false, &mut |_| {}).unwrap_err();
+        let error = install_with(
+            &f.game_dir,
+            &mut always,
+            &f.server,
+            &|_| false,
+            &plenty,
+            &mut |_| {},
+        )
+        .unwrap_err();
         assert!(matches!(error, PatchError::BadList(_)));
     }
 

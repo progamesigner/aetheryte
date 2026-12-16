@@ -14,6 +14,7 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "flate2",
+ "libc",
  "proptest",
  "reqwest",
  "serde",
@@ -23,6 +24,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
