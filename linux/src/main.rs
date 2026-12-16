@@ -1,0 +1,12 @@
+#[cfg(target_os = "linux")]
+mod app;
+
+#[cfg(target_os = "linux")]
+fn main() {
+    app::run();
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("Aetheryte Linux requires Linux");
+}

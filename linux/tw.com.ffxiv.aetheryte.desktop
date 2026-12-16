@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Aetheryte
+Comment=FINAL FANTASY XIV launcher
+Exec=aetheryte %u
+Icon=applications-games
+Terminal=false
+Categories=Game;
+MimeType=x-scheme-handler/aetheryte;
+StartupNotify=true

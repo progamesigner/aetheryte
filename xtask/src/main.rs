@@ -1,4 +1,4 @@
-//! Build entry point for every platform: `cargo xtask <web|macos|windows>`.
+//! Build entry point for every platform: `cargo xtask <web|macos|windows|linux>`.
 
 use std::env;
 use std::ffi::OsStr;
@@ -13,6 +13,7 @@ tasks:
   web               build the Svelte login page into web/dist
   macos [--debug]   build macos/dist/Aetheryte.app
   windows           build the NativeAOT MSIX into windows/AppPackages
+  linux             build linux/dist/aetheryte and stage the login page
 
 env:
   CODESIGN_IDENTITY  macOS signing identity (default: ad-hoc)
@@ -31,6 +32,7 @@ fn main() -> ExitCode {
         ["macos"] => macos("release"),
         ["macos", "--debug"] => macos("debug"),
         ["windows"] => windows(),
+        ["linux"] => linux(),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -147,6 +149,34 @@ fn windows() -> Result {
         .max_by_key(|path| fs::metadata(path).and_then(|m| m.modified()).ok())
         .ok_or("dotnet publish finished but produced no .msix")?;
     println!("{}", msix.display());
+    Ok(())
+}
+
+fn linux() -> Result {
+    if !cfg!(target_os = "linux") {
+        return Err("the Linux launcher must be built on Linux".into());
+    }
+    web()?;
+    let repo = repo();
+    run(
+        Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+            .args([
+                "build",
+                "--release",
+                "--locked",
+                "--package",
+                "aetheryte-linux",
+            ])
+            .current_dir(&repo),
+    )?;
+    let dist = repo.join("linux/dist");
+    fs::create_dir_all(&dist).map_err(io_err(&dist))?;
+    copy(
+        &repo.join("target/release/aetheryte"),
+        &dist.join("aetheryte"),
+    )?;
+    copy_dir(&repo.join("web/dist"), &dist.join("web"))?;
+    println!("{}", dist.join("aetheryte").display());
     Ok(())
 }
 

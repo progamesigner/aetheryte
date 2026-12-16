@@ -1,0 +1,63 @@
+app-id: tw.com.ffxiv.aetheryte
+runtime: org.gnome.Platform
+runtime-version: '49'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: aetheryte
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=home
+  - --filesystem=xdg-data/umu:create
+  - --allow=devel
+  - --allow=multiarch
+  - --allow=per-app-dev-shm
+  - --env=XDG_DATA_DIRS=/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share:/usr/lib/pressure-vessel/overrides/share
+  - --talk-name=org.freedesktop.Flatpak
+add-extensions:
+  org.freedesktop.Platform.Compat.i386:
+    directory: lib/i386-linux-gnu
+    version: '25.08'
+  org.freedesktop.Platform.GL32:
+    directory: lib/i386-linux-gnu/GL
+    version: '1.4'
+    versions: 25.08;25.08-extra;1.4
+    subdirectories: true
+    no-autodownload: true
+    autodelete: false
+    add-ld-path: lib
+    merge-dirs: vulkan/icd.d;glvnd/egl_vendor.d;lib/dri
+    download-if: active-gl-driver
+    enable-if: active-gl-driver
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/aetheryte/cargo-home
+modules:
+  - name: aetheryte
+    only-arches: [x86_64]
+    buildsystem: simple
+    build-commands:
+      - mkdir -p cargo-home /app/lib/i386-linux-gnu/GL
+      - cat linux/cargo-vendor.toml >> .cargo/config.toml
+      - cargo build --offline --locked --release --package aetheryte-linux
+      - install -Dm755 target/release/aetheryte /app/bin/aetheryte
+      - mkdir -p /app/share/aetheryte/web
+      - cp -r web/dist/. /app/share/aetheryte/web/
+      - install -Dm644 linux/tw.com.ffxiv.aetheryte.desktop /app/share/applications/tw.com.ffxiv.aetheryte.desktop
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - .git
+          - .worktrees
+          - target
+          - web/node_modules
+          - linux/build
+          - linux/dist
+          - .flatpak-builder

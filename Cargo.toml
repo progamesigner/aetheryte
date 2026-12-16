@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["core", "ffi", "xtask"]
+members = ["core", "ffi", "xtask", "linux"]
+default-members = ["core", "ffi", "xtask"]
 
 [workspace.package]
 version = "0.1.0"

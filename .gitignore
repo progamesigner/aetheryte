@@ -4,3 +4,8 @@
 /windows/bin
 /windows/obj
 /windows/AppPackages
+/linux/dist
+/linux/build
+/linux/vendor
+/linux/cargo-vendor.toml
+/.flatpak-builder
