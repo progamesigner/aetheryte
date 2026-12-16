@@ -45,7 +45,7 @@ struct AetheryteApp: App {
         }
         .windowResizability(.contentSize)
 
-        MenuBarExtra("Aetheryte", systemImage: "gamecontroller", isInserted: $session.hidden) {
+        MenuBarExtra("Aetheryte", systemImage: "gamecontroller", isInserted: Binding(get: { session.hidden }, set: { if session.hidden != $0 { session.hidden = $0 } })) {
             Text(session.hidden && controller.phase == .syncing ? "正在同步角色設定…" : "遊戲執行中")
             Button("顯示 Aetheryte") { session.show() }
         }
