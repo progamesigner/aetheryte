@@ -217,8 +217,11 @@ mod tests {
         let eq = parse_launch_args(&["--profile=raider".into()]).unwrap();
         let url = parse_launch_args(&["aetheryte://launch?profile=raider".into()]).unwrap();
         assert_eq!(cli.profile.as_deref(), Some("raider"));
+        // Windows protocol activation passes the URL normalized with a slash before `?`.
+        let windows = parse_launch_args(&["aetheryte://launch/?profile=raider".into()]).unwrap();
         assert_eq!(cli, eq);
         assert_eq!(cli, url);
+        assert_eq!(cli, windows);
     }
 
     #[test]
