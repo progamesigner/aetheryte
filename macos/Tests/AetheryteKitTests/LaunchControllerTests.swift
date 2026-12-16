@@ -12,6 +12,12 @@ final class FakeCore: CoreAPI, @unchecked Sendable {
     var loginOK = true
     var exitCode: Int32? = 0
     var lastRun: GameRunRequest?
+    var pullReply = #"{"ok":true,"result":{"outcome":"up_to_date"}}"#
+    var pushReplies = [#"{"ok":true,"result":{"outcome":"pushed","snapshot":"s"}}"#]
+    var resolveReply = #"{"ok":true,"result":{"outcome":"pushed","snapshot":"m"}}"#
+    var syncCalls: [String] = []
+    var lastSpec: SyncSpec?
+    var lastChoices: [String: SyncSide]?
 
     var intents: [Intent] { lock.withLock { _intents } }
 
@@ -43,7 +49,26 @@ final class FakeCore: CoreAPI, @unchecked Sendable {
         started(42)
         return CallResult(ok: exitCode != nil, error: exitCode == nil ? "spawn failed" : nil, status: nil, exitCode: exitCode)
     }
+
+    func syncPull(_ spec: SyncSpec) -> SyncResult { sync("pull", spec, pullReply) }
+
+    func syncPush(_ spec: SyncSpec) -> SyncResult {
+        sync("push", spec, pushReplies.count > 1 ? pushReplies.removeFirst() : pushReplies[0])
+    }
+
+    func syncResolve(_ spec: SyncSpec, choices: [String: SyncSide]) -> SyncResult {
+        lastChoices = choices
+        return sync("resolve", spec, resolveReply)
+    }
+
+    private func sync(_ call: String, _ spec: SyncSpec, _ reply: String) -> SyncResult {
+        syncCalls.append(call)
+        lastSpec = spec
+        return JSON.decode(SyncResult.self, from: reply)!
+    }
 }
+
+private let conflictReply = #"{"ok":true,"result":{"outcome":"conflict","files":[{"path":"FFXIV_CHR01/HOTBAR.DAT","base":"a","local":"b","remote":"c"}]}}"#
 
 extension CallResult {
     init(ok: Bool, error: String?, status: WineStatus?, exitCode: Int32?) {
@@ -64,13 +89,19 @@ extension CallResult {
 
 @MainActor
 final class LaunchControllerTests: XCTestCase {
-    private func makeController(_ core: FakeCore, gameDir: String) -> LaunchController {
+    private var finished = 0
+    private var attention: [String] = []
+
+    private func makeController(_ core: FakeCore, gameDir: String, syncDir: String = "") -> LaunchController {
         let defaults = UserDefaults(suiteName: "aetheryte-tests-\(UUID())")!
+        defaults.set(syncDir, forKey: "syncDir")
         let controller = LaunchController(
             core: core, defaults: defaults,
             dataDir: URL(fileURLWithPath: "/tmp/aetheryte-data"),
             profilesDir: URL(fileURLWithPath: "/tmp/profiles"))
         controller.gameDir = gameDir
+        controller.onFinished = { [unowned self] in finished += 1 }
+        controller.onAttention = { [unowned self] in attention.append($0) }
         return controller
     }
 
@@ -109,6 +140,8 @@ final class LaunchControllerTests: XCTestCase {
         await waitFor { controller.phase == .ready }
 
         XCTAssertEqual(controller.finishedRuns, 1)
+        XCTAssertEqual(finished, 1)
+        XCTAssertEqual(core.syncCalls, [], "no sync folder, no sync")
         XCTAssertEqual(core.lastRun?.userPath, "/tmp/profiles/raider/ffxivConfig")
         XCTAssertTrue(core.intents.contains(.gameStarted(pid: 42)))
         XCTAssertTrue(core.intents.contains(.gameExited(exitCode: 0)))
@@ -144,6 +177,88 @@ final class LaunchControllerTests: XCTestCase {
         controller.start(arguments: [])
         await waitFor { if case .failed = controller.phase { true } else { false } }
         XCTAssertFalse(controller.canLogin)
+    }
+
+    private func login(_ controller: LaunchController) async -> Bool {
+        await controller.submitLogin(LoginRequest(email: "e", password: "p", otp: "123456", recaptchaToken: "t")).ok
+    }
+
+    func testPullsBeforeLoginAndPushesAfterTheGameThenFinishes() async throws {
+        let core = FakeCore()
+        let controller = makeController(core, gameDir: try gameDir(), syncDir: "/sync")
+        controller.start(arguments: ["--profile", "raider"])
+        await waitFor { controller.phase == .ready }
+        XCTAssertEqual(core.syncCalls, ["pull"])
+        XCTAssertEqual(core.lastSpec, SyncSpec(
+            userPath: "/tmp/profiles/raider/ffxivConfig", store: "/sync", profile: "raider",
+            stateFile: "/tmp/aetheryte-data/sync/raider.json", machine: "Mac"))
+
+        let loggedIn = await login(controller)
+        XCTAssertTrue(loggedIn)
+        await waitFor { self.finished == 1 }
+        XCTAssertEqual(core.syncCalls, ["pull", "push"])
+        XCTAssertTrue(core.intents.contains(.syncFinished))
+        XCTAssertEqual(attention, [])
+    }
+
+    func testConflictBeforeLoginBlocksLoginUntilResolved() async throws {
+        let core = FakeCore()
+        core.pullReply = conflictReply
+        let controller = makeController(core, gameDir: try gameDir(), syncDir: "/sync")
+        controller.start(arguments: ["--profile", "raider"])
+        await waitFor { if case .conflict(_, afterGame: false) = controller.phase { true } else { false } }
+        XCTAssertFalse(controller.canLogin)
+        let refused = await login(controller)
+        XCTAssertFalse(refused)
+
+        controller.resolve(["FFXIV_CHR01/HOTBAR.DAT": .local])
+        await waitFor { controller.phase == .ready }
+        XCTAssertEqual(core.lastChoices, ["FFXIV_CHR01/HOTBAR.DAT": .local])
+        XCTAssertEqual(finished, 0, "resolving before login keeps the launcher open")
+    }
+
+    func testConflictAfterTheGameAsksForTheUserThenFinishes() async throws {
+        let core = FakeCore()
+        core.pushReplies = [conflictReply]
+        let controller = makeController(core, gameDir: try gameDir(), syncDir: "/sync")
+        controller.start(arguments: ["--profile", "raider"])
+        await waitFor { controller.phase == .ready }
+        _ = await login(controller)
+        await waitFor { if case .conflict(_, afterGame: true) = controller.phase { true } else { false } }
+        XCTAssertEqual(attention.count, 1)
+        XCTAssertEqual(finished, 0)
+
+        controller.resolve(["FFXIV_CHR01/HOTBAR.DAT": .remote])
+        await waitFor { self.finished == 1 }
+        XCTAssertTrue(core.intents.contains(.syncFinished))
+    }
+
+    func testRetryAfterAFailedPushPushesAgain() async throws {
+        let core = FakeCore()
+        core.pushReplies = [
+            #"{"ok":false,"error":"sync folder is offline"}"#,
+            #"{"ok":true,"result":{"outcome":"pushed","snapshot":"s"}}"#,
+        ]
+        let controller = makeController(core, gameDir: try gameDir(), syncDir: "/sync")
+        controller.start(arguments: ["--profile", "raider"])
+        await waitFor { controller.phase == .ready }
+        _ = await login(controller)
+        await waitFor { if case .failed = controller.phase { true } else { false } }
+        XCTAssertEqual(attention.count, 1)
+
+        controller.retry()
+        await waitFor { self.finished == 1 }
+        XCTAssertEqual(core.syncCalls, ["pull", "push", "push"])
+        XCTAssertEqual(Array(core.intents.drop { $0 != .retry }.prefix(2)), [.retry, .syncFinished])
+    }
+
+    func testResolveRequestKeepsFilePathsVerbatim() {
+        let spec = SyncSpec(userPath: "/u", store: "/s", profile: "p", stateFile: "/f", machine: "m")
+        let json = JSON.resolveRequest(spec, choices: ["FFXIV_CHR01/HOTBAR.DAT": .local])
+        let object = try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
+        XCTAssertEqual(object["choices"] as? [String: String], ["FFXIV_CHR01/HOTBAR.DAT": "local"])
+        XCTAssertEqual(object["state_file"] as? String, "/f")
+        XCTAssertEqual(object["profile"] as? String, "p")
     }
 }
 

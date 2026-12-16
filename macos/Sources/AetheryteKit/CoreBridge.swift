@@ -62,6 +62,23 @@ public final class CoreBridge: CoreAPI, @unchecked Sendable {
         return Self.result(out)
     }
 
+    public func syncPull(_ spec: SyncSpec) -> SyncResult {
+        Self.syncResult(Self.take(aetheryte_sync_pull_json(JSON.encode(spec))))
+    }
+
+    public func syncPush(_ spec: SyncSpec) -> SyncResult {
+        Self.syncResult(Self.take(aetheryte_sync_push_json(JSON.encode(spec))))
+    }
+
+    public func syncResolve(_ spec: SyncSpec, choices: [String: SyncSide]) -> SyncResult {
+        Self.syncResult(Self.take(aetheryte_sync_resolve_json(JSON.resolveRequest(spec, choices: choices))))
+    }
+
+    private static func syncResult(_ text: String) -> SyncResult {
+        JSON.decode(SyncResult.self, from: text)
+            ?? JSON.decode(SyncResult.self, from: #"{"ok":false,"error":"無法解析同步回應"}"#)!
+    }
+
     private final class Sink {
         let handler: (String) -> Void
         init(_ handler: @escaping (String) -> Void) { self.handler = handler }

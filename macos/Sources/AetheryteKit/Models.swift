@@ -157,6 +157,67 @@ public struct CallResult: Decodable, Sendable {
     public let exitCode: Int32?
 }
 
+/// One profile's sync: its UserPath, the shared sync folder, and the local base record.
+public struct SyncSpec: Encodable, Equatable, Sendable {
+    public var userPath: String
+    public var store: String
+    public var profile: String
+    public var stateFile: String
+    public var machine: String
+
+    public init(userPath: String, store: String, profile: String, stateFile: String, machine: String) {
+        self.userPath = userPath
+        self.store = store
+        self.profile = profile
+        self.stateFile = stateFile
+        self.machine = machine
+    }
+}
+
+public enum SyncSide: String, Codable, Sendable {
+    case local, remote
+}
+
+/// Hashes are nil when the file is absent on that side.
+public struct ConflictFile: Decodable, Equatable, Sendable {
+    public let path: String
+    public let base: String?
+    public let local: String?
+    public let remote: String?
+
+    public var localChanged: Bool { local != base }
+    public var remoteChanged: Bool { remote != base }
+}
+
+public enum SyncOutcome: Decodable, Equatable, Sendable {
+    case upToDate
+    case localAhead
+    case pulled
+    case pushed
+    case conflict([ConflictFile])
+
+    private enum Key: String, CodingKey { case outcome, files }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        switch try c.decode(String.self, forKey: .outcome) {
+        case "up_to_date": self = .upToDate
+        case "local_ahead": self = .localAhead
+        case "pulled": self = .pulled
+        case "pushed": self = .pushed
+        case "conflict": self = .conflict(try c.decode([ConflictFile].self, forKey: .files))
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .outcome, in: c, debugDescription: other)
+        }
+    }
+}
+
+public struct SyncResult: Decodable, Sendable {
+    public let ok: Bool
+    public let error: String?
+    public let result: SyncOutcome?
+}
+
 public protocol CoreAPI: Sendable {
     @discardableResult func dispatch(_ intent: Intent) -> [CoreEvent]
     func state() -> CoreState
@@ -164,6 +225,9 @@ public protocol CoreAPI: Sendable {
     func wineStatus(_ request: WineRequest) -> CallResult
     func installWine(_ request: WineRequest, progress: @escaping @Sendable (InstallProgress) -> Void) -> CallResult
     func runGame(_ request: GameRunRequest, started: @escaping @Sendable (UInt32) -> Void) -> CallResult
+    func syncPull(_ spec: SyncSpec) -> SyncResult
+    func syncPush(_ spec: SyncSpec) -> SyncResult
+    func syncResolve(_ spec: SyncSpec, choices: [String: SyncSide]) -> SyncResult
 }
 
 enum JSON {
@@ -171,6 +235,17 @@ enum JSON {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         guard let data = try? encoder.encode(value) else { return "{}" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Resolve requests carry file paths as keys, which the snake_case strategy would rewrite.
+    static func resolveRequest(_ spec: SyncSpec, choices: [String: SyncSide]) -> String {
+        let object: [String: Any] = [
+            "user_path": spec.userPath, "store": spec.store, "profile": spec.profile,
+            "state_file": spec.stateFile,
+            "machine": spec.machine, "choices": choices.mapValues(\.rawValue),
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return "{}" }
         return String(decoding: data, as: UTF8.self)
     }
 

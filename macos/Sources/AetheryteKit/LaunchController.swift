@@ -6,19 +6,29 @@ public final class LaunchController: ObservableObject {
     public enum Phase: Equatable, Sendable {
         case checkingRuntime
         case installingRuntime
+        case syncing
         case ready
         case loggingIn
         case gameRunning(pid: UInt32?)
+        /// A conflict found after the game ends finishes the session once it is resolved.
+        case conflict([ConflictFile], afterGame: Bool)
         case failed(String)
     }
 
     @Published public private(set) var phase: Phase = .checkingRuntime
     @Published public private(set) var wineStatus: WineStatus?
     @Published public private(set) var progress: InstallProgress?
+    @Published public private(set) var profile: String?
     /// Counts finished game runs so the login page can clear the previous session's state.
     @Published public private(set) var finishedRuns = 0
     @Published public var gameDir: String {
         didSet { defaults.set(gameDir, forKey: Self.gameDirKey) }
+    }
+    @Published public var syncDir: String {
+        didSet {
+            defaults.set(syncDir, forKey: Self.syncDirKey)
+            if oldValue != syncDir && phase == .ready { Task { await pullSettings() } }
+        }
     }
     @Published public var arch: MacArch {
         didSet {
@@ -27,20 +37,34 @@ public final class LaunchController: ObservableObject {
         }
     }
 
+    /// The game exited and its settings are pushed: nothing is left for the launcher to do.
+    public var onFinished: (() -> Void)?
+    /// A finished game needs the user (conflict or failure) while the window may be hidden.
+    public var onAttention: ((String) -> Void)?
+
     private let core: CoreAPI
     private let defaults: UserDefaults
     private let dataDir: URL
     private let profilesDir: URL
+    private let machine: String
     private var arguments: [String] = []
+    /// Set when a push after the game failed, so retrying pushes instead of preparing again.
+    private var pushPending = false
     private static let gameDirKey = "gameDir"
+    private static let syncDirKey = "syncDir"
     private static let archKey = "wineArch"
 
-    public init(core: CoreAPI, defaults: UserDefaults = .standard, dataDir: URL, profilesDir: URL) {
+    public init(
+        core: CoreAPI, defaults: UserDefaults = .standard, dataDir: URL, profilesDir: URL,
+        machine: String = "Mac"
+    ) {
         self.core = core
         self.defaults = defaults
         self.dataDir = dataDir
         self.profilesDir = profilesDir
+        self.machine = machine
         gameDir = defaults.string(forKey: Self.gameDirKey) ?? ""
+        syncDir = defaults.string(forKey: Self.syncDirKey) ?? ""
         arch = defaults.string(forKey: Self.archKey).flatMap(MacArch.init(rawValue:)) ?? .x86_64Rosetta
     }
 
@@ -50,19 +74,33 @@ public final class LaunchController: ObservableObject {
 
     public var canLogin: Bool { phase == .ready }
 
-    public var canChangeRuntime: Bool {
+    public var canChangeSettings: Bool {
         switch phase {
-        case .ready, .failed: true
+        case .ready, .failed, .conflict(_, afterGame: false): true
         default: false
         }
     }
 
+    /// Only profiles sync; without one the game keeps its default settings folder.
+    public var syncSpec: SyncSpec? {
+        guard !syncDir.isEmpty, let profile, let userPath = userPath() else { return nil }
+        return SyncSpec(
+            userPath: userPath.path,
+            store: syncDir,
+            profile: profile,
+            stateFile: dataDir.appendingPathComponent("sync/\(profile).json").path,
+            machine: machine)
+    }
+
     /// CLI arguments and `aetheryte://` URLs go to the core unparsed.
     public func start(arguments: [String]) {
-        if case .gameRunning = phase { return }
-        if phase == .loggingIn { return }
+        switch phase {
+        case .gameRunning, .loggingIn, .syncing, .conflict(_, afterGame: true): return
+        default: break
+        }
         self.arguments = arguments
         rearm()
+        profile = core.state().profile
         prepareRuntime()
     }
 
@@ -74,7 +112,16 @@ public final class LaunchController: ObservableObject {
         core.dispatch(.updateChecked(needsPatch: false))
     }
 
-    public func prepareRuntime() {
+    public func retry() {
+        if pushPending {
+            core.dispatch(.retry)
+            Task { await pushSettings() }
+        } else {
+            prepareRuntime()
+        }
+    }
+
+    private func prepareRuntime() {
         let request = WineRequest(dataDir: dataDir.path, arch: arch)
         phase = .checkingRuntime
         let core = core
@@ -88,7 +135,7 @@ public final class LaunchController: ObservableObject {
             switch status.host {
             case .supported:
                 if status.runtimeReady && status.prefixReady {
-                    phase = .ready
+                    await pullSettings()
                 } else {
                     await install(request)
                 }
@@ -113,9 +160,28 @@ public final class LaunchController: ObservableObject {
         progress = nil
         if result.ok {
             wineStatus = core.wineStatus(request).status
-            phase = .ready
+            await pullSettings()
         } else {
             phase = .failed("Wine 安裝失敗：\(result.error ?? "未知錯誤")")
+        }
+    }
+
+    /// Before login, so a conflict is settled before the OTP starts its clock.
+    private func pullSettings() async {
+        guard let spec = syncSpec else {
+            phase = .ready
+            return
+        }
+        phase = .syncing
+        let core = core
+        let result = await Self.background { core.syncPull(spec) }
+        switch result.result {
+        case .conflict(let files)?:
+            phase = .conflict(files, afterGame: false)
+        case _? where result.ok:
+            phase = .ready
+        default:
+            phase = .failed("角色設定同步失敗：\(result.error ?? "未知錯誤")")
         }
     }
 
@@ -161,22 +227,69 @@ public final class LaunchController: ObservableObject {
         }
         if let code = result.exitCode {
             core.dispatch(.gameExited(exitCode: code))
-            // Sync arrives in M3; finish the cycle so the next launch starts from Idle.
-            core.dispatch(.syncFinished)
-            rearm()
-            phase = .ready
-            finishedRuns += 1
+            await pushSettings()
         } else {
-            let message = result.error ?? "遊戲啟動失敗"
-            core.dispatch(.fail(kind: "runtime", message: message))
-            rearm()
-            phase = .failed(message)
-            finishedRuns += 1
+            fail(kind: "runtime", result.error ?? "遊戲啟動失敗")
         }
     }
 
+    private func pushSettings() async {
+        pushPending = false
+        guard let spec = syncSpec else { return finish() }
+        phase = .syncing
+        let core = core
+        let result = await Self.background { core.syncPush(spec) }
+        switch result.result {
+        case .conflict(let files)?:
+            phase = .conflict(files, afterGame: true)
+            onAttention?("角色設定在其他電腦上也改過，請選擇要保留的版本")
+        case _? where result.ok:
+            finish()
+        default:
+            pushPending = true
+            fail(kind: "sync", "角色設定同步失敗：\(result.error ?? "未知錯誤")", rearm: false)
+        }
+    }
+
+    /// Applies the user's choice per conflicting file and pushes the merged settings.
+    public func resolve(_ choices: [String: SyncSide]) {
+        guard case .conflict(_, let afterGame) = phase, let spec = syncSpec else { return }
+        phase = .syncing
+        let core = core
+        Task {
+            let result = await Self.background { core.syncResolve(spec, choices: choices) }
+            switch result.result {
+            case .conflict(let files)?:
+                phase = .conflict(files, afterGame: afterGame)
+            case _? where result.ok:
+                if afterGame { finish() } else { phase = .ready }
+            default:
+                pushPending = afterGame
+                let message = "角色設定同步失敗：\(result.error ?? "未知錯誤")"
+                if afterGame { fail(kind: "sync", message, rearm: false) } else { phase = .failed(message) }
+            }
+        }
+    }
+
+    private func finish() {
+        core.dispatch(.syncFinished)
+        rearm()
+        phase = .ready
+        finishedRuns += 1
+        onFinished?()
+    }
+
+    /// A failed push keeps the core in Error so `retry` returns it to Syncing.
+    private func fail(kind: String, _ message: String, rearm: Bool = true) {
+        core.dispatch(.fail(kind: kind, message: message))
+        if rearm { self.rearm() }
+        phase = .failed(message)
+        finishedRuns += 1
+        onAttention?(message)
+    }
+
     private func userPath() -> URL? {
-        guard let profile = core.state().profile, !profile.isEmpty else { return nil }
+        guard let profile, !profile.isEmpty else { return nil }
         return profilesDir.appendingPathComponent(profile).appendingPathComponent("ffxivConfig")
     }
 
