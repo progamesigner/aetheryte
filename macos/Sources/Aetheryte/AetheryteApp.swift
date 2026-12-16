@@ -105,7 +105,7 @@ private struct StatusRow: View {
         case .loggingIn:
             Label("正在登入…", systemImage: "person.badge.key")
         case .gameRunning(let pid):
-            Label(pid.map { "遊戲執行中（PID \($0)）" } ?? "正在啟動遊戲…", systemImage: "gamecontroller")
+            Label(pid.map { "遊戲執行中（PID \(String($0))）" } ?? "正在啟動遊戲…", systemImage: "gamecontroller")
         case .failed(let message):
             HStack {
                 Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
