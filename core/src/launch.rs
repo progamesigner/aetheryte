@@ -121,7 +121,9 @@ pub fn parse_launch_args(args: &[String]) -> Result<LaunchRequest, LaunchParseEr
 /// Profiles name folders on disk and in the sync store, and URLs come from any web page.
 fn checked_profile(name: &str) -> Result<String, LaunchParseError> {
     let plain = name.chars().count() <= 64
-        && name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_');
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_');
     if plain {
         Ok(name.to_owned())
     } else {
@@ -180,7 +182,10 @@ fn game_command(spec: &LaunchSpec) -> Result<(Command, Option<WineLayout>), Laun
     let (mut cmd, layout) = match spec.runtime {
         Runtime::Native => (Command::new(&resolved.executable), None),
         Runtime::WineMac { arch } => {
-            let data_dir = spec.data_dir.as_deref().ok_or(LaunchError::MissingDataDir)?;
+            let data_dir = spec
+                .data_dir
+                .as_deref()
+                .ok_or(LaunchError::MissingDataDir)?;
             let layout = WineLayout::new(data_dir);
             let build = crate::wine::WineBuild::for_arch(arch);
             if !layout.runtime_ready(build) || !layout.prefix_ready(build) {
@@ -238,7 +243,15 @@ mod tests {
 
     #[test]
     fn rejects_profile_names_that_are_not_plain_folder_names() {
-        for bad in ["..", "../x", "a/b", r"a\b", ".hidden", "C:", &"x".repeat(65)] {
+        for bad in [
+            "..",
+            "../x",
+            "a/b",
+            r"a\b",
+            ".hidden",
+            "C:",
+            &"x".repeat(65),
+        ] {
             let query: String = url::form_urlencoded::byte_serialize(bad.as_bytes()).collect();
             let url = format!("aetheryte://launch?profile={query}");
             for args in [vec!["--profile".into(), bad.to_string()], vec![url]] {

@@ -13,6 +13,8 @@ pub enum MacArch {
 pub enum Runtime {
     #[default]
     Native,
-    WineMac { arch: MacArch },
+    WineMac {
+        arch: MacArch,
+    },
     Proton,
 }

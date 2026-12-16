@@ -151,9 +151,9 @@ fn post_json(
         .map_err(|e| AuthError::Network(e.to_string()))?;
 
     let status = resp.status();
-    let data: Value = resp
-        .json()
-        .map_err(|_| AuthError::Rejected(format!("non-JSON response (HTTP {})", status.as_u16())))?;
+    let data: Value = resp.json().map_err(|_| {
+        AuthError::Rejected(format!("non-JSON response (HTTP {})", status.as_u16()))
+    })?;
 
     if let Some(reason) = ERROR_KEYS.iter().find_map(|key| {
         data.get(*key)

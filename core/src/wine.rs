@@ -75,7 +75,11 @@ impl WineLayout {
     pub fn runtime_ready(&self, build: &WineBuild) -> bool {
         self.root.join("bin/wine").is_file()
             && self.root.join("bin/wineserver").is_file()
-            && self.root.join(build.windows_dir).join("ntdll.dll").is_file()
+            && self
+                .root
+                .join(build.windows_dir)
+                .join("ntdll.dll")
+                .is_file()
             && read_marker(&self.root.join(RUNTIME_MARKER)) == Some(build.archive)
     }
 
@@ -331,7 +335,11 @@ fn write_verified(
     Ok(())
 }
 
-fn install_archive(layout: &WineLayout, build: &WineBuild, archive: &Path) -> Result<(), WineError> {
+fn install_archive(
+    layout: &WineLayout,
+    build: &WineBuild,
+    archive: &Path,
+) -> Result<(), WineError> {
     let unpack = layout.staging.join("unpack");
     let _ = fs::remove_dir_all(&unpack);
     fs::create_dir_all(&unpack)?;
@@ -341,7 +349,10 @@ fn install_archive(layout: &WineLayout, build: &WineBuild, archive: &Path) -> Re
 
     let extracted = unpack.join("wine");
     if !extracted.join("bin/wine").is_file()
-        || !extracted.join(build.windows_dir).join("ntdll.dll").is_file()
+        || !extracted
+            .join(build.windows_dir)
+            .join("ntdll.dll")
+            .is_file()
     {
         return Err(WineError::InvalidArchive);
     }
@@ -364,7 +375,10 @@ fn boot_prefix(layout: &WineLayout, build: &WineBuild) -> Result<(), WineError> 
     // wineboot can return before wineserver has flushed the registry.
     layout.wait_server(Duration::from_secs(60))?;
     if !layout.prefix.join("drive_c/windows/system32").is_dir() {
-        return Err(WineError::Command("wineboot", "prefix has no system32".into()));
+        return Err(WineError::Command(
+            "wineboot",
+            "prefix has no system32".into(),
+        ));
     }
     fs::write(layout.prefix.join(PREFIX_MARKER), build.archive)?;
     Ok(())
@@ -436,7 +450,10 @@ mod tests {
         let x86 = WineBuild::for_arch(MacArch::X86_64Rosetta);
         let arm = WineBuild::for_arch(MacArch::Arm64Fex);
         assert_eq!(x86.tag, arm.tag);
-        assert!(x86.url().ends_with("/v2026.12.12/ffxiv-wine-11.23-x86_64-v2026.12.12.tar.xz"));
+        assert!(
+            x86.url()
+                .ends_with("/v2026.12.12/ffxiv-wine-11.23-x86_64-v2026.12.12.tar.xz")
+        );
         assert_eq!(arm.windows_dir, "lib/wine/aarch64-windows");
         assert!([x86.sha256, arm.sha256].iter().all(|h| h.len() == 64));
     }
@@ -539,8 +556,14 @@ mod tests {
     #[test]
     fn non_macos_hosts_are_unsupported() {
         if !cfg!(target_os = "macos") {
-            assert_eq!(host_support(MacArch::X86_64Rosetta), HostSupport::UnsupportedHost);
-            assert_eq!(host_support(MacArch::Arm64Fex), HostSupport::UnsupportedHost);
+            assert_eq!(
+                host_support(MacArch::X86_64Rosetta),
+                HostSupport::UnsupportedHost
+            );
+            assert_eq!(
+                host_support(MacArch::Arm64Fex),
+                HostSupport::UnsupportedHost
+            );
         }
     }
 }
