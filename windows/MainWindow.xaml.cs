@@ -1,43 +1,138 @@
-using System.Buffers;
 using System.Diagnostics;
-using System.Text;
+using System.Runtime.InteropServices;
 using System.Text.Json;
+using Microsoft.UI;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.Web.WebView2.Core;
+using Windows.Foundation;
+using Windows.Graphics;
 using Windows.Storage.Pickers;
+using Windows.UI.ViewManagement;
 using WinRT.Interop;
 
 namespace Aetheryte.Windows;
 
+/// <summary>Renders <see cref="LaunchController"/> and forwards user actions; the flow lives there.</summary>
 public sealed partial class MainWindow : Window
 {
-    private enum RetryAction { None, Prepare, Pull, Push }
+    /// <summary>What the main button does; its label comes from the phase (see the Flow artboard).</summary>
+    private enum MainAction { None, Install, Launch, Hide, Apply, Retry }
 
-    private string[] _launchArgs;
-    private readonly CoreBridge _core = new();
+    private const string ThemeKey = "theme";
     private static readonly string AppDataDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Aetheryte");
-    private readonly string _configPath = Path.Combine(AppDataDir, "config.json");
-    private readonly Dictionary<string, string> _choices = [];
-    private readonly List<string> _conflictPaths = [];
+
+    private string[] _launchArgs;
+    private readonly CoreBridge _core = new();
+    private readonly JsonFileSettingsStore _settings = new(Path.Combine(AppDataDir, "config.json"));
+    private readonly LaunchController _controller;
+    private readonly Dictionary<string, SyncSide> _choices = [];
+    private readonly UISettings _uiSettings = new();
+    private readonly AccessibilitySettings _accessibility = new();
+    private string? _pageBackgroundScript;
+    private int _pageBackgroundVersion;
+    private IReadOnlyList<ConflictFile>? _renderedConflicts;
+    private LaunchPhase _renderedPhase = LaunchPhase.Idle;
+    private bool? _pageLocked;
     private bool _initialized;
-    private bool _loadingConfig;
-    private bool _gameRunning;
-    private bool _conflictAfterGame;
-    /// <summary>A pull, push, resolve or login request is in flight.</summary>
-    private bool _busy;
-    private RetryAction _retry;
-    private string? _activeProfile;
-    private string? _gameVersion;
+    private bool _loadingTheme;
+    private MainAction _action;
+    private readonly PageGate _page;
+    /// <summary>The page reported submit_login; the status line moves on from 安全驗證.</summary>
+    private bool _signingIn;
+    private string _email = "";
+    private DispatcherQueueTimer? _playTimer;
+    private DateTime _gameStarted;
     private TrayIcon? _tray;
+    private bool _quitting;
+    private readonly DialogGate _dialogs = new();
+
+    /// <summary>The app icon copied next to the exe; the exe also embeds it.</summary>
+    internal static readonly string AppIconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "aetheryte.ico");
 
     public MainWindow(string[] launchArgs)
     {
         _launchArgs = launchArgs;
         InitializeComponent();
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(AppTitleBar);
+        AppWindow.SetIcon(AppIconPath);
+        AboutIcon.Source = new BitmapImage(new Uri(AppIconPath))
+        {
+            DecodePixelType = DecodePixelType.Logical,
+            DecodePixelWidth = 32,
+        };
+        // Caption buttons as tall as the 48 DIP title bar, so they line up with ours.
+        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+        AppTitleBar.SizeChanged += (_, _) => AlignTitleBarActions();
+        TitleBarActions.SizeChanged += (_, _) => AlignTitleBarActions();
+        // XamlRoot exists only once loaded; RightInset is in physical pixels, so DPI changes move it.
+        RootGrid.Loaded += (_, _) => RootGrid.XamlRoot.Changed += (_, _) => AlignTitleBarActions();
+        SizeWindow();
+        AboutVersion.Text = $"版本 {LauncherVersion()}";
+
+        _controller = new LaunchController(
+            _core,
+            _settings,
+            new ProcessGameLauncher(),
+            AppDataDir,
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".aetheryte", "profiles"),
+            Path.Combine(AppDataDir, "ffxivConfig"),
+            Environment.MachineName);
+        _page = new PageGate(_controller);
+        _controller.Changed += Render;
+        // The page ends its submitting state on login_result and keeps what the user typed.
+        _controller.LoginTimedOut += () => PostToPage(Json.Object(w =>
+        {
+            w.WriteString("type", "login_result");
+            w.WriteBoolean("ok", false);
+            w.WriteString("message", LaunchController.LoginTimeoutMessage);
+        }));
+        _controller.Attention += message =>
+        {
+            ShowWindow();
+            _tray?.Notify(message);
+        };
+        _controller.Finished += () =>
+        {
+            _quitting = true;
+            _tray?.Dispose();
+            _tray = null;
+            Application.Current.Exit();
+        };
+
+        RootGrid.ActualThemeChanged += (_, _) => ApplyThemeChrome();
+        // Also fires when High Contrast turns on or off, which changes the login card colour.
+        _uiSettings.ColorValuesChanged += (_, _) => DispatcherQueue.TryEnqueue(ApplyThemeChrome);
+        // Before the first frame, so a saved theme does not flash the system one.
+        _loadingTheme = true;
+        ThemeBox.SelectedIndex = _settings.GetString(ThemeKey) switch { "light" => 1, "dark" => 2, _ => 0 };
+        _loadingTheme = false;
+        GameDirBox.Text = _controller.GameDir;
+        _tray = new TrayIcon(
+            WindowNative.GetWindowHandle(this),
+            ToggleWindow,
+            () => TrayMenu.For(_controller.TrayStatus, WindowShown),
+            () => _ = QuitAsync());
+        Render();
+
         Activated += MainWindow_Activated;
+        // Closing quits, through the same confirmation as the tray's 結束 during a game session.
+        AppWindow.Closing += (sender, args) =>
+        {
+            if (_quitting) return;
+            args.Cancel = true;
+            _ = QuitAsync();
+        };
         Closed += (_, _) =>
         {
             _tray?.Dispose();
@@ -50,14 +145,17 @@ public sealed partial class MainWindow : Window
         if (_initialized) return;
         _initialized = true;
 
-        LoadConfig();
-        Start();
+        _controller.Start(_launchArgs);
+        _ = LoadFeedsAsync();
 
         // Unpackaged, WebView2 would otherwise keep its profile beside the executable.
         var environment = await CoreWebView2Environment.CreateWithOptionsAsync(
             null, Path.Combine(AppDataDir, "WebView2"), null);
         await LoginWebView.EnsureCoreWebView2Async(environment);
         var webView = LoginWebView.CoreWebView2;
+        // WebView2 offers saved entries even under autocomplete="off"; the page keeps no credentials.
+        webView.Settings.IsGeneralAutofillEnabled = false;
+        webView.Settings.IsPasswordAutosaveEnabled = false;
 
         var webDir = Path.Combine(AppContext.BaseDirectory, "Assets", "web");
         webView.SetVirtualHostNameToFolderMapping(
@@ -69,175 +167,583 @@ public sealed partial class MainWindow : Window
         {
             await HandleWebMessageAsync(webView, msgArgs.TryGetWebMessageAsString());
         };
-
-        webView.Navigate("https://aetheryte.ffxiv.com.tw/index.html");
-        await PrepareAsync();
-    }
-
-    private void Start()
-    {
-        _core.DispatchJson(BuildJson(w =>
+        // The old page and its login end here, not at the next ready.
+        webView.NavigationStarting += (_, _) =>
         {
-            w.WriteString("type", "start");
-            w.WriteStartArray("args");
-            foreach (var arg in _launchArgs) w.WriteStringValue(arg);
-            w.WriteEndArray();
-        }));
-        _activeProfile = ReadActiveProfile();
-        UpdateSyncHint();
+            _page.Gone();
+            Render();
+        };
+        webView.ProcessFailed += (_, _) =>
+        {
+            _page.Gone();
+            Render();
+            DispatcherQueue.TryEnqueue(() => LoginWebView.CoreWebView2?.Reload());
+        };
+
+        webView.NavigationCompleted += (_, _) => LoginWebView.Opacity = 1;
+        await SetPageBackgroundScriptAsync();
+        webView.Navigate("https://aetheryte.ffxiv.com.tw/index.html");
     }
 
-    /// <summary>Same rules as macOS: a new launch replaces an idle session and never a busy one.</summary>
-    public async void Relaunch(string[] launchArgs)
+    /// <summary>A second launch replaces an idle session and never a busy one (the controller decides).</summary>
+    public void Relaunch(string[] launchArgs)
     {
+        ShowWindow();
+        if (!_initialized) return;
+        _launchArgs = launchArgs;
+        if (!_controller.Start(launchArgs)) return;
+        ResetPage();
+        Render();
+    }
+
+    private void Render()
+    {
+        var c = _controller;
+        var phase = c.Phase;
+        if (phase != _renderedPhase) PhaseChanged(_renderedPhase, phase);
+
+        ShowSettings(c.SettingsOpen);
+        SyncDirBox.Text = c.SyncDir;
+        SyncHint.Text = c.Profile is null ? "在電腦之間同步預設設定。" : $"在電腦之間同步設定檔「{c.Profile}」。";
+        var syncHelp = c.SyncDir.Length == 0
+            ? "選擇同步資料夾後，遊戲啟動前取回、結束後上傳。"
+            : "遊戲啟動前取回、結束後上傳。FFXIV.cfg 等本機設定不同步。";
+        ToolTipService.SetToolTip(SyncInfo, syncHelp);
+        AutomationProperties.SetHelpText(SyncInfo, syncHelp);
+        GameDirBrowse.IsEnabled = c.CanChangeSettings;
+        DefaultUserDirBox.Text = c.DefaultUserDir;
+        DefaultUserDirBrowse.IsEnabled = c.CanChangeSettings;
+        DefaultUserDirReset.IsEnabled = c.CanChangeSettings;
+        DefaultUserDirReset.Visibility = c.DefaultUserDirIsDefault ? Visibility.Collapsed : Visibility.Visible;
+        ProfileButton.Content = c.Profile ?? "預設";
+        ProfileButton.IsEnabled = c.CanChangeSettings && !c.ProfileFromLink;
+        ProfileLinkNote.Text = c.ProfileFromLink ? $"這次由連結指定為「{c.Profile ?? "預設"}」。" : "";
+        ProfileLinkNote.Visibility = c.ProfileFromLink ? Visibility.Visible : Visibility.Collapsed;
+        GameDirBox.IsReadOnly = !c.CanChangeSettings;
+        SettingsErrorBar.Message = c.SettingsError ?? "";
+        SettingsErrorBar.IsOpen = c.SettingsError is not null;
+        SyncBrowse.IsEnabled = c.CanChangeSettings;
+        SyncClear.IsEnabled = c.CanChangeSettings;
+
+        switch (phase)
+        {
+            case LaunchPhase.Idle:
+                ShowProgress("準備中…", spinner: false);
+                SetAction("準備中…", MainAction.None);
+                break;
+            case LaunchPhase.CheckingUpdate:
+                ShowProgress("正在確認遊戲版本…", spinner: true);
+                SetAction("檢查中…", MainAction.None);
+                break;
+            case LaunchPhase.AwaitingInstall when c.Offer is { } offer:
+                var verb = offer.Resume ? "繼續安裝" : "安裝";
+                ShowProgress(
+                    $"{c.GameDir.Trim()} 還沒有安裝遊戲。{verb}需要下載 {SizeText(offer.DownloadBytes)}，安裝後約佔 {SizeText(offer.InstalledBytes)}。",
+                    spinner: false);
+                SetAction(offer.Resume ? "繼續安裝遊戲" : "安裝遊戲", MainAction.Install);
+                break;
+            case LaunchPhase.Patching:
+                ShowPatch(c);
+                // The core cannot pause yet, so the pause button stays disabled.
+                SetAction("暫停修補", MainAction.None);
+                break;
+            case LaunchPhase.Syncing:
+                ShowProgress("正在同步角色設定…", spinner: true);
+                SetAction("同步中…", MainAction.None);
+                break;
+            case LaunchPhase.Ready:
+                ShowPanel(LoginWebView);
+                SetStatusLine(_page.Ready && !_page.RecaptchaLoaded ? "無法載入安全驗證，請確認網路連線後重新開啟 Aetheryte" : null);
+                SetAction("啟動遊戲", MainAction.Launch);
+                break;
+            case LaunchPhase.LoggingIn:
+                ShowPanel(LoginWebView);
+                // The progress replaces the version line; the button keeps its text.
+                SetStatusLine(null);
+                SetAction("啟動遊戲", MainAction.None);
+                break;
+            case LaunchPhase.GameRunning:
+                PidText.Text = string.IsNullOrEmpty(_email) ? $"PID {c.GamePid}" : $"{_email} · PID {c.GamePid}";
+                ShowPanel(RunningPanel);
+                SetStatusLine(null);
+                SetAction("隱藏啟動器", MainAction.Hide);
+                break;
+            case LaunchPhase.Conflict:
+                if (!ReferenceEquals(_renderedConflicts, c.ConflictFiles)) ShowConflict(c.ConflictFiles);
+                ShowPanel(ConflictPanel);
+                SetStatusLine(null);
+                SetAction("套用", MainAction.Apply);
+                break;
+            default:
+                ShowProgress(c.FailureMessage ?? "發生錯誤", spinner: false);
+                SetAction("重試", MainAction.Retry);
+                break;
+        }
+        UpdateVersionLine(c);
+
+        // A run that ended early leaves the icon for its notification, but it must not say the game runs.
+        _tray?.Show(c.TrayTooltip);
+
+        var locked = c.PageLocked;
+        if (_page.Ready && _pageLocked != locked)
+        {
+            _pageLocked = locked;
+            PostToPage(LockMessage(locked));
+        }
+    }
+
+    /// <summary>Edges the view acts on once: the tray and play timer, and the page after the game.</summary>
+    private void PhaseChanged(LaunchPhase from, LaunchPhase to)
+    {
+        _renderedPhase = to;
+        if (to != LaunchPhase.LoggingIn) _signingIn = false;
+        if (to == LaunchPhase.GameRunning)
+        {
+            StartPlayTimer();
+            AppWindow.Hide();
+        }
+        else if (from == LaunchPhase.GameRunning)
+        {
+            StopPlayTimer();
+            ResetPage();
+        }
+    }
+
+    private void ShowProgress(string message, bool spinner)
+    {
+        SetLiveText(ProgressTitle, message);
+        PatchProgress.IsIndeterminate = spinner;
+        PatchProgress.Visibility = spinner ? Visibility.Visible : Visibility.Collapsed;
+        ProgressDetail.Visibility = Visibility.Collapsed;
+        SetStatusLine(null);
+        ShowPanel(ProgressPanel);
+    }
+
+    private void ShowPatch(LaunchController c)
+    {
+        ShowPanel(ProgressPanel);
+        SetStatusLine(null);
+        PatchProgress.Visibility = Visibility.Visible;
+        var verb = c.InstallingGame ? "正在安裝遊戲" : "正在更新遊戲";
+        if (c.PatchProgress is not { } p || p.Stage == "checking")
+        {
+            SetLiveText(ProgressTitle, c.PatchProgress is null ? $"{verb}…" : "正在確認遊戲版本…");
+            PatchProgress.IsIndeterminate = true;
+            ProgressDetail.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var total = Math.Max(1, p.Total);
+        PatchProgress.IsIndeterminate = false;
+        PatchProgress.Value = (double)p.Downloaded / total;
+        ProgressDetail.Visibility = Visibility.Visible;
+        if (p.Stage == "applying")
+        {
+            SetLiveText(ProgressTitle, $"正在套用更新 · 修補檔 {p.Index + 1} / {p.Count}");
+            ProgressLeft.Text = p.Name;
+            ProgressRight.Text = "";
+            return;
+        }
+        SetLiveText(ProgressTitle, $"{verb} · 修補檔 {p.Index + 1} / {p.Count}");
+        ProgressLeft.Text = $"{p.Downloaded * 100 / total}% · {SizeText(p.Downloaded)} / {SizeText(total)}";
+        var parts = new List<string>();
+        if (p.BytesPerSecond > 0) parts.Add($"{SizeText(p.BytesPerSecond)}/s");
+        if (p.EtaSeconds is { } eta) parts.Add(DurationText(eta));
+        ProgressRight.Text = string.Join(" · ", parts);
+    }
+
+    /// <summary>GB above one GiB, else MB, in the binary units Explorer shows.</summary>
+    private static string SizeText(long bytes) => bytes >= 1L << 30
+        ? $"{bytes / (double)(1L << 30):0.0} GB"
+        : $"{bytes / (double)(1L << 20):0.0} MB";
+
+    private static string DurationText(long seconds) => seconds switch
+    {
+        < 60 => "剩餘不到 1 分鐘",
+        < 3600 => $"剩餘約 {(seconds + 59) / 60} 分鐘",
+        _ => $"剩餘約 {seconds / 3600} 小時 {seconds % 3600 / 60} 分",
+    };
+
+    private void ShowPanel(UIElement panel)
+    {
+        foreach (var candidate in new UIElement[] { LoginWebView, ProgressPanel, RunningPanel, ConflictPanel })
+        {
+            candidate.Visibility = candidate == panel ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private void SetStatusLine(string? text)
+    {
+        SetLiveText(StatusLine, text ?? "");
+        StatusLine.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>Narrator reads a LiveSetting text only when the change is announced.</summary>
+    private static void SetLiveText(TextBlock block, string text)
+    {
+        if (block.Text == text) return;
+        block.Text = text;
+        if (text.Length > 0)
+        {
+            FrameworkElementAutomationPeer.FromElement(block)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }
+    }
+
+    /// <summary>Login progress, else the patch "a → b" or "a · 已是最新"; hidden until known.</summary>
+    private void UpdateVersionLine(LaunchController c)
+    {
+        var text = VersionLine.For(
+            c.Phase, c.GameSessionActive, c.LaunchingGame, _signingIn, _page.Ready, c.GameVersion, c.PatchTarget);
+        SetLiveText(VersionText, text ?? "");
+        VersionText.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void SetAction(string label, MainAction action)
+    {
+        _action = action;
+        LaunchButton.Content = label;
+        var primary = action is MainAction.Launch or MainAction.Install || _controller.Phase == LaunchPhase.LoggingIn;
+        var style = (Style)Application.Current.Resources[primary ? "AccentButtonStyle" : "DefaultButtonStyle"];
+        if (LaunchButton.Style != style)
+        {
+            LaunchButton.Style = style;
+            MoreButton.Style = style;
+        }
+        UpdateActionEnabled();
+    }
+
+    private void UpdateActionEnabled()
+    {
+        LaunchButton.IsEnabled = _action switch
+        {
+            MainAction.None => false,
+            MainAction.Launch => _page.CanLaunch,
+            MainAction.Apply => _controller.ConflictFiles.All(f => _choices.ContainsKey(f.Path)),
+            _ => true,
+        };
+    }
+
+    private void LaunchButton_Click(object sender, RoutedEventArgs e)
+    {
+        switch (_action)
+        {
+            case MainAction.Launch:
+                RequestSubmit();
+                break;
+            case MainAction.Install:
+                _controller.InstallGame();
+                break;
+            case MainAction.Hide:
+                AppWindow.Hide();
+                break;
+            case MainAction.Apply:
+                _controller.Resolve(new Dictionary<string, SyncSide>(_choices));
+                break;
+            case MainAction.Retry:
+                _controller.Retry();
+                break;
+        }
+    }
+
+    /// <summary>Reserves an attempt first; the page answers it once with submit_login or submit_error.</summary>
+    private void RequestSubmit()
+    {
+        if (!_page.CanLaunch) return;
+        var attempt = _controller.BeginLogin();
+        if (attempt == 0) return;
+        PostToPage(Json.Object(w =>
+        {
+            w.WriteString("type", "request_submit");
+            w.WriteNumber("attempt", attempt);
+        }));
+    }
+
+    /// <summary>One choice per differing file; a file changed on only one side starts on that side.</summary>
+    private void ShowConflict(IReadOnlyList<ConflictFile> files)
+    {
+        _renderedConflicts = files;
+        _choices.Clear();
+        ConflictList.Children.Clear();
+        foreach (var file in files)
+        {
+            var change = (file.LocalChanged, file.RemoteChanged) switch
+            {
+                (true, true) => "兩邊都改過",
+                (true, false) => file.Local is null ? "這台電腦刪除了" : "這台電腦改過",
+                _ => file.Remote is null ? "其他電腦刪除了" : "其他電腦改過",
+            };
+
+            var radios = new RadioButtons { Header = $"{file.Path}（{change}）", MaxColumns = 2 };
+            radios.Items.Add("這台電腦");
+            radios.Items.Add("同步資料夾");
+            if (file.LocalChanged != file.RemoteChanged)
+            {
+                radios.SelectedIndex = file.LocalChanged ? 0 : 1;
+                _choices[file.Path] = file.LocalChanged ? SyncSide.Local : SyncSide.Remote;
+            }
+            var path = file.Path;
+            radios.SelectionChanged += (_, _) =>
+            {
+                _choices[path] = radios.SelectedIndex == 0 ? SyncSide.Local : SyncSide.Remote;
+                UpdateActionEnabled();
+            };
+            ConflictList.Children.Add(radios);
+        }
+    }
+
+    private async Task HandleWebMessageAsync(CoreWebView2 webView, string rawJson)
+    {
+        using var doc = JsonDocument.Parse(rawJson);
+        var root = doc.RootElement;
+        var type = Json.String(root, "type");
+        var attempt = (int)Json.Long(root, "attempt");
+        if (!_page.Accepts(type, attempt)) return;
+        switch (type)
+        {
+            case "ready":
+                // A fresh page: forget its predecessor's login and send everything again.
+                _pageLocked = null;
+                _page.Fresh(root.TryGetProperty("recaptchaLoaded", out var l) && l.ValueKind == JsonValueKind.True);
+                SendTheme();
+                PostToPage("""{"type":"locale","value":"zh-TW"}""");
+                if (_email.Length > 0) PostToPage(Json.Object(w =>
+                {
+                    w.WriteString("type", "prefill");
+                    w.WriteString("email", _email);
+                }));
+                Render();
+                return;
+            case "validity":
+                ShowAccount(Json.String(root, "email") ?? "");
+                return;
+            case "size":
+                if (root.TryGetProperty("height", out var h) && h.TryGetDouble(out var height) && height > 0)
+                {
+                    LoginWebView.Height = Math.Ceiling(height);
+                }
+                return;
+            case "submit_intent":
+                RequestSubmit();
+                return;
+            case "verifying":
+                // reCAPTCHA started; the status line already says 安全驗證.
+                _controller.Verifying(attempt);
+                return;
+            case "submit_error":
+                // The page shows its own error; repeating it in the status line would show it twice.
+                _controller.CancelLogin(attempt);
+                Render();
+                return;
+            case "open_url":
+                if (Feeds.ExternalUri(Json.String(root, "url")) is { } uri) _ = global::Windows.System.Launcher.LaunchUriAsync(uri);
+                return;
+            case "submit_login":
+                break;
+            default:
+                return;
+        }
+
+        var generation = _page.Generation;
+        _signingIn = true;
+        Render();
+        var request = new LoginRequest(
+            Json.String(root, "email") ?? "",
+            Json.String(root, "password") ?? "",
+            Json.String(root, "otp") ?? "",
+            Json.String(root, "recaptchaToken") ?? "");
+        var (ok, message) = await _controller.SubmitLoginAsync(attempt, request);
+        if (generation == _page.Generation) SendLoginResult(webView, ok, message);
+    }
+
+    private static void SendLoginResult(CoreWebView2 webView, bool ok, string? message)
+    {
+        webView.PostWebMessageAsJson(Json.Object(w =>
+        {
+            w.WriteString("type", "login_result");
+            w.WriteBoolean("ok", ok);
+            if (message is not null) w.WriteString("message", message);
+        }));
+    }
+
+    private static string LockMessage(bool locked) => Json.Object(w =>
+    {
+        w.WriteString("type", "lock");
+        w.WriteBoolean("value", locked);
+    });
+
+    /// <summary>Keeps the email, clears password and OTP, unlocks; the next Render sends the real lock.</summary>
+    private void ResetPage()
+    {
+        PostToPage("""{"type":"reset"}""");
+        _pageLocked = false;
+    }
+
+    private void PostToPage(string json)
+    {
+        if (_page.Ready) LoginWebView.CoreWebView2?.PostWebMessageAsJson(json);
+    }
+
+    /// <summary>Single account for now: the menu shows whatever email the page holds.</summary>
+    private void ShowAccount(string email)
+    {
+        _email = email.Trim();
+        AccountName.Text = _email.Length == 0 ? "尚未輸入帳號" : _email;
+        AccountPicture.Initials = _email.Length == 0 ? "" : char.ToUpperInvariant(_email[0]).ToString();
+    }
+
+    private void StartPlayTimer()
+    {
+        _gameStarted = DateTime.Now;
+        ElapsedText.Text = "00:00:00";
+        _playTimer ??= DispatcherQueue.CreateTimer();
+        _playTimer.Interval = TimeSpan.FromSeconds(1);
+        _playTimer.Tick -= PlayTimer_Tick;
+        _playTimer.Tick += PlayTimer_Tick;
+        _playTimer.Start();
+    }
+
+    private void PlayTimer_Tick(DispatcherQueueTimer sender, object args) =>
+        ElapsedText.Text = (DateTime.Now - _gameStarted).ToString(@"hh\:mm\:ss");
+
+    private void StopPlayTimer() => _playTimer?.Stop();
+
+    /// <summary>Shown, and not minimised: what the tray's toggle hides.</summary>
+    private bool WindowShown =>
+        AppWindow.IsVisible && AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized };
+
+    /// <summary>Brings the window back from the tray, the taskbar or behind other windows.</summary>
+    private void ShowWindow()
+    {
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
+            presenter.Restore();
         AppWindow.Show();
         Activate();
-        if (!_initialized || _busy || _gameRunning || _conflictAfterGame || _retry == RetryAction.Push) return;
-        _launchArgs = launchArgs;
-        _core.DispatchJson("""{"type":"reset"}""");
-        Start();
-        LoginWebView.CoreWebView2?.PostWebMessageAsJson("""{"type":"reset"}""");
-        await PrepareAsync();
     }
 
-    private string? ReadActiveProfile()
+    private void ToggleWindow()
     {
-        using var doc = JsonDocument.Parse(_core.StateJson());
-        if (doc.RootElement.TryGetProperty("profile", out var prop) && prop.ValueKind == JsonValueKind.String)
+        if (WindowShown) AppWindow.Hide();
+        else ShowWindow();
+    }
+
+    /// <summary>Quitting mid-game skips the push, so the user confirms it first.</summary>
+    private async Task QuitAsync()
+    {
+        if (_quitting) return;
+        if (_controller.GameSessionActive)
         {
-            return prop.GetString();
-        }
-        return null;
-    }
-
-    private string? ResolveUserPath()
-    {
-        if (string.IsNullOrWhiteSpace(_activeProfile)) return null;
-        return Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".aetheryte",
-            "profiles",
-            _activeProfile,
-            "ffxivConfig");
-    }
-
-    /// <summary>Only profiles sync; without one the game keeps its default settings folder.</summary>
-    private bool WriteSyncSpec(Utf8JsonWriter w)
-    {
-        var syncDir = SyncDirBox.Text;
-        var userPath = ResolveUserPath();
-        if (string.IsNullOrEmpty(syncDir) || userPath is null) return false;
-        w.WriteString("user_path", userPath);
-        w.WriteString("store", syncDir);
-        w.WriteString("profile", _activeProfile);
-        w.WriteString("state_file", Path.Combine(AppDataDir, "sync", $"{_activeProfile}.json"));
-        w.WriteString("machine", Environment.MachineName);
-        return true;
-    }
-
-    private string? SyncSpecJson()
-    {
-        var enabled = false;
-        var json = BuildJson(w => enabled = WriteSyncSpec(w));
-        return enabled ? json : null;
-    }
-
-    private void UpdateSyncHint()
-    {
-        SyncHint.Text = _activeProfile is null
-            ? "只有指定 profile 時才同步，例如 --profile main 或 aetheryte://launch?profile=main。"
-            : string.IsNullOrEmpty(SyncDirBox.Text)
-                ? $"Profile「{_activeProfile}」：選擇同步資料夾後，遊戲啟動前取回、結束後上傳。"
-                : $"Profile「{_activeProfile}」：遊戲啟動前取回、結束後上傳。FFXIV.cfg 等本機設定不同步。";
-    }
-
-    private void LoadConfig()
-    {
-        _loadingConfig = true;
-        try
-        {
-            if (!File.Exists(_configPath)) return;
-            using var doc = JsonDocument.Parse(File.ReadAllText(_configPath, Encoding.UTF8));
-            if (doc.RootElement.TryGetProperty("gameDir", out var prop) && prop.ValueKind == JsonValueKind.String)
+            ShowWindow();
+            var dialog = new ContentDialog
             {
-                GameDirBox.Text = prop.GetString() ?? string.Empty;
-            }
-            if (doc.RootElement.TryGetProperty("syncDir", out var sync) && sync.ValueKind == JsonValueKind.String)
-            {
-                SyncDirBox.Text = sync.GetString() ?? string.Empty;
-            }
+                XamlRoot = Content.XamlRoot,
+                RequestedTheme = RootGrid.ActualTheme,
+                Content = "遊戲仍在執行，要結束 Aetheryte 嗎？結束後不會同步這次的設定。",
+                PrimaryButtonText = "結束",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close,
+            };
+            // A second 結束 while the question is open is ignored.
+            var answer = await _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask());
+            if (answer != ContentDialogResult.Primary) return;
         }
-        catch
-        {
-            // Ignore corrupt config on startup; user can re-pick the folder.
-        }
-        finally
-        {
-            if (GameDirBox.Text.Trim().Length == 0) GameDirBox.Text = DefaultGameDir() ?? string.Empty;
-            _loadingConfig = false;
-        }
+        _quitting = true;
+        _tray?.Dispose();
+        _tray = null;
+        Application.Current.Exit();
     }
 
-    /// <summary>The official TC install folder, %LOCALAPPDATA%\FINAL FANTASY XIV TC.</summary>
-    private static string? DefaultGameDir()
+    /// <summary>A typed folder applies, and is checked again, once the user leaves the box or presses Enter.</summary>
+    private void CommitGameDir()
     {
-        using var doc = JsonDocument.Parse(CoreBridge.DefaultGameDirJson("""{"region":"taiwan"}"""));
-        return doc.RootElement.TryGetProperty("result", out var dir) && dir.ValueKind == JsonValueKind.String
-            ? dir.GetString()
-            : null;
+        var dir = GameDirBox.Text.Trim();
+        if (dir == _controller.GameDir || !_controller.ChangeGameDir(dir)) GameDirBox.Text = _controller.GameDir;
     }
 
-    private void SaveConfig()
-    {
-        try
-        {
-            Directory.CreateDirectory(AppDataDir);
-            var json = BuildJson(w =>
-            {
-                w.WriteString("gameDir", GameDirBox.Text.Trim());
-                w.WriteString("syncDir", SyncDirBox.Text);
-            });
-            File.WriteAllText(_configPath, json, Encoding.UTF8);
-        }
-        catch
-        {
-            // Best-effort persistence.
-        }
-    }
+    private void GameDirBox_LostFocus(object sender, RoutedEventArgs e) => CommitGameDir();
 
-    private void GameDirBox_TextChanged(object sender, TextChangedEventArgs e)
+    private void GameDirBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (_loadingConfig) return;
-        SaveConfig();
+        if (e.Key == global::Windows.System.VirtualKey.Enter) CommitGameDir();
     }
 
     private async void BrowseGameDir_Click(object sender, RoutedEventArgs e)
     {
         var folder = await PickFolderAsync();
-        if (folder is not null)
-        {
-            GameDirBox.Text = folder;
-            SaveConfig();
-            await RestartAsync();
-        }
+        if (folder is null) return;
+        GameDirBox.Text = _controller.ChangeGameDir(folder) ? folder : _controller.GameDir;
     }
 
     private async void BrowseSyncDir_Click(object sender, RoutedEventArgs e)
     {
         var folder = await PickFolderAsync();
-        if (folder is not null) await SetSyncDirAsync(folder);
+        if (folder is not null) _controller.ChangeSyncDir(folder);
     }
 
-    private async void ClearSyncDir_Click(object sender, RoutedEventArgs e) => await SetSyncDirAsync("");
+    private void ClearSyncDir_Click(object sender, RoutedEventArgs e) => _controller.ChangeSyncDir("");
 
-    private async Task SetSyncDirAsync(string folder)
+    private async void BrowseDefaultUserDir_Click(object sender, RoutedEventArgs e)
     {
-        if (_gameRunning || folder == SyncDirBox.Text) return;
-        SyncDirBox.Text = folder;
-        SaveConfig();
-        UpdateSyncHint();
-        // Login only appears after a successful update check, so never pull past a pending one.
-        if (!_conflictAfterGame && !_busy && _retry != RetryAction.Prepare) await PullAsync();
+        var folder = await PickFolderAsync();
+        if (folder is not null) _controller.ChangeDefaultUserDir(folder);
+    }
+
+    private void ResetDefaultUserDir_Click(object sender, RoutedEventArgs e) => _controller.ChangeDefaultUserDir("");
+
+    /// <summary>Lists the profile folders afresh; they can be added outside the app.</summary>
+    private void ProfileMenu_Opening(object? sender, object e)
+    {
+        ProfileMenu.Items.Clear();
+        var current = _controller.Profile;
+        foreach (var name in new string?[] { null }.Concat(_controller.Profiles()))
+        {
+            var item = new RadioMenuFlyoutItem
+            {
+                Text = name ?? "預設",
+                GroupName = "Profile",
+                IsChecked = string.Equals(name, current, StringComparison.OrdinalIgnoreCase),
+            };
+            item.Click += (_, _) => _controller.ChangeProfile(name);
+            ProfileMenu.Items.Add(item);
+        }
+        ProfileMenu.Items.Add(new MenuFlyoutSeparator());
+        var add = new MenuFlyoutItem { Text = "新增設定檔…" };
+        add.Click += async (_, _) => await NewProfileAsync();
+        ProfileMenu.Items.Add(add);
+    }
+
+    private async Task NewProfileAsync()
+    {
+        var name = new TextBox { Header = "名稱", MaxLength = 32 };
+        var error = new TextBlock
+        {
+            Foreground = (Brush)Application.Current.Resources["SystemFillColorCriticalBrush"],
+            TextWrapping = TextWrapping.Wrap,
+            Visibility = Visibility.Collapsed,
+        };
+        var hint = new TextBlock
+        {
+            Text = "英數字、- 或 _，最多 32 字",
+            Style = (Style)RootGrid.Resources["SettingsDescriptionStyle"],
+        };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            RequestedTheme = RootGrid.ActualTheme,
+            Title = "新增設定檔",
+            Content = new StackPanel { Spacing = 6, Children = { name, hint, error } },
+            PrimaryButtonText = "建立",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            var problem = _controller.ProfileNameError(name.Text.Trim());
+            if (problem is null && _controller.CreateProfile(name.Text.Trim())) return;
+            // Kept open with the reason; a refusal without one means the launcher just became busy.
+            args.Cancel = problem is not null;
+            error.Text = problem ?? "";
+            error.Visibility = problem is null ? Visibility.Collapsed : Visibility.Visible;
+        };
+        await _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask());
     }
 
     private async Task<string?> PickFolderAsync()
@@ -249,605 +755,248 @@ public sealed partial class MainWindow : Window
         return folder?.Path;
     }
 
-    /// <summary>Returns the core to CheckingUpdate with the same launch arguments, then prepares.</summary>
-    private async Task RestartAsync()
-    {
-        if (!_initialized || _busy || _gameRunning || _conflictAfterGame || _retry == RetryAction.Push) return;
-        _core.DispatchJson("""{"type":"reset"}""");
-        Start();
-        await PrepareAsync();
-    }
+    private void OpenGameDir_Click(object sender, RoutedEventArgs e) =>
+        OpenFolder(_controller.GameDir.Trim(), "找不到資料夾", null);
 
-    /// <summary>Checks the game version and patches it before login; login stays hidden until current.</summary>
-    private async Task PrepareAsync()
+    private void OpenGameSettings_Click(object sender, RoutedEventArgs e) =>
+        OpenFolder(_controller.GameSettingsDir, "找不到遊戲設定資料夾", "遊戲第一次執行後才會建立這個資料夾。");
+
+    /// <summary>Opens an existing folder in Explorer; a missing one is reported, never created.</summary>
+    private async void OpenFolder(string path, string missingTitle, string? missingReason)
     {
-        var request = PatchRequest(installGame: false);
-        _busy = true;
-        try
+        if (string.IsNullOrEmpty(path) || !Directory.Exists(path))
         {
-            ShowStatus("正在確認遊戲版本...");
-            var reply = await Task.Run(() => CoreBridge.PatchCheckJson(request));
-            using var doc = JsonDocument.Parse(reply);
-            var root = doc.RootElement;
-            if (!IsOk(root))
+            var missing = new ContentDialog
             {
-                PatchFailed("network", ErrorText(root));
-                return;
-            }
-            var result = root.GetProperty("result");
-            var needsPatch = result.GetProperty("needs_patch").GetBoolean();
-            _gameVersion = result.GetProperty("installed").TryGetProperty("game", out var game)
-                ? game.GetString()
-                : null;
-            var state = result.TryGetProperty("state", out var stateProp) ? stateProp.GetString() : "installed";
-            if (state != "installed")
-            {
-                OfferInstall(
-                    state == "installing",
-                    result.GetProperty("total_bytes").GetInt64(),
-                    result.GetProperty("installed_bytes").GetInt64());
-                return;
-            }
-            _core.DispatchJson(UpdateChecked(needsPatch));
-            if (needsPatch && !await PatchAsync(installGame: false)) return;
-        }
-        finally
-        {
-            _busy = false;
-        }
-        await PullAsync();
-    }
-
-    /// <summary>Installing the whole game waits for the user: it is about 100 GB.</summary>
-    private void OfferInstall(bool resume, long download, long installed)
-    {
-        var action = resume ? "繼續安裝" : "安裝";
-        ShowStatus($"{GameDirBox.Text.Trim()} 還沒有安裝遊戲。{action}需要下載 {SizeText(download)}，安裝後約佔 {SizeText(installed)}。");
-        InstallButton.Content = resume ? "繼續安裝遊戲" : "安裝遊戲";
-        InstallButton.Visibility = Visibility.Visible;
-    }
-
-    private async void Install_Click(object sender, RoutedEventArgs e)
-    {
-        if (_busy) return;
-        _busy = true;
-        try
-        {
-            _core.DispatchJson(UpdateChecked(true));
-            if (!await PatchAsync(installGame: true)) return;
-        }
-        finally
-        {
-            _busy = false;
-        }
-        await PullAsync();
-    }
-
-    /// <summary>Updates, or installs, the game; false after reporting a failure.</summary>
-    private async Task<bool> PatchAsync(bool installGame)
-    {
-        ShowStatus(installGame ? "正在安裝遊戲..." : "正在更新遊戲...");
-        PatchProgress.Value = 0;
-        PatchProgress.Visibility = Visibility.Visible;
-        var request = PatchRequest(installGame);
-        var installed = await Task.Run(() => CoreBridge.PatchInstallJson(
-            request,
-            json => DispatcherQueue.TryEnqueue(() => ShowPatchProgress(json))));
-        PatchProgress.Visibility = Visibility.Collapsed;
-        using var installDoc = JsonDocument.Parse(installed);
-        if (!IsOk(installDoc.RootElement))
-        {
-            PatchFailed("patch", ErrorText(installDoc.RootElement));
-            return false;
-        }
-        _core.DispatchJson("""{"type":"patch_finished"}""");
-        _gameVersion = ReadGameVersion();
-        return true;
-    }
-
-    private string PatchRequest(bool installGame) => BuildJson(w =>
-    {
-        w.WriteString("region", "taiwan");
-        w.WriteString("game_dir", GameDirBox.Text.Trim());
-        w.WriteBoolean("install_game", installGame);
-    });
-
-    private string UpdateChecked(bool needsPatch) => BuildJson(w =>
-    {
-        w.WriteString("type", "update_checked");
-        w.WriteBoolean("needs_patch", needsPatch);
-    });
-
-    /// <summary>GB above one GiB, else MB, in the binary units Explorer shows.</summary>
-    private static string SizeText(long bytes) => bytes >= 1L << 30
-        ? $"{bytes / (double)(1L << 30):0.0} GB"
-        : $"{bytes / (double)(1L << 20):0.0} MB";
-
-    private static string DurationText(long seconds) => seconds switch
-    {
-        < 60 => "不到 1 分鐘",
-        < 3600 => $"{(seconds + 59) / 60} 分鐘",
-        _ => $"{seconds / 3600} 小時 {seconds % 3600 / 60} 分",
-    };
-
-    private void ShowPatchProgress(string json)
-    {
-        using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
-        var stage = root.GetProperty("stage").GetString();
-        if (stage == "checking")
-        {
-            StatusText.Text = "正在確認遊戲版本...";
+                XamlRoot = Content.XamlRoot,
+                RequestedTheme = RootGrid.ActualTheme,
+                Title = missingTitle,
+                Content = string.IsNullOrEmpty(path) ? "尚未選擇資料夾。"
+                    : missingReason is null ? path : $"{missingReason}\n{path}",
+                CloseButtonText = "確定",
+            };
+            await _dialogs.ShowAsync(() => missing.ShowAsync().AsTask());
             return;
         }
-        var index = root.GetProperty("index").GetInt32() + 1;
-        var count = root.GetProperty("count").GetInt32();
-        var downloaded = root.GetProperty("downloaded").GetInt64();
-        var total = Math.Max(1, root.GetProperty("total").GetInt64());
-        PatchProgress.Value = (double)downloaded / total;
-        if (stage == "applying")
-        {
-            StatusText.Text = $"正在套用更新 {index}/{count}：{root.GetProperty("name").GetString()}";
-            return;
-        }
-        var text = $"正在下載更新 {index}/{count}：{SizeText(downloaded)} / {SizeText(total)}";
-        if (root.TryGetProperty("bytes_per_second", out var speed) && speed.GetInt64() > 0)
-            text += $"，每秒 {SizeText(speed.GetInt64())}";
-        if (root.TryGetProperty("eta_seconds", out var eta) && eta.ValueKind == JsonValueKind.Number)
-            text += $"，約還要 {DurationText(eta.GetInt64())}";
-        StatusText.Text = text;
-    }
-
-    private void PatchFailed(string kind, string error)
-    {
-        var message = $"遊戲更新失敗：{error}";
-        PatchProgress.Visibility = Visibility.Collapsed;
-        _core.DispatchJson(BuildJson(w =>
-        {
-            w.WriteString("type", "fail");
-            w.WriteString("kind", kind);
-            w.WriteString("message", message);
-        }));
-        _retry = RetryAction.Prepare;
-        ShowStatus(message, retry: true);
-    }
-
-    private string? ReadGameVersion()
-    {
         try
         {
-            var path = Path.Combine(GameDirBox.Text.Trim(), "game", "ffxivgame.ver");
-            return File.ReadAllText(path).Trim('\uFEFF', ' ', '\r', '\n');
+            Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true })?.Dispose();
         }
         catch
         {
-            return null;
+            // Explorer refused; nothing useful to show.
         }
     }
 
-    private static bool IsOk(JsonElement root) => root.TryGetProperty("ok", out var ok) && ok.GetBoolean();
+    private void SettingsButton_Click(object sender, RoutedEventArgs e) => _controller.SettingsOpen = true;
 
-    private static string ErrorText(JsonElement root) =>
-        root.TryGetProperty("error", out var e) ? e.GetString() ?? "未知錯誤" : "未知錯誤";
+    private void AppTitleBar_BackRequested(TitleBar sender, object args) => _controller.SettingsOpen = false;
 
-    /// <summary>Before login, so a conflict is settled before the OTP starts its clock.</summary>
-    private async Task PullAsync()
+    private void ShowSettings(bool show)
     {
-        var spec = SyncSpecJson();
-        if (spec is null)
+        var settingsVisibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (SettingsView.Visibility == settingsVisibility) return;
+        var mainVisibility = show ? Visibility.Collapsed : Visibility.Visible;
+        MainView.Visibility = mainVisibility;
+        SettingsView.Visibility = settingsVisibility;
+        // RegionButton stays hidden until other regions are supported.
+        TitleBarActions.Visibility = mainVisibility;
+        AppTitleBar.IsBackButtonVisible = show;
+        if (show && SettingsView.SelectedItem is null) SettingsView.SelectedItem = SettingsView.MenuItems[0];
+    }
+
+    private void SettingsView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    {
+        if (args.SelectedItem is not NavigationViewItem item) return;
+        var tag = item.Tag as string;
+        SettingsHeader.Text = item.Content as string ?? "";
+        GeneralPage.Visibility = tag == "general" ? Visibility.Visible : Visibility.Collapsed;
+        AccountsPage.Visibility = tag == "accounts" ? Visibility.Visible : Visibility.Collapsed;
+        GamePage.Visibility = tag == "game" ? Visibility.Visible : Visibility.Collapsed;
+        AboutPage.Visibility = tag == "about" ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void ThemeBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        var theme = ThemeBox.SelectedIndex switch { 1 => "light", 2 => "dark", _ => "system" };
+        RootGrid.RequestedTheme = theme switch
         {
-            ShowLogin();
+            "light" => ElementTheme.Light,
+            "dark" => ElementTheme.Dark,
+            _ => ElementTheme.Default,
+        };
+        ApplyThemeChrome();
+        if (!_loadingTheme) _settings.SetString(ThemeKey, theme);
+    }
+
+    /// <summary>Puts our title bar buttons 8 DIP left of the caption buttons, at any DPI.</summary>
+    private void AlignTitleBarActions()
+    {
+        if (TitleBarActions.XamlRoot is not { } root || TitleBarActions.ActualWidth == 0) return;
+        if (VisualTreeHelper.GetParent(TitleBarActions) is not FrameworkElement slot) return;
+        var captionLeft = RootGrid.ActualWidth - AppWindow.TitleBar.RightInset / root.RasterizationScale;
+        // The slot's right edge does not move with our margin, so repeated calls agree.
+        var slotRight = slot.TransformToVisual(RootGrid).TransformPoint(new Point(slot.ActualWidth, 0)).X;
+        var margin = TitleBarActions.Margin;
+        var wanted = Math.Round(slotRight - (captionLeft - 8));
+        if (Math.Abs(wanted - margin.Right) >= 0.5)
+        {
+            TitleBarActions.Margin = new Thickness(margin.Left, margin.Top, wanted, margin.Bottom);
+        }
+    }
+
+    /// <summary>The caption buttons and the page do not follow RequestedTheme on their own.</summary>
+    private void ApplyThemeChrome()
+    {
+        var dark = RootGrid.ActualTheme == ElementTheme.Dark;
+        var card = LoginCardColor(dark);
+        LoginCard.Background = new SolidColorBrush(card);
+        LoginWebView.DefaultBackgroundColor = card;
+        _ = SetPageBackgroundScriptAsync();
+        var bar = AppWindow.TitleBar;
+        var foreground = dark ? Colors.White : Colors.Black;
+        bar.ButtonForegroundColor = foreground;
+        bar.ButtonHoverForegroundColor = foreground;
+        bar.ButtonPressedForegroundColor = foreground;
+        bar.ButtonInactiveForegroundColor = dark ? ColorHelper.FromArgb(0x87, 0xFF, 0xFF, 0xFF) : ColorHelper.FromArgb(0x72, 0, 0, 0);
+        bar.ButtonBackgroundColor = Colors.Transparent;
+        bar.ButtonInactiveBackgroundColor = Colors.Transparent;
+        bar.ButtonHoverBackgroundColor = dark ? ColorHelper.FromArgb(0x15, 0xFF, 0xFF, 0xFF) : ColorHelper.FromArgb(0x09, 0, 0, 0);
+        bar.ButtonPressedBackgroundColor = dark ? ColorHelper.FromArgb(0x0B, 0xFF, 0xFF, 0xFF) : ColorHelper.FromArgb(0x06, 0, 0, 0);
+        SendTheme();
+    }
+
+    /// <summary>Card fills over Mica, or High Contrast's window colour; shared with the page.</summary>
+    private global::Windows.UI.Color LoginCardColor(bool dark) => _accessibility.HighContrast
+        ? _uiSettings.UIElementColor(UIElementType.Window)
+        : dark ? ColorHelper.FromArgb(0xFF, 0x33, 0x33, 0x33) : ColorHelper.FromArgb(0xFF, 0xFD, 0xFD, 0xFD);
+
+    /// <summary>Card colour from each document's first frame, before the theme message arrives.</summary>
+    private async Task SetPageBackgroundScriptAsync()
+    {
+        if (LoginWebView.CoreWebView2 is not { } webView) return;
+        var card = LoginCardColor(RootGrid.ActualTheme == ElementTheme.Dark);
+        var script = $$"""
+            (() => {
+              const set = () => document.documentElement?.style.setProperty('--ae-page-bg', '#{{card.R:X2}}{{card.G:X2}}{{card.B:X2}}');
+              if (document.documentElement) { set(); return; }
+              const observer = new MutationObserver(() => { if (document.documentElement) { set(); observer.disconnect(); } });
+              observer.observe(document, { childList: true });
+            })();
+            """;
+        var version = ++_pageBackgroundVersion;
+        var id = await webView.AddScriptToExecuteOnDocumentCreatedAsync(script);
+        // A newer theme change got here first; its colour must win.
+        if (version != _pageBackgroundVersion)
+        {
+            webView.RemoveScriptToExecuteOnDocumentCreated(id);
             return;
         }
-        ShowStatus("正在同步角色設定...");
-        _busy = true;
-        var reply = await Task.Run(() => CoreBridge.SyncPullJson(spec));
-        _busy = false;
-        HandleSyncReply(reply, afterGame: false);
+        if (_pageBackgroundScript is not null) webView.RemoveScriptToExecuteOnDocumentCreated(_pageBackgroundScript);
+        _pageBackgroundScript = id;
     }
 
-    private async Task PushAsync()
+    /// <summary>Field colors follow the WinLogin artboard; the focus underline uses the system accent.</summary>
+    private void SendTheme()
     {
-        var spec = SyncSpecJson();
-        if (spec is null)
+        if (!_page.Ready) return;
+        var dark = RootGrid.ActualTheme == ElementTheme.Dark;
+        var accent = _uiSettings.GetColorValue(dark ? UIColorType.AccentLight2 : UIColorType.AccentDark1);
+        var card = LoginCardColor(dark);
+        PostToPage(Json.Object(w =>
         {
-            Finish();
-            return;
-        }
-        ShowStatus("正在同步角色設定...");
-        _busy = true;
-        var reply = await Task.Run(() => CoreBridge.SyncPushJson(spec));
-        _busy = false;
-        HandleSyncReply(reply, afterGame: true);
-    }
-
-    private void HandleSyncReply(string reply, bool afterGame)
-    {
-        using var doc = JsonDocument.Parse(reply);
-        var root = doc.RootElement;
-        if (!root.TryGetProperty("ok", out var ok) || !ok.GetBoolean())
-        {
-            var error = root.TryGetProperty("error", out var e) ? e.GetString() : null;
-            var message = $"角色設定同步失敗：{error ?? "未知錯誤"}";
-            _retry = afterGame ? RetryAction.Push : RetryAction.Pull;
-            if (afterGame)
-            {
-                _core.DispatchJson(BuildJson(w =>
-                {
-                    w.WriteString("type", "fail");
-                    w.WriteString("kind", "sync");
-                    w.WriteString("message", message);
-                }));
-                Attention(message);
-            }
-            ShowStatus(message, retry: true);
-            return;
-        }
-
-        var result = root.GetProperty("result");
-        if (result.GetProperty("outcome").GetString() == "conflict")
-        {
-            ShowConflict(result.GetProperty("files"), afterGame);
-            if (afterGame) Attention("角色設定在其他電腦上也改過，請選擇要保留的版本");
-        }
-        else if (afterGame)
-        {
-            Finish();
-        }
-        else
-        {
-            ShowLogin();
-        }
-    }
-
-    /// <summary>The game exited and its settings are pushed: nothing is left for the launcher.</summary>
-    private void Finish()
-    {
-        _core.DispatchJson("""{"type":"sync_finished"}""");
-        _tray?.Dispose();
-        _tray = null;
-        Application.Current.Exit();
-    }
-
-    private void Attention(string message)
-    {
-        AppWindow.Show();
-        Activate();
-        _tray?.Notify(message);
-    }
-
-    private void ShowStatus(string message, bool retry = false)
-    {
-        StatusText.Text = message;
-        RetryButton.Visibility = retry ? Visibility.Visible : Visibility.Collapsed;
-        InstallButton.Visibility = Visibility.Collapsed;
-        LoginWebView.Visibility = Visibility.Collapsed;
-        ConflictPanel.Visibility = Visibility.Collapsed;
-    }
-
-    private void ShowLogin()
-    {
-        _retry = RetryAction.None;
-        _conflictAfterGame = false;
-        StatusText.Text = _gameVersion is null
-            ? "請輸入帳號、密碼與 OTP"
-            : $"遊戲版本 {_gameVersion}：請輸入帳號、密碼與 OTP";
-        RetryButton.Visibility = Visibility.Collapsed;
-        InstallButton.Visibility = Visibility.Collapsed;
-        ConflictPanel.Visibility = Visibility.Collapsed;
-        LoginWebView.Visibility = Visibility.Visible;
-    }
-
-    /// <summary>One choice per differing file; a file changed on only one side starts on that side.</summary>
-    private void ShowConflict(JsonElement files, bool afterGame)
-    {
-        _conflictAfterGame = afterGame;
-        _choices.Clear();
-        _conflictPaths.Clear();
-        ConflictList.Children.Clear();
-        foreach (var file in files.EnumerateArray())
-        {
-            var path = file.GetProperty("path").GetString() ?? "";
-            var hashBase = Hash(file, "base");
-            var local = Hash(file, "local");
-            var remote = Hash(file, "remote");
-            var localChanged = local != hashBase;
-            var remoteChanged = remote != hashBase;
-            var change = (localChanged, remoteChanged) switch
-            {
-                (true, true) => "兩邊都改過",
-                (true, false) => local is null ? "這台電腦刪除了" : "這台電腦改過",
-                _ => remote is null ? "其他電腦刪除了" : "其他電腦改過",
-            };
-
-            var radios = new RadioButtons { Header = $"{path}（{change}）", MaxColumns = 2 };
-            radios.Items.Add("這台電腦");
-            radios.Items.Add("同步資料夾");
-            if (localChanged != remoteChanged)
-            {
-                radios.SelectedIndex = localChanged ? 0 : 1;
-                _choices[path] = localChanged ? "local" : "remote";
-            }
-            radios.SelectionChanged += (_, _) =>
-            {
-                _choices[path] = radios.SelectedIndex == 0 ? "local" : "remote";
-                ApplyButton.IsEnabled = _conflictPaths.All(_choices.ContainsKey);
-            };
-            _conflictPaths.Add(path);
-            ConflictList.Children.Add(radios);
-        }
-
-        StatusText.Text = "兩邊都改過角色設定，請逐一選擇要保留的版本";
-        RetryButton.Visibility = Visibility.Collapsed;
-        LoginWebView.Visibility = Visibility.Collapsed;
-        ConflictPanel.Visibility = Visibility.Visible;
-        ApplyButton.IsEnabled = _conflictPaths.All(_choices.ContainsKey);
-    }
-
-    private static string? Hash(JsonElement file, string side) =>
-        file.TryGetProperty(side, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-
-    private async void Apply_Click(object sender, RoutedEventArgs e)
-    {
-        var afterGame = _conflictAfterGame;
-        var enabled = false;
-        var request = BuildJson(w =>
-        {
-            enabled = WriteSyncSpec(w);
-            w.WriteStartObject("choices");
-            foreach (var (path, side) in _choices) w.WriteString(path, side);
+            w.WriteString("type", "theme");
+            w.WriteString("platform", "windows");
+            w.WriteString("scheme", dark ? "dark" : "light");
+            w.WriteStartObject("vars");
+            // The page paints the card colour itself; under color-scheme dark WebView2 draws its own canvas.
+            w.WriteString("--ae-page-bg", $"#{card.R:X2}{card.G:X2}{card.B:X2}");
+            w.WriteString("--ae-font", "\"Segoe UI Variable Text\", \"Segoe UI\", \"Microsoft JhengHei UI\", \"Yu Gothic UI\", sans-serif");
+            w.WriteString("--ae-text", dark ? "#FFFFFF" : "#1A1A1A");
+            w.WriteString("--ae-text-secondary", dark ? "#C8C8C8" : "#5D5D5D");
+            w.WriteString("--ae-field-bg", dark ? "rgba(255,255,255,0.06)" : "rgba(255,255,255,0.70)");
+            w.WriteString("--ae-field-border", dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)");
+            w.WriteString("--ae-field-border-bottom", dark ? "rgba(255,255,255,0.55)" : "rgba(0,0,0,0.45)");
+            w.WriteString("--ae-focus", $"#{accent.R:X2}{accent.G:X2}{accent.B:X2}");
+            w.WriteString("--ae-focus-style", "underline");
+            w.WriteString("--ae-icon-cell", dark ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.05)");
+            w.WriteString("--ae-warning", dark ? "#FCE100" : "#9D5D00");
+            w.WriteString("--ae-error", dark ? "#FF6B6B" : "#C42B1C");
+            w.WriteString("--ae-success", dark ? "#6CCB5F" : "#0F7B0F");
+            w.WriteString("--ae-radius", "4px");
+            w.WriteString("--ae-field-height", "36px");
             w.WriteEndObject();
-        });
-        if (!enabled) return;
-        ShowStatus("正在同步角色設定...");
-        _busy = true;
-        var reply = await Task.Run(() => CoreBridge.SyncResolveJson(request));
-        _busy = false;
-        HandleSyncReply(reply, afterGame);
-    }
-
-    private async void Retry_Click(object sender, RoutedEventArgs e)
-    {
-        if (_retry == RetryAction.Push)
-        {
-            _core.DispatchJson("""{"type":"retry"}""");
-            await PushAsync();
-        }
-        else if (_retry == RetryAction.Prepare)
-        {
-            _retry = RetryAction.None;
-            await RestartAsync();
-        }
-        else
-        {
-            await PullAsync();
-        }
-    }
-
-    private async Task HandleWebMessageAsync(CoreWebView2 webView, string rawJson)
-    {
-        using var doc = JsonDocument.Parse(rawJson);
-        var root = doc.RootElement;
-        var type = root.TryGetProperty("type", out var t) ? t.GetString() : null;
-
-        if (type == "ready")
-        {
-            var loaded = root.TryGetProperty("recaptchaLoaded", out var l) && l.GetBoolean();
-            if (!loaded) StatusText.Text = "無法載入 reCAPTCHA Enterprise";
-            return;
-        }
-
-        if (type != "submit_login") return;
-        _busy = true;
-        try
-        {
-            await SubmitLoginAsync(webView, root);
-        }
-        finally
-        {
-            _busy = false;
-        }
-    }
-
-    private async Task SubmitLoginAsync(CoreWebView2 webView, JsonElement root)
-    {
-
-        var gameDir = GameDirBox.Text.Trim();
-        var gameExe = Path.Combine(gameDir, "game", "ffxiv_dx11.exe");
-        if (string.IsNullOrEmpty(gameDir) || !File.Exists(gameExe))
-        {
-            var msg = $"找不到遊戲執行檔：{gameExe}";
-            StatusText.Text = msg;
-            SendLoginResult(webView, false, msg);
-            return;
-        }
-
-        var loginRequest = BuildJson(w =>
-        {
-            w.WriteString("email", root.GetProperty("email").GetString() ?? "");
-            w.WriteString("password", root.GetProperty("password").GetString() ?? "");
-            w.WriteString("otp", root.GetProperty("otp").GetString() ?? "");
-            w.WriteString("recaptcha_token", root.GetProperty("recaptchaToken").GetString() ?? "");
-            w.WriteBoolean("pre_encoded_hex", true);
-        });
-
-        StatusText.Text = "正在登入...";
-        var loginRespJson = await Task.Run(() => CoreBridge.LoginJson(loginRequest));
-
-        using var loginDoc = JsonDocument.Parse(loginRespJson);
-        var loginRoot = loginDoc.RootElement;
-        var loginOk = loginRoot.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
-        if (!loginOk)
-        {
-            var message = loginRoot.TryGetProperty("error", out var errEl)
-                ? errEl.GetString() ?? "登入失敗"
-                : "登入失敗";
-            StatusText.Text = $"登入失敗：{message}";
-            SendLoginResult(webView, false, message);
-            return;
-        }
-
-        var session = loginRoot.GetProperty("session");
-        var sessionId = session.GetProperty("session_id").GetString() ?? "";
-        var remainSeconds = session.GetProperty("remain_seconds").GetInt64();
-        var subType = session.GetProperty("subscription_type").GetInt64();
-
-        _core.DispatchJson(BuildJson(w =>
-        {
-            w.WriteString("type", "submit_login");
-            w.WriteString("email", "");
-            w.WriteString("password", "");
-            w.WriteString("otp", "");
-            w.WriteString("recaptcha_token", "");
         }));
-        _core.DispatchJson(BuildJson(w =>
-        {
-            w.WriteString("type", "login_succeeded");
-            w.WriteString("session_id", sessionId);
-            w.WriteNumber("remain_seconds", remainSeconds);
-            w.WriteNumber("subscription_type", subType);
-        }));
-
-        StatusText.Text = "登入成功，正在啟動遊戲...";
-        var userPath = ResolveUserPath();
-        var launchReq = BuildJson(w =>
-        {
-            w.WriteString("game_dir", gameDir);
-            if (userPath is not null) w.WriteString("user_path", userPath);
-            w.WriteString("session_id", sessionId);
-            w.WriteBoolean("use_wine", false);
-        });
-
-        var launchRespJson = await Task.Run(() => CoreBridge.PrepareLaunchJson(launchReq));
-        using var launchDoc = JsonDocument.Parse(launchRespJson);
-        var launchRoot = launchDoc.RootElement;
-        var launchOk = launchRoot.TryGetProperty("ok", out var lok) && lok.GetBoolean();
-
-        if (!launchOk)
-        {
-            var message = launchRoot.TryGetProperty("error", out var errEl)
-                ? errEl.GetString() ?? "準備啟動遊戲失敗"
-                : "準備啟動遊戲失敗";
-            StatusText.Text = $"啟動遊戲失敗：{message}";
-            SendLoginResult(webView, false, message);
-            return;
-        }
-
-        var launchInfo = launchRoot.GetProperty("launch");
-        var executable = launchInfo.GetProperty("executable").GetString() ?? "";
-        var workingDir = launchInfo.GetProperty("working_dir").GetString() ?? "";
-        var argList = new List<string>();
-        foreach (var item in launchInfo.GetProperty("args").EnumerateArray())
-        {
-            argList.Add(item.GetString() ?? "");
-        }
-
-        Process? proc;
-        try
-        {
-            // UseShellExecute breaks the game out of the MSIX package VFS context.
-            proc = Process.Start(new ProcessStartInfo
-            {
-                FileName = executable,
-                WorkingDirectory = workingDir,
-                Arguments = FormatWindowsArgs(argList),
-                UseShellExecute = true,
-            });
-        }
-        catch (Exception ex)
-        {
-            StatusText.Text = $"啟動遊戲失敗：{ex.Message}";
-            SendLoginResult(webView, false, ex.Message);
-            return;
-        }
-
-        if (proc is null)
-        {
-            StatusText.Text = "啟動遊戲失敗：無法取得遊戲行程";
-            SendLoginResult(webView, false, "無法取得遊戲行程");
-            return;
-        }
-
-        var pid = (uint)proc.Id;
-        _core.DispatchJson(BuildJson(w =>
-        {
-            w.WriteString("type", "game_started");
-            w.WriteNumber("pid", pid);
-        }));
-
-        StatusText.Text = $"遊戲執行中（PID {pid}）";
-        SendLoginResult(webView, true, null);
-        HideToTray();
-        _ = WatchGameExitAsync(proc);
     }
 
-    /// <summary>While the game runs the launcher lives in the notification area only.</summary>
-    private void HideToTray()
+    private static string LauncherVersion()
     {
-        _gameRunning = true;
-        _tray ??= new TrayIcon(WindowNative.GetWindowHandle(this), () =>
-        {
-            AppWindow.Show();
-            Activate();
-        });
-        _tray.Show("Aetheryte：遊戲執行中");
-        AppWindow.Hide();
+        var version = typeof(MainWindow).Assembly.GetName().Version;
+        return version is null ? "未知" : $"{version.Major}.{version.Minor}.{version.Build}";
     }
 
-    private async Task WatchGameExitAsync(Process proc)
+    /// <summary>
+    /// Opens 1200 × 860 effective pixels, centred on the work area of the display under the pointer.
+    /// The 3:1 banner takes 384 of that; the rest keeps the login card whole. The minimum
+    /// keeps the 360-wide card beside a readable news column.
+    /// </summary>
+    private void SizeWindow()
     {
-        int exitCode;
-        try
+        GetCursorPos(out var cursor);
+        var monitor = MonitorFromPoint(cursor, MonitorDefaultToPrimary);
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        GetMonitorInfoW(monitor, ref info);
+        var scale = GetDpiForMonitor(monitor, 0, out var dpi, out _) == 0 && dpi > 0 ? dpi / 96.0 : 1;
+        int Pixels(int effective) => (int)Math.Ceiling(effective * scale);
+        var work = info.Work;
+        var width = Math.Min(Pixels(1200), work.Right - work.Left);
+        var height = Math.Min(Pixels(860), work.Bottom - work.Top);
+        AppWindow.MoveAndResize(new RectInt32(
+            work.Left + (work.Right - work.Left - width) / 2,
+            work.Top + (work.Bottom - work.Top - height) / 2,
+            width,
+            height));
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
-            using (proc)
-            {
-                await proc.WaitForExitAsync();
-                exitCode = proc.ExitCode;
-            }
+            presenter.PreferredMinimumWidth = Pixels(960);
+            presenter.PreferredMinimumHeight = Pixels(760);
         }
-        catch
-        {
-            // Process may have already exited before monitoring attached.
-            exitCode = -1;
-        }
-
-        DispatcherQueue.TryEnqueue(async () =>
-        {
-            _gameRunning = false;
-            _core.DispatchJson(BuildJson(w =>
-            {
-                w.WriteString("type", "game_exited");
-                w.WriteNumber("exit_code", exitCode);
-            }));
-            await PushAsync();
-        });
     }
 
-    private static string FormatWindowsArgs(IEnumerable<string> args)
+    private const uint MonitorDefaultToPrimary = 1;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CursorPoint
     {
-        return string.Join(" ", args.Select(a => a.Contains(' ') ? $"\"{a}\"" : a));
+        public int X, Y;
     }
 
-    private static void SendLoginResult(CoreWebView2 webView, bool ok, string? message)
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
     {
-        var json = BuildJson(w =>
-        {
-            w.WriteString("type", "login_result");
-            w.WriteBoolean("ok", ok);
-            if (message is not null) w.WriteString("message", message);
-        });
-        webView.PostWebMessageAsJson(json);
+        public int Left, Top, Right, Bottom;
     }
 
-    private static string BuildJson(Action<Utf8JsonWriter> writeProps)
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo
     {
-        var buf = new ArrayBufferWriter<byte>();
-        using (var w = new Utf8JsonWriter(buf))
-        {
-            w.WriteStartObject();
-            writeProps(w);
-            w.WriteEndObject();
-        }
-        return Encoding.UTF8.GetString(buf.WrittenSpan);
+        public int Size;
+        public Rect Monitor;
+        public Rect Work;
+        public uint Flags;
     }
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetCursorPos(out CursorPoint point);
+
+    [LibraryImport("user32.dll")]
+    private static partial nint MonitorFromPoint(CursorPoint point, uint flags);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetMonitorInfoW(nint monitor, ref MonitorInfo info);
+
+    [LibraryImport("shcore.dll")]
+    private static partial int GetDpiForMonitor(nint monitor, int type, out uint dpiX, out uint dpiY);
 }

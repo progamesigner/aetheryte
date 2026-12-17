@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace Aetheryte.Windows;
 
-internal sealed partial class CoreBridge : IDisposable
+internal sealed partial class CoreBridge : ICore, IDisposable
 {
     private const string LibraryName = "aetheryte_ffi";
     private nint _handle;
@@ -22,30 +22,37 @@ internal sealed partial class CoreBridge : IDisposable
     public string DispatchJson(string intentJson) =>
         TakeOwnedString(NativeDispatchJson(_handle, intentJson));
 
-    public static string LoginJson(string requestJson) =>
+    public string LoginJson(string requestJson) =>
         TakeOwnedString(NativeLoginJson(requestJson));
 
-    public static string PrepareLaunchJson(string requestJson) =>
+    public string PrepareLaunchJson(string requestJson) =>
         TakeOwnedString(NativePrepareLaunchJson(requestJson));
 
     public static string LaunchGameJson(string requestJson) =>
         TakeOwnedString(NativeLaunchGameJson(requestJson));
 
-    public static string SyncPullJson(string specJson) => TakeOwnedString(NativeSyncPullJson(specJson));
+    public string SyncPullJson(string specJson) => TakeOwnedString(NativeSyncPullJson(specJson));
 
-    public static string SyncPushJson(string specJson) => TakeOwnedString(NativeSyncPushJson(specJson));
+    public string SyncPushJson(string specJson) => TakeOwnedString(NativeSyncPushJson(specJson));
 
-    public static string SyncResolveJson(string requestJson) =>
+    public string SyncResolveJson(string requestJson) =>
         TakeOwnedString(NativeSyncResolveJson(requestJson));
 
-    public static string DefaultGameDirJson(string requestJson) =>
+    public string DefaultGameDirJson(string requestJson) =>
         TakeOwnedString(NativeDefaultGameDirJson(requestJson));
 
-    public static string PatchCheckJson(string requestJson) =>
+    public string PatchCheckJson(string requestJson) =>
         TakeOwnedString(NativePatchCheckJson(requestJson));
 
+    public string WorldsJson(string requestJson) => TakeOwnedString(NativeWorldsJson(requestJson));
+
+    public string NewsJson(string requestJson) => TakeOwnedString(NativeNewsJson(requestJson));
+
+    public string RegionLinksJson(string requestJson) =>
+        TakeOwnedString(NativeRegionLinksJson(requestJson));
+
     /// <summary>Blocks until patching ends; <paramref name="onProgress"/> runs on the calling thread.</summary>
-    public static unsafe string PatchInstallJson(string requestJson, Action<string> onProgress)
+    public unsafe string PatchInstallJson(string requestJson, Action<string> onProgress)
     {
         var context = GCHandle.Alloc(onProgress);
         try
@@ -129,6 +136,15 @@ internal sealed partial class CoreBridge : IDisposable
 
     [LibraryImport(LibraryName, EntryPoint = "aetheryte_patch_check_json", StringMarshalling = StringMarshalling.Utf8)]
     private static partial nint NativePatchCheckJson(string requestJson);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_worlds_json", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint NativeWorldsJson(string requestJson);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_news_json", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint NativeNewsJson(string requestJson);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_region_links_json", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint NativeRegionLinksJson(string requestJson);
 
     [LibraryImport(LibraryName, EntryPoint = "aetheryte_patch_install_json", StringMarshalling = StringMarshalling.Utf8)]
     private static unsafe partial nint NativePatchInstallJson(

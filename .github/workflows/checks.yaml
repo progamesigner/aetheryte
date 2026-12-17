@@ -92,4 +92,5 @@ jobs:
       with:
         dotnet-version: 10.0.x
     - run: cargo test --workspace
+    - run: dotnet test windows.Tests
     - run: cargo xtask windows

@@ -24,6 +24,7 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\Aetheryte.exe
+SetupIconFile=..\..\assets\icon\aetheryte.ico
 CloseApplications=yes
 
 [Languages]

@@ -3,45 +3,683 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="Aetheryte">
-    <Grid RowDefinitions="Auto,Auto,Auto,Auto,*">
-        <Grid Grid.Row="0" Margin="12,10,12,4" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
-            <TextBlock VerticalAlignment="Center" Text="遊戲目錄" />
-            <TextBox
-                x:Name="GameDirBox"
-                Grid.Column="1"
-                PlaceholderText="選擇 FFXIV 安裝資料夾（內含 game\ffxiv_dx11.exe）"
-                TextChanged="GameDirBox_TextChanged" />
-            <Button Grid.Column="2" Content="瀏覽..." Click="BrowseGameDir_Click" />
+    <Window.SystemBackdrop>
+        <MicaBackdrop />
+    </Window.SystemBackdrop>
+    <Grid x:Name="RootGrid" RowDefinitions="Auto,*">
+        <Grid.Resources>
+            <ResourceDictionary>
+            <!-- World status green and red; the light pair is darker to keep 4.5:1 on tinted acrylic. -->
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="WorldOkBrush" Color="#0E6B0E" />
+                    <SolidColorBrush x:Key="WorldDownBrush" Color="#A4262C" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="WorldOkBrush" Color="#6CCB5F" />
+                    <SolidColorBrush x:Key="WorldDownBrush" Color="#FF99A4" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+            <!-- ThemeResource setters follow RootGrid.RequestedTheme; code-built rows pick these by key. -->
+            <Style x:Key="WorldOkTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource WorldOkBrush}" />
+            </Style>
+            <Style x:Key="WorldDownTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource WorldDownBrush}" />
+            </Style>
+            <Style x:Key="SecondaryTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+            </Style>
+            <Style x:Key="PrimaryTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
+            </Style>
+            <Style x:Key="AccentTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+            </Style>
+            <Style x:Key="SuccessTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorSuccessBrush}" />
+            </Style>
+            <Style x:Key="CautionTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCautionBrush}" />
+            </Style>
+            <Style x:Key="DangerTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCriticalBrush}" />
+            </Style>
+            <Style x:Key="BannerNavButtonStyle" BasedOn="{StaticResource DefaultButtonStyle}" TargetType="Button">
+                <Setter Property="Width" Value="32" />
+                <Setter Property="Height" Value="32" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="CornerRadius" Value="16" />
+                <Setter Property="Background" Value="#80000000" />
+                <Setter Property="BorderThickness" Value="0" />
+            </Style>
+            <Style x:Key="WorldIconStyle" TargetType="Path" />
+            <Style x:Key="WorldIconNormalStyle" BasedOn="{StaticResource WorldIconStyle}" TargetType="Path">
+                <Setter Property="Fill" Value="{ThemeResource TextFillColorPrimaryBrush}" />
+            </Style>
+            <Style x:Key="WorldIconUnknownStyle" BasedOn="{StaticResource WorldIconStyle}" TargetType="Path">
+                <Setter Property="Fill" Value="{ThemeResource TextFillColorDisabledBrush}" />
+            </Style>
+
+            <Style x:Key="WorldIconDownStyle" BasedOn="{StaticResource WorldIconStyle}" TargetType="Path">
+                <Setter Property="Fill" Value="{ThemeResource SystemFillColorCriticalBrush}" />
+            </Style>
+            <Style x:Key="DividerStyle" TargetType="Border">
+                <Setter Property="BorderBrush" Value="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="0,0,0,1" />
+            </Style>
+            <Style x:Key="NewsRowStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="Height" Value="38" />
+                <Setter Property="Padding" Value="12,0" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+            </Style>
+            <!-- Stands in for the toolkit's SettingsCard: icon, title and description, then the control. -->
+            <Style x:Key="SettingsCardStyle" TargetType="Grid">
+                <Setter Property="MinHeight" Value="62" />
+                <Setter Property="Padding" Value="16,8" />
+                <Setter Property="ColumnSpacing" Value="16" />
+                <Setter Property="CornerRadius" Value="4" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+            </Style>
+            <!-- Solid like acrylic's own fallback: the banner under a menu must not tint it. -->
+            <Style x:Key="MenuPresenterStyle" TargetType="MenuFlyoutPresenter" BasedOn="{StaticResource DefaultMenuFlyoutPresenterStyle}">
+                <Setter Property="Background" Value="{ThemeResource SolidBackgroundFillColorQuarternaryBrush}" />
+            </Style>
+            <Style x:Key="SettingsGroupHeaderStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+                <Setter Property="Margin" Value="0,12,0,6" />
+            </Style>
+            <Style x:Key="SettingsDescriptionStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+            </ResourceDictionary>
+        </Grid.Resources>
+
+        <TitleBar x:Name="AppTitleBar" Title="Aetheryte" BackRequested="AppTitleBar_BackRequested">
+            <TitleBar.Resources>
+                <HorizontalAlignment x:Key="TitleBarContentHorizontalAlignment">Stretch</HorizontalAlignment>
+                <!-- The 8 DIP gap to the caption buttons is set in code from AppWindow.TitleBar.RightInset. -->
+                <x:Double x:Key="TitleBarMinDragRegionWidth">0</x:Double>
+            </TitleBar.Resources>
+            <TitleBar.Content>
+                <DropDownButton
+                    x:Name="RegionButton"
+                    Height="32"
+                    Visibility="Collapsed"
+                    Padding="10,0"
+                    HorizontalAlignment="Left"
+                    AutomationProperties.Name="區域：台灣"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    ToolTipService.ToolTip="區域">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon FontSize="14" Glyph="&#xE774;" />
+                        <TextBlock Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" Text="台灣" />
+                    </StackPanel>
+                    <DropDownButton.Flyout>
+                        <MenuFlyout MenuFlyoutPresenterStyle="{StaticResource MenuPresenterStyle}" Placement="BottomEdgeAlignedLeft">
+                            <RadioMenuFlyoutItem GroupName="Region" IsChecked="True" Text="台灣" />
+                            <RadioMenuFlyoutItem GroupName="Region" IsEnabled="False" KeyboardAcceleratorTextOverride="尚未支援" Text="國際版（日本、北美、歐洲、大洋洲）" />
+                            <RadioMenuFlyoutItem GroupName="Region" IsEnabled="False" KeyboardAcceleratorTextOverride="尚未支援" Text="韓國" />
+                            <RadioMenuFlyoutItem GroupName="Region" IsEnabled="False" KeyboardAcceleratorTextOverride="尚未支援" Text="中國" />
+                        </MenuFlyout>
+                    </DropDownButton.Flyout>
+                </DropDownButton>
+            </TitleBar.Content>
+            <TitleBar.RightHeader>
+                <StackPanel x:Name="TitleBarActions" Orientation="Horizontal" Spacing="2" Margin="0,0,4,0">
+                    <Button
+                        x:Name="WorldButton"
+                        Height="32"
+                        MinWidth="40"
+                        Padding="8,0"
+                        AutomationProperties.Name="伺服器狀態"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        ToolTipService.ToolTip="伺服器狀態"
+                        Visibility="Collapsed">
+                        <!-- The quest-ring glyph (24 × 24): red while any world is in maintenance, else as the gear. -->
+                        <Viewbox Width="16" Height="16">
+                            <Path
+                                x:Name="WorldIcon"
+                                Width="24"
+                                Height="24"
+                                Data="F0 M12.00 5.00 A7.00 7.00 0 0 1 13.42 5.14 Q16.30 3.62 22.02 6.56 Q19.30 8.50 17.67 7.89 A7.00 7.00 0 0 1 18.06 8.50 A7.00 7.00 0 0 1 18.64 9.80 Q21.41 11.53 21.72 17.96 Q18.69 16.57 18.39 14.85 A7.00 7.00 0 0 1 18.06 15.50 A7.00 7.00 0 0 1 17.23 16.65 Q17.11 19.91 11.70 23.40 Q11.38 20.08 12.72 18.96 A7.00 7.00 0 0 1 12.00 19.00 A7.00 7.00 0 0 1 10.58 18.86 Q7.70 20.38 1.98 17.44 Q4.70 15.50 6.33 16.11 A7.00 7.00 0 0 1 5.94 15.50 A7.00 7.00 0 0 1 5.36 14.20 Q2.59 12.47 2.28 6.04 Q5.31 7.43 5.61 9.15 A7.00 7.00 0 0 1 5.94 8.50 A7.00 7.00 0 0 1 6.77 7.35 Q6.89 4.09 12.30 0.60 Q12.62 3.92 11.28 5.04 A7.00 7.00 0 0 1 12.00 5.00 Z M12.00 6.60 A5.40 5.40 0 1 0 12.00 17.40 A5.40 5.40 0 1 0 12.00 6.60 Z"
+                                Style="{StaticResource WorldIconUnknownStyle}" />
+                        </Viewbox>
+                        <Button.Flyout>
+                            <Flyout x:Name="WorldFlyout" Opening="WorldFlyout_Opening" Placement="BottomEdgeAlignedRight">
+                                <StackPanel Width="300" Spacing="8">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Style="{StaticResource BodyStrongTextBlockStyle}" Text="伺服器狀態" />
+                                        <TextBlock
+                                            x:Name="WorldUpdated"
+                                            Grid.Column="1"
+                                            VerticalAlignment="Bottom"
+                                            FontSize="12"
+                                            Style="{StaticResource SecondaryTextStyle}" />
+                                    </Grid>
+                                    <StackPanel x:Name="WorldList" />
+                                    <StackPanel HorizontalAlignment="Center" Orientation="Horizontal" Spacing="18">
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <TextBlock FontFamily="{ThemeResource SymbolThemeFontFamily}" FontSize="12" Style="{StaticResource WorldOkTextStyle}" Text="&#xE8FA;" VerticalAlignment="Center" />
+                                            <TextBlock FontSize="12" Style="{StaticResource SecondaryTextStyle}" Text="可建立新角色" />
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <TextBlock FontFamily="{ThemeResource SymbolThemeFontFamily}" FontSize="12" Style="{StaticResource WorldDownTextStyle}" Text="&#xE8F8;" VerticalAlignment="Center" />
+                                            <TextBlock FontSize="12" Style="{StaticResource SecondaryTextStyle}" Text="不可建立新角色" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Flyout>
+                        </Button.Flyout>
+                    </Button>
+                    <DropDownButton
+                        x:Name="SiteButton"
+                        Height="32"
+                        Padding="8,0,6,0"
+                        AutomationProperties.Name="官方網站"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        ToolTipService.ToolTip="官方網站：會員中心、商城、購買遊戲"
+                        Visibility="Collapsed">
+                        <!-- The crystal outline (24 × 24, 1.5 stroke) in the normal foreground colour. -->
+                        <Viewbox Width="16" Height="16">
+                            <Path
+                                Width="24"
+                                Height="24"
+                                Data="M12,2.5 L17.6,6.3 L18.4,14.6 L12,21.5 L5.6,14.6 L6.4,6.3 Z M9.7,8.6 L14.3,8.6 L15.1,13.2 L12,16.6 L8.9,13.2 Z"
+                                Stroke="{ThemeResource TextFillColorPrimaryBrush}"
+                                StrokeLineJoin="Round"
+                                StrokeThickness="1.5" />
+                        </Viewbox>
+                        <DropDownButton.Flyout>
+                            <MenuFlyout MenuFlyoutPresenterStyle="{StaticResource MenuPresenterStyle}" Placement="BottomEdgeAlignedRight">
+                                <MenuFlyoutItem Click="SiteLink_Click" Tag="member" Text="會員中心">
+                                    <MenuFlyoutItem.Icon>
+                                        <FontIcon Glyph="&#xE77B;" />
+                                    </MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Click="SiteLink_Click" Tag="store" Text="商城">
+                                    <MenuFlyoutItem.Icon>
+                                        <FontIcon Glyph="&#xE719;" />
+                                    </MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Click="SiteLink_Click" Tag="upgrade" Text="購買遊戲">
+                                    <MenuFlyoutItem.Icon>
+                                        <FontIcon Glyph="&#xE7BF;" />
+                                    </MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                            </MenuFlyout>
+                        </DropDownButton.Flyout>
+                    </DropDownButton>
+                    <Button
+                        Height="32"
+                        MinWidth="40"
+                        Padding="8,0"
+                        AutomationProperties.Name="設定"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Click="SettingsButton_Click"
+                        ToolTipService.ToolTip="設定">
+                        <FontIcon FontSize="16" Glyph="&#xE713;" />
+                    </Button>
+                </StackPanel>
+            </TitleBar.RightHeader>
+        </TitleBar>
+
+        <Grid
+            x:Name="MainView"
+            Grid.Row="1"
+            Padding="24"
+            Background="{ThemeResource LayerFillColorDefaultBrush}"
+            RowDefinitions="Auto,*"
+            SizeChanged="MainView_SizeChanged">
+            <!-- Exactly 3:1 like the official 1200 × 400 images, so nothing is cropped. -->
+            <Grid
+                x:Name="BannerArea"
+                Height="384"
+                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                CornerRadius="8">
+                <ContentControl
+                    x:Name="BannerHost"
+                    HorizontalContentAlignment="Stretch"
+                    VerticalContentAlignment="Stretch"
+                    IsTabStop="False" />
+                <!-- Dark controls on a scrim, so they read on any banner image. -->
+                <Grid x:Name="BannerControls" RequestedTheme="Dark" Visibility="Collapsed">
+                    <Button
+                        x:Name="BannerPrevious"
+                        Margin="12,0"
+                        HorizontalAlignment="Left"
+                        AutomationProperties.Name="上一則公告"
+                        Click="BannerPrevious_Click"
+                        Style="{StaticResource BannerNavButtonStyle}"
+                        ToolTipService.ToolTip="上一則公告">
+                        <FontIcon FontSize="12" Glyph="&#xE76B;" />
+                    </Button>
+                    <Button
+                        x:Name="BannerNext"
+                        Margin="12,0"
+                        HorizontalAlignment="Right"
+                        AutomationProperties.Name="下一則公告"
+                        Click="BannerNext_Click"
+                        Style="{StaticResource BannerNavButtonStyle}"
+                        ToolTipService.ToolTip="下一則公告">
+                        <FontIcon FontSize="12" Glyph="&#xE76C;" />
+                    </Button>
+                    <Border
+                        Margin="0,0,0,10"
+                        Padding="8,2"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Bottom"
+                        Background="#80000000"
+                        CornerRadius="14">
+                        <StackPanel Orientation="Horizontal" Spacing="2">
+                            <PipsPager
+                                x:Name="BannerPips"
+                                VerticalAlignment="Center"
+                                SelectedIndexChanged="BannerPips_SelectedIndexChanged" />
+                            <Button
+                                x:Name="BannerPause"
+                                Width="28"
+                                Height="24"
+                                Padding="0"
+                                VerticalAlignment="Center"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                Click="BannerPause_Click">
+                                <FontIcon x:Name="BannerPauseGlyph" FontSize="12" Glyph="&#xE769;" />
+                            </Button>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </Grid>
+
+            <Grid Grid.Row="1" Margin="0,16,0,0" ColumnDefinitions="*,360" ColumnSpacing="16">
+                <Grid RowDefinitions="Auto,*" RowSpacing="10">
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <SelectorBar x:Name="NewsFilter" SelectionChanged="NewsFilter_SelectionChanged" Visibility="Collapsed">
+                            <SelectorBarItem Tag="all" Text="全部" />
+                            <SelectorBarItem Tag="event" Text="活動" />
+                            <SelectorBarItem Tag="update" Text="更新" />
+                            <SelectorBarItem Tag="maint" Text="維護" />
+                        </SelectorBar>
+                        <HyperlinkButton
+                            x:Name="MoreNewsLink"
+                            Grid.Column="2"
+                            Padding="4,2"
+                            VerticalAlignment="Center"
+                            Click="SiteLink_Click"
+                            Content="更多消息 ↗"
+                            FontSize="12"
+                            Tag="news"
+                            Visibility="Collapsed" />
+                    </Grid>
+                    <!-- No scrolling: only the rows that fit are shown, the rest is behind 更多消息. -->
+                    <Grid x:Name="NewsArea" Grid.Row="1" SizeChanged="NewsArea_SizeChanged">
+                        <StackPanel x:Name="NewsList" VerticalAlignment="Top" />
+                    </Grid>
+                </Grid>
+
+                <!-- Solid background, set with the WebView's in ApplyThemeChrome so the page has no box. -->
+                <Grid
+                    x:Name="LoginCard"
+                    Grid.Column="1"
+                    Padding="16"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    RowDefinitions="Auto,*,Auto,Auto,Auto"
+                    RowSpacing="12">
+                    <DropDownButton
+                        x:Name="AccountButton"
+                        Margin="-6"
+                        Padding="6"
+                        HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Stretch"
+                        Background="Transparent"
+                        BorderThickness="0">
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                            <PersonPicture x:Name="AccountPicture" Width="34" Height="34" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock
+                                    x:Name="AccountName"
+                                    Style="{StaticResource BodyStrongTextBlockStyle}"
+                                    Text="尚未輸入帳號"
+                                    TextTrimming="CharacterEllipsis" />
+                                <TextBlock FontSize="12" Style="{StaticResource SecondaryTextStyle}" Text="台灣" />
+                            </StackPanel>
+                        </Grid>
+                        <DropDownButton.Flyout>
+                            <MenuFlyout MenuFlyoutPresenterStyle="{StaticResource MenuPresenterStyle}" Placement="BottomEdgeAlignedLeft">
+                                <!-- Multiple accounts come later; the item keeps their place. -->
+                                <MenuFlyoutItem IsEnabled="False" Text="管理帳號…" />
+                            </MenuFlyout>
+                        </DropDownButton.Flyout>
+                    </DropDownButton>
+
+                    <Grid Grid.Row="1">
+                        <!-- Invisible until the first page has painted, so its bare surface never shows. -->
+                        <WebView2 x:Name="LoginWebView" VerticalAlignment="Top" Height="140" Opacity="0" Visibility="Collapsed" />
+                        <StackPanel x:Name="ProgressPanel" VerticalAlignment="Center" Spacing="10">
+                            <TextBlock
+                                x:Name="ProgressTitle"
+                                AutomationProperties.LiveSetting="Polite"
+                                Style="{StaticResource BodyStrongTextBlockStyle}"
+                                Text="準備中…"
+                                TextWrapping="Wrap" />
+                            <ProgressBar x:Name="PatchProgress" Maximum="1" Visibility="Collapsed" />
+                            <Grid x:Name="ProgressDetail" ColumnDefinitions="*,Auto" ColumnSpacing="8" Visibility="Collapsed">
+                                <TextBlock
+                                    x:Name="ProgressLeft"
+                                    FontSize="12"
+                                    Style="{StaticResource SecondaryTextStyle}"
+                                    TextTrimming="CharacterEllipsis" />
+                                <TextBlock
+                                    x:Name="ProgressRight"
+                                    Grid.Column="1"
+                                    FontSize="12"
+                                    Style="{StaticResource SecondaryTextStyle}" />
+                            </Grid>
+                        </StackPanel>
+                        <StackPanel
+                            x:Name="RunningPanel"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Spacing="4"
+                            Visibility="Collapsed">
+                            <Grid
+                                Width="56"
+                                Height="56"
+                                Margin="0,0,0,8"
+                                HorizontalAlignment="Center"
+                                Background="{ThemeResource SystemFillColorSuccessBackgroundBrush}"
+                                CornerRadius="28">
+                                <TextBlock
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    FontFamily="{ThemeResource SymbolThemeFontFamily}"
+                                    FontSize="22"
+                                    Style="{StaticResource SuccessTextStyle}"
+                                    Text="&#xE768;" />
+                            </Grid>
+                            <TextBlock HorizontalAlignment="Center" Style="{StaticResource BodyStrongTextBlockStyle}" Text="遊戲執行中" />
+                            <TextBlock
+                                x:Name="ElapsedText"
+                                HorizontalAlignment="Center"
+                                FontSize="26"
+                                FontWeight="SemiBold"
+                                LineHeight="34"
+                                Text="00:00:00" />
+                            <TextBlock x:Name="PidText" HorizontalAlignment="Center" FontSize="12" Style="{StaticResource SecondaryTextStyle}" />
+                            <TextBlock
+                                Margin="0,6,0,0"
+                                HorizontalAlignment="Center"
+                                FontSize="12"
+                                Style="{StaticResource SecondaryTextStyle}"
+                                Text="遊戲結束並同步設定後，啟動器會自動關閉" />
+                        </StackPanel>
+                        <ScrollViewer x:Name="ConflictPanel" Visibility="Collapsed">
+                            <StackPanel Spacing="12">
+                                <TextBlock
+                                    Style="{StaticResource BodyStrongTextBlockStyle}"
+                                    Text="兩邊都改過角色設定，請逐一選擇要保留的版本"
+                                    TextWrapping="Wrap" />
+                                <StackPanel x:Name="ConflictList" Spacing="12" />
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+
+                    <TextBlock
+                        x:Name="StatusLine"
+                        Grid.Row="2"
+                        AutomationProperties.LiveSetting="Polite"
+                        HorizontalAlignment="Center"
+                        FontSize="12"
+                        Style="{StaticResource SecondaryTextStyle}"
+                        TextAlignment="Center"
+                        TextWrapping="Wrap"
+                        Visibility="Collapsed" />
+                    <TextBlock
+                        x:Name="VersionText"
+                        Grid.Row="3"
+                        AutomationProperties.LiveSetting="Polite"
+                        HorizontalAlignment="Center"
+                        FontSize="12"
+                        Style="{StaticResource SecondaryTextStyle}"
+                        ToolTipService.ToolTip="啟動器版本在「設定 › 關於」"
+                        Visibility="Collapsed" />
+                    <Grid Grid.Row="4" Height="38" ColumnDefinitions="*,38" ColumnSpacing="1">
+                        <Button
+                            x:Name="LaunchButton"
+                            HorizontalAlignment="Stretch"
+                            VerticalAlignment="Stretch"
+                            Click="LaunchButton_Click"
+                            Content="準備中…"
+                            CornerRadius="4,0,0,4"
+                            FontWeight="SemiBold"
+                            IsEnabled="False" />
+                        <Button
+                            x:Name="MoreButton"
+                            Grid.Column="1"
+                            Padding="0"
+                            HorizontalAlignment="Stretch"
+                            VerticalAlignment="Stretch"
+                            AutomationProperties.Name="更多啟動選項"
+                            CornerRadius="0,4,4,0"
+                            ToolTipService.ToolTip="更多啟動選項">
+                            <FontIcon FontSize="14" Glyph="&#xE712;" />
+                            <Button.Flyout>
+                                <MenuFlyout MenuFlyoutPresenterStyle="{StaticResource MenuPresenterStyle}" Placement="TopEdgeAlignedRight">
+                                    <MenuFlyoutItem Click="OpenGameDir_Click" Text="打開遊戲資料夾" />
+                                    <MenuFlyoutItem Click="OpenGameSettings_Click" Text="打開遊戲設定資料夾" />
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
+                    </Grid>
+                </Grid>
+            </Grid>
         </Grid>
-        <Grid Grid.Row="1" Margin="12,4,12,0" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
-            <TextBlock VerticalAlignment="Center" Text="同步資料夾" />
-            <TextBox x:Name="SyncDirBox" Grid.Column="1" IsReadOnly="True" PlaceholderText="不同步" />
-            <Button Grid.Column="2" Content="瀏覽..." Click="BrowseSyncDir_Click" />
-            <Button Grid.Column="3" Content="停用" Click="ClearSyncDir_Click" />
-        </Grid>
-        <TextBlock
-            x:Name="SyncHint"
-            Grid.Row="2"
-            Margin="12,4,12,0"
-            Opacity="0.7"
-            Style="{StaticResource CaptionTextBlockStyle}"
-            TextWrapping="Wrap" />
-        <Grid Grid.Row="3" Margin="12,8,12,8" ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <StackPanel VerticalAlignment="Center" Spacing="6">
-                <TextBlock x:Name="StatusText" Text="正在初始化..." TextWrapping="Wrap" />
-                <ProgressBar x:Name="PatchProgress" Maximum="1" Visibility="Collapsed" />
-            </StackPanel>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Spacing="8">
-                <Button x:Name="InstallButton" Content="安裝遊戲" Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed" Click="Install_Click" />
-                <Button x:Name="RetryButton" Content="重試" Visibility="Collapsed" Click="Retry_Click" />
-            </StackPanel>
-        </Grid>
-        <WebView2 x:Name="LoginWebView" Grid.Row="4" Visibility="Collapsed" />
-        <ScrollViewer x:Name="ConflictPanel" Grid.Row="4" Visibility="Collapsed">
-            <StackPanel Margin="12,0,12,12" Spacing="12">
-                <StackPanel x:Name="ConflictList" Spacing="12" />
-                <Button x:Name="ApplyButton" Content="套用" Style="{StaticResource AccentButtonStyle}" Click="Apply_Click" />
-            </StackPanel>
-        </ScrollViewer>
+
+        <NavigationView
+            x:Name="SettingsView"
+            Grid.Row="1"
+            IsBackButtonVisible="Collapsed"
+            IsPaneToggleButtonVisible="False"
+            IsSettingsVisible="False"
+            OpenPaneLength="220"
+            PaneDisplayMode="Left"
+            SelectionChanged="SettingsView_SelectionChanged"
+            Visibility="Collapsed">
+            <NavigationView.MenuItems>
+                <NavigationViewItem Content="一般" Tag="general">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE771;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <!-- Hidden until multiple accounts are supported. -->
+                <NavigationViewItem Content="帳號" Tag="accounts" Visibility="Collapsed">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE77B;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="遊戲" Tag="game">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE7FC;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="關於" Tag="about">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE946;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.MenuItems>
+            <ScrollViewer>
+                <StackPanel MaxWidth="1000" Padding="32,20,32,32" Spacing="4">
+                    <TextBlock x:Name="SettingsHeader" Margin="0,0,0,8" Style="{StaticResource TitleTextBlockStyle}" Text="一般" />
+                    <InfoBar x:Name="SettingsErrorBar" Margin="0,0,0,8" IsClosable="False" Severity="Error" />
+
+                    <StackPanel x:Name="GeneralPage" Spacing="4">
+                        <TextBlock Style="{StaticResource SettingsGroupHeaderStyle}" Text="外觀" />
+                        <Grid Style="{StaticResource SettingsCardStyle}" ColumnDefinitions="Auto,*,Auto">
+                            <FontIcon Glyph="&#xE790;" />
+                            <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="應用程式主題" />
+                            <ComboBox
+                                x:Name="ThemeBox"
+                                Grid.Column="2"
+                                MinWidth="168"
+                                VerticalAlignment="Center"
+                                SelectionChanged="ThemeBox_SelectionChanged">
+                                <ComboBoxItem Content="跟隨系統" />
+                                <ComboBoxItem Content="淺色" />
+                                <ComboBoxItem Content="深色" />
+                            </ComboBox>
+                        </Grid>
+                        <!-- Hidden until there is a second language. -->
+                        <Grid Style="{StaticResource SettingsCardStyle}" ColumnDefinitions="Auto,*,Auto" Visibility="Collapsed">
+                            <FontIcon Glyph="&#xE8C1;" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="語言" />
+                            </StackPanel>
+                            <ComboBox Grid.Column="2" MinWidth="168" VerticalAlignment="Center" IsEnabled="False" SelectedIndex="0">
+                                <ComboBoxItem Content="繁體中文（台灣）" />
+                            </ComboBox>
+                        </Grid>
+
+                        <!-- Hidden like the region menu until other regions are supported. -->
+                        <TextBlock Style="{StaticResource SettingsGroupHeaderStyle}" Text="新帳號的預設區域" Visibility="Collapsed" />
+                        <Grid Style="{StaticResource SettingsCardStyle}" ColumnDefinitions="Auto,*,Auto" Visibility="Collapsed">
+                            <FontIcon Glyph="&#xE774;" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="預設區域" />
+                                <TextBlock Style="{StaticResource SettingsDescriptionStyle}" Text="決定登入方式、新聞來源、伺服器狀態與遊戲路徑" />
+                            </StackPanel>
+                            <ComboBox Grid.Column="2" MinWidth="168" VerticalAlignment="Center" SelectedIndex="0">
+                                <ComboBoxItem Content="台灣" />
+                                <ComboBoxItem Content="國際版（尚未支援）" IsEnabled="False" />
+                                <ComboBoxItem Content="韓國（尚未支援）" IsEnabled="False" />
+                                <ComboBoxItem Content="中國（尚未支援）" IsEnabled="False" />
+                            </ComboBox>
+                        </Grid>
+                    </StackPanel>
+
+                    <StackPanel x:Name="AccountsPage" Spacing="4" Visibility="Collapsed">
+                        <Grid Style="{StaticResource SettingsCardStyle}" ColumnDefinitions="Auto,*">
+                            <FontIcon Glyph="&#xE77B;" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="帳號" />
+                                <TextBlock Style="{StaticResource SettingsDescriptionStyle}" Text="目前一次登入一個帳號" />
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+
+                    <StackPanel x:Name="GamePage" Spacing="4" Visibility="Collapsed">
+                        <Grid Style="{StaticResource SettingsCardStyle}" ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" RowSpacing="8">
+                            <FontIcon Glyph="&#xE8B7;" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="遊戲資料夾" />
+                                <TextBlock Style="{StaticResource SettingsDescriptionStyle}" Text="FFXIV 的安裝資料夾" />
+                            </StackPanel>
+                            <Grid Grid.Row="1" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                <TextBox
+                                    x:Name="GameDirBox"
+                                    AutomationProperties.Name="遊戲資料夾"
+                                    KeyDown="GameDirBox_KeyDown"
+                                    LostFocus="GameDirBox_LostFocus"
+                                    PlaceholderText="選擇 FFXIV 安裝資料夾" />
+                                <Button x:Name="GameDirBrowse" Grid.Column="1" Click="BrowseGameDir_Click" Content="選擇…" />
+                            </Grid>
+                        </Grid>
+                        <Grid Style="{StaticResource SettingsCardStyle}" ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" RowSpacing="8">
+                            <FontIcon Glyph="&#xE8F4;" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="預設設定檔位置" />
+                                <TextBlock
+                                    Style="{StaticResource SettingsDescriptionStyle}"
+                                    Text="沒有選設定檔時，遊戲設定（FFXIV.cfg、角色設定、聊天記錄）存放的位置。"
+                                    TextWrapping="Wrap" />
+                            </StackPanel>
+                            <Grid Grid.Row="1" Grid.Column="1" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                                <TextBox x:Name="DefaultUserDirBox" AutomationProperties.Name="預設設定檔位置" IsReadOnly="True" />
+                                <Button x:Name="DefaultUserDirBrowse" Grid.Column="1" Click="BrowseDefaultUserDir_Click" Content="選擇…" />
+                                <Button x:Name="DefaultUserDirReset" Grid.Column="2" Click="ResetDefaultUserDir_Click" Content="還原預設" />
+                            </Grid>
+                        </Grid>
+                        <Grid Style="{StaticResource SettingsCardStyle}" ColumnDefinitions="Auto,*,Auto">
+                            <FontIcon Glyph="&#xE77B;" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="設定檔" />
+                                <TextBlock
+                                    Style="{StaticResource SettingsDescriptionStyle}"
+                                    Text="每個設定檔有自己的按鍵、介面與角色設定。也可以用 --profile main 或 aetheryte://launch?profile=main 指定，這時以指定的為準。"
+                                    TextWrapping="Wrap" />
+                                <TextBlock x:Name="ProfileLinkNote" Style="{StaticResource SettingsDescriptionStyle}" Visibility="Collapsed" />
+                            </StackPanel>
+                            <!-- A menu rather than a ComboBox: it has the separator before 新增設定檔…. -->
+                            <DropDownButton
+                                x:Name="ProfileButton"
+                                Grid.Column="2"
+                                MinWidth="140"
+                                VerticalAlignment="Center"
+                                AutomationProperties.Name="設定檔">
+                                <DropDownButton.Flyout>
+                                    <MenuFlyout
+                                        x:Name="ProfileMenu"
+                                        MenuFlyoutPresenterStyle="{StaticResource MenuPresenterStyle}"
+                                        Opening="ProfileMenu_Opening"
+                                        Placement="BottomEdgeAlignedRight" />
+                                </DropDownButton.Flyout>
+                            </DropDownButton>
+                        </Grid>
+                        <Grid Style="{StaticResource SettingsCardStyle}" ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" RowSpacing="8">
+                            <FontIcon Glyph="&#xE895;" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <TextBlock VerticalAlignment="Center" Text="同步資料夾" />
+                                    <!-- How sync works is long; it lives in this button's tooltip. -->
+                                    <Button
+                                        x:Name="SyncInfo"
+                                        Width="24"
+                                        Height="24"
+                                        Padding="0"
+                                        AutomationProperties.Name="同步說明"
+                                        Background="Transparent"
+                                        BorderThickness="0">
+                                        <FontIcon FontSize="12" Glyph="&#xE946;" />
+                                    </Button>
+                                </StackPanel>
+                                <TextBlock x:Name="SyncHint" Style="{StaticResource SettingsDescriptionStyle}" />
+                            </StackPanel>
+                            <Grid Grid.Row="1" Grid.Column="1" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                                <TextBox
+                                    x:Name="SyncDirBox"
+                                    AutomationProperties.Name="同步資料夾"
+                                    IsReadOnly="True"
+                                    PlaceholderText="不同步" />
+                                <Button x:Name="SyncBrowse" Grid.Column="1" Click="BrowseSyncDir_Click" Content="選擇…" />
+                                <Button x:Name="SyncClear" Grid.Column="2" Click="ClearSyncDir_Click" Content="停用" />
+                            </Grid>
+                        </Grid>
+                    </StackPanel>
+
+                    <StackPanel x:Name="AboutPage" Spacing="4" Visibility="Collapsed">
+                        <Grid Style="{StaticResource SettingsCardStyle}" ColumnDefinitions="Auto,*">
+                            <Image x:Name="AboutIcon" Width="32" Height="32" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="Aetheryte" />
+                                <TextBlock x:Name="AboutVersion" Style="{StaticResource SettingsDescriptionStyle}" IsTextSelectionEnabled="True" />
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+        </NavigationView>
     </Grid>
 </Window>

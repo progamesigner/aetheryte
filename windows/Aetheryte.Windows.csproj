@@ -6,6 +6,7 @@
     <RootNamespace>Aetheryte.Windows</RootNamespace>
     <AssemblyName>Aetheryte</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\assets\icon\aetheryte.ico</ApplicationIcon>
     <Platforms>x64</Platforms>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
     <UseWinUI>true</UseWinUI>
@@ -25,6 +26,7 @@
 
   <ItemGroup>
     <Content Include="..\web\dist\**" Condition="Exists('..\web\dist\index.html')" Link="Assets\web\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\assets\icon\aetheryte.ico" Link="Assets\aetheryte.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\target\release\aetheryte_ffi.dll" Condition="Exists('..\target\release\aetheryte_ffi.dll')" Link="aetheryte_ffi.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
