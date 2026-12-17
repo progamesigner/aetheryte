@@ -1,18 +1,48 @@
 import { RECAPTCHA_SITE_KEY } from './constants';
 
+export type Platform = 'macos' | 'windows' | 'linux';
+export type Locale = 'zh-TW' | 'en' | 'ja';
+
 export type HostOutbound =
   | { type: 'ready'; origin: string; recaptchaLoaded: boolean }
+  | { type: 'validity'; valid: boolean; email: string }
+  | { type: 'size'; height: number }
+  | { type: 'submit_intent' }
+  | { type: 'verifying'; attempt: number }
   | {
       type: 'submit_login';
+      attempt: number;
       email: string;
       password: string;
       otp: string;
       recaptchaToken: string;
-    };
+    }
+  | {
+      type: 'submit_error';
+      attempt: number;
+      reason: 'busy' | 'locked' | 'invalid' | 'recaptcha';
+      message?: string;
+    }
+  | { type: 'open_url'; url: string };
 
 export type HostInbound =
-  | { type: 'prefill'; email?: string; password?: string; otp?: string }
+  | {
+      type: 'theme';
+      platform?: Platform;
+      scheme?: 'light' | 'dark';
+      vars?: Record<string, string>;
+    }
+  | { type: 'locale'; value: Locale }
+  | {
+      type: 'prefill';
+      email?: string;
+      password?: string;
+      otp?: string;
+      otpExpiresAt?: number;
+    }
+  | { type: 'request_submit'; attempt: number }
   | { type: 'login_result'; ok: boolean; message?: string }
+  | { type: 'lock'; value: boolean }
   | { type: 'reset' };
 
 interface GrecaptchaEnterprise {
@@ -44,6 +74,13 @@ declare global {
 export function toHex(input: string): string {
   const bytes = new TextEncoder().encode(input);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** True inside a native shell; a plain browser (vite dev) has no host to talk to. */
+export function hasHost(): boolean {
+  return Boolean(
+    window.chrome?.webview || window.webkit?.messageHandlers?.aetheryte,
+  );
 }
 
 export function postToHost(message: HostOutbound): void {
@@ -94,13 +131,15 @@ export function waitForRecaptcha(timeoutMs = 8000): Promise<boolean> {
   });
 }
 
+export class RecaptchaMissing extends Error {}
+
 export function executeRecaptchaLogin(): Promise<string> {
   return new Promise((resolve, reject) => {
     // Allow reCAPTCHA Enterprise to collect brief interaction signals before scoring.
     window.setTimeout(() => {
       const enterprise = window.grecaptcha?.enterprise;
       if (!enterprise) {
-        reject(new Error('reCAPTCHA Enterprise 尚未載入'));
+        reject(new RecaptchaMissing());
         return;
       }
       enterprise.ready(() => {

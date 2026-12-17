@@ -10,11 +10,9 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
-    "@tailwindcss/vite": "^4.3.5",
     "@tsconfig/svelte": "^5.0.9",
     "@types/bun": "latest",
     "svelte": "^5.61.0",
-    "tailwindcss": "^4.3.5",
     "vite": "^8.4.2"
   },
   "peerDependencies": {
