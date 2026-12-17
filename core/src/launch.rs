@@ -1,6 +1,9 @@
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -192,7 +195,10 @@ fn game_command(spec: &LaunchSpec) -> Result<(Command, Option<WineLayout>), Laun
             if !layout.runtime_ready(build) || !layout.prefix_ready(build) {
                 return Err(LaunchError::WineNotReady);
             }
-            (layout.command(&resolved.executable), Some(layout))
+            let mut cmd = layout.command(&resolved.executable);
+            // The game alone keeps Wine's err: lines for game.log; fixme: lines are noise.
+            cmd.env("WINEDEBUG", "fixme-all");
+            (cmd, Some(layout))
         }
         Runtime::Proton => {
             let data_dir = spec
@@ -210,16 +216,179 @@ fn game_command(spec: &LaunchSpec) -> Result<(Command, Option<WineLayout>), Laun
 }
 
 /// Runs the game to completion; returns its exit code once Wine has fully shut down.
+///
+/// Under Wine or Proton the run is logged to `<data dir>/logs/game.log` (the previous run kept as
+/// `game.prev.log`); a log that cannot be opened never stops the launch.
 pub fn run_game(spec: &LaunchSpec, on_started: &mut dyn FnMut(u32)) -> Result<i32, LaunchError> {
     let (mut cmd, layout) = game_command(spec)?;
-    let mut child = cmd.spawn().map_err(LaunchError::Spawn)?;
+    let log = match (&spec.runtime, spec.data_dir.as_deref()) {
+        (Runtime::Native, _) | (_, None) => None,
+        (_, Some(data_dir)) => GameLog::open(data_dir, spec.session_id.trim(), &cmd).ok(),
+    };
+    if log.is_some() {
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    }
+    let mut child = cmd.spawn().map_err(|err| {
+        if let Some(log) = &log {
+            log.line(&format!("spawn failed: {err}"));
+        }
+        LaunchError::Spawn(err)
+    })?;
+    let readers = log
+        .as_ref()
+        .map(|log| log.capture(&mut child))
+        .unwrap_or_default();
     on_started(child.id());
     let status = child.wait().map_err(LaunchError::Wait)?;
-    if let Some(layout) = layout {
-        // The launcher process can exit before the game window does; wait for the whole prefix.
-        layout.wait_server(std::time::Duration::from_secs(60 * 60 * 24))?;
+    // The launcher process can exit before the game window does; wait for the whole prefix.
+    let server = layout.map(|layout| layout.wait_server(Duration::from_secs(60 * 60 * 24)));
+    if let Some(log) = &log {
+        log.finish(
+            readers,
+            &status,
+            server.as_ref().and_then(|result| result.as_ref().err()),
+        );
     }
+    server.transpose()?;
     Ok(status.code().unwrap_or(-1))
+}
+
+/// One Wine or Proton game run's log; the session id is replaced wherever it would appear.
+#[derive(Clone)]
+struct GameLog {
+    file: Arc<Mutex<fs::File>>,
+    secret: String,
+}
+
+impl GameLog {
+    fn open(data_dir: &Path, secret: &str, cmd: &Command) -> std::io::Result<Self> {
+        let dir = data_dir.join("logs");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("game.log");
+        if path.exists() {
+            fs::rename(&path, dir.join("game.prev.log"))?;
+        }
+        let log = Self {
+            file: Arc::new(Mutex::new(fs::File::create(path)?)),
+            secret: secret.to_string(),
+        };
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| format!("{:?}", log.redact(&arg.to_string_lossy())))
+            .collect();
+        let mut env: Vec<String> = cmd
+            .get_envs()
+            .map(|(key, value)| {
+                let value = value.map(|v| v.to_string_lossy()).unwrap_or_default();
+                format!("{}={}", key.to_string_lossy(), log.redact(&value))
+            })
+            .collect();
+        env.sort();
+        log.line(&format!("started: {}", format_utc(unix_now())));
+        log.line(&format!(
+            "command: {:?} {}",
+            cmd.get_program(),
+            args.join(" ")
+        ));
+        if let Some(dir) = cmd.get_current_dir() {
+            log.line(&format!("cwd: {}", dir.display()));
+        }
+        log.line(&format!("env: {}", env.join(" ")));
+        log.line("--- wine output ---");
+        Ok(log)
+    }
+
+    fn redact(&self, text: &str) -> String {
+        if self.secret.is_empty() {
+            text.to_string()
+        } else {
+            text.replace(&self.secret, "<redacted>")
+        }
+    }
+
+    fn line(&self, text: &str) {
+        let text = self.redact(text);
+        if let Ok(mut file) = self.file.lock() {
+            let _ = writeln!(file, "{text}");
+        }
+    }
+
+    /// Copies the child's stdout and stderr into the log, line by line; each reader says when done.
+    fn capture(&self, child: &mut Child) -> Vec<mpsc::Receiver<()>> {
+        let streams: [Option<Box<dyn Read + Send>>; 2] = [
+            child
+                .stdout
+                .take()
+                .map(|s| Box::new(s) as Box<dyn Read + Send>),
+            child
+                .stderr
+                .take()
+                .map(|s| Box::new(s) as Box<dyn Read + Send>),
+        ];
+        streams
+            .into_iter()
+            .flatten()
+            .map(|stream| {
+                let log = self.clone();
+                let (done, finished) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream);
+                    let mut line = Vec::new();
+                    while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                        log.line(String::from_utf8_lossy(&line).trim_end());
+                        line.clear();
+                    }
+                    let _ = done.send(());
+                });
+                finished
+            })
+            .collect()
+    }
+
+    fn finish(
+        &self,
+        readers: Vec<mpsc::Receiver<()>>,
+        status: &ExitStatus,
+        server: Option<&WineError>,
+    ) {
+        // A Wine helper can hold the pipes after the game; the log is not worth blocking on.
+        for finished in readers {
+            let _ = finished.recv_timeout(Duration::from_secs(2));
+        }
+        if let Some(err) = server {
+            self.line(&format!("wineserver: {err}"));
+        }
+        self.line(&format!(
+            "--- ended: {} ({status}) ---",
+            format_utc(unix_now())
+        ));
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// `YYYY-MM-DDThh:mm:ssZ`, using Howard Hinnant's days-to-civil conversion.
+fn format_utc(secs: u64) -> String {
+    let (days, time) = (secs / 86_400, secs % 86_400);
+    let z = i64::try_from(days).unwrap_or(0) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        time / 3_600,
+        time % 3_600 / 60,
+        time % 60
+    )
 }
 
 #[cfg(test)]
@@ -276,6 +445,135 @@ mod tests {
     fn formats_wine_user_path_with_z_drive() {
         let formatted = format_user_path(Path::new("/Users/me/ffxivConfig"), true).unwrap();
         assert_eq!(formatted, r"Z:\Users\me\ffxivConfig");
+    }
+
+    /// A data folder whose Wine runtime is the given script and whose wineserver exits at once.
+    #[cfg(unix)]
+    fn fake_wine(directory: &Path, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let build = crate::wine::WineBuild::for_arch(crate::runtime::MacArch::X86_64Rosetta);
+        let data = directory.join("data");
+        let root = data.join("wine");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(root.join(build.windows_dir)).unwrap();
+        fs::write(root.join(build.windows_dir).join("ntdll.dll"), "").unwrap();
+        fs::write(root.join(".aetheryte-runtime"), build.archive).unwrap();
+        for (name, body) in [("wine", script), ("wineserver", "#!/bin/sh\nexit 0\n")] {
+            let path = root.join("bin").join(name);
+            fs::write(&path, body).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let prefix = data.join("wineprefix");
+        fs::create_dir_all(prefix.join("drive_c/windows/system32")).unwrap();
+        fs::write(prefix.join(".aetheryte-prefix"), build.archive).unwrap();
+        data
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn logs_wine_output_and_exit_code_without_the_session_id() {
+        let directory = tempfile::tempdir().unwrap();
+        // Echoing its arguments puts the session id in Wine's own output, which must not leak either.
+        let data = fake_wine(
+            directory.path(),
+            "#!/bin/sh\necho \"err:fake:boom $*\" >&2\necho out-line\nexit 3\n",
+        );
+        let game_dir = directory.path().join("game dir");
+        fs::create_dir_all(game_dir.join("game")).unwrap();
+        fs::write(game_dir.join("game/ffxiv_dx11.exe"), "").unwrap();
+        let spec = LaunchSpec {
+            region: Region::Taiwan,
+            game_dir,
+            user_path: None,
+            session_id: "SECRET-SID-123".into(),
+            runtime: Runtime::WineMac {
+                arch: crate::runtime::MacArch::X86_64Rosetta,
+            },
+            data_dir: Some(data.clone()),
+        };
+        let mut started = None;
+        assert_eq!(run_game(&spec, &mut |pid| started = Some(pid)).unwrap(), 3);
+        assert!(started.is_some());
+
+        let log = fs::read_to_string(data.join("logs/game.log")).unwrap();
+        for expected in [
+            "started: ",
+            "ffxiv_dx11.exe",
+            "DEV.TestSID=<redacted>",
+            "WINEDEBUG=fixme-all",
+            "WINEPREFIX=",
+            "err:fake:boom",
+            "out-line",
+            "exit status: 3",
+        ] {
+            assert!(log.contains(expected), "missing {expected:?} in:\n{log}");
+        }
+        assert!(!log.contains("SECRET-SID-123"), "session id leaked:\n{log}");
+        assert!(!data.join("logs/game.prev.log").exists());
+
+        run_game(&spec, &mut |_| {}).unwrap();
+        let previous = fs::read_to_string(data.join("logs/game.prev.log")).unwrap();
+        assert!(previous.contains("exit status: 3"));
+        assert_eq!(
+            previous.matches("started: ").count(),
+            1,
+            "each launch starts a new log"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn logs_proton_output_and_exit_code_without_the_session_id() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let layout = crate::proton::tests::installed(directory.path());
+        // umu-run echoes its arguments, so the session id reaches the output as well.
+        let umu = layout.umu.join("umu-run");
+        let script = "#!/bin/sh\necho \"err:fake:boom $*\" >&2\necho out-line\nexit 3\n";
+        fs::write(&umu, script).unwrap();
+        fs::set_permissions(&umu, fs::Permissions::from_mode(0o755)).unwrap();
+        let game_dir = directory.path().join("game dir");
+        fs::create_dir_all(game_dir.join("game")).unwrap();
+        fs::write(game_dir.join("game/ffxiv_dx11.exe"), "").unwrap();
+        let data = directory.path().to_path_buf();
+        let spec = LaunchSpec {
+            region: Region::Taiwan,
+            game_dir,
+            user_path: Some(directory.path().join("settings")),
+            session_id: "SECRET-SID-123".into(),
+            runtime: Runtime::Proton,
+            data_dir: Some(data.clone()),
+        };
+        let mut started = None;
+        assert_eq!(run_game(&spec, &mut |pid| started = Some(pid)).unwrap(), 3);
+        assert!(started.is_some());
+
+        let log = fs::read_to_string(data.join("logs/game.log")).unwrap();
+        for expected in [
+            "started: ",
+            "umu-run",
+            "ffxiv_dx11.exe",
+            "DEV.TestSID=<redacted>",
+            "PROTONPATH=",
+            "cwd: ",
+            "err:fake:boom",
+            "out-line",
+            "exit status: 3",
+        ] {
+            assert!(log.contains(expected), "missing {expected:?} in:\n{log}");
+        }
+        assert!(!log.contains("SECRET-SID-123"), "session id leaked:\n{log}");
+
+        run_game(&spec, &mut |_| {}).unwrap();
+        let previous = fs::read_to_string(data.join("logs/game.prev.log")).unwrap();
+        assert!(previous.contains("exit status: 3"));
+    }
+
+    #[test]
+    fn formats_utc_timestamps() {
+        assert_eq!(format_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_utc(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(format_utc(1_797_442_925), "2026-12-16T17:42:05Z");
     }
 
     #[test]

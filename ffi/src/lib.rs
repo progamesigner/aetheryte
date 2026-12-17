@@ -3,6 +3,7 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::Mutex;
 
 use aetheryte_core::auth::{self, LoginCredentials};
+use aetheryte_core::feeds;
 use aetheryte_core::launch::{self, LaunchSpec};
 use aetheryte_core::machine::StateMachine;
 use aetheryte_core::patch::{self, PatchRequest};
@@ -331,6 +332,50 @@ pub unsafe extern "C" fn aetheryte_default_game_dir_json(
     into_c_string(payload.to_string())
 }
 
+fn feed_reply<T: serde::Serialize>(
+    request_json: *const c_char,
+    fetch: impl FnOnce(Region) -> Result<T, feeds::FeedError>,
+) -> *mut c_char {
+    let payload = match parse_request::<RegionRequest>(request_json) {
+        Ok(req) => match fetch(req.region) {
+            Ok(result) => json!({ "ok": true, "result": result }),
+            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+        },
+        Err(err) => json!({ "ok": false, "error": err }),
+    };
+    into_c_string(payload.to_string())
+}
+
+/// World status list; blocks on the network.
+///
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aetheryte_worlds_json(request_json: *const c_char) -> *mut c_char {
+    feed_reply(request_json, feeds::fetch_worlds)
+}
+
+/// Launcher banners and news; blocks on the network.
+///
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aetheryte_news_json(request_json: *const c_char) -> *mut c_char {
+    feed_reply(request_json, feeds::fetch_news)
+}
+
+/// Official site links: `{"ok":true,"result":{...}|null}`; no network access.
+///
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aetheryte_region_links_json(request_json: *const c_char) -> *mut c_char {
+    feed_reply(request_json, |region| Ok(feeds::region_links(region)))
+}
+
 /// Downloads and applies every pending patch; blocks until done, emitting progress events.
 ///
 /// # Safety
@@ -523,6 +568,39 @@ mod tests {
         let default_dir = default_dir["result"].as_str().unwrap();
         assert!(default_dir.ends_with("FINAL FANTASY XIV TC"));
         assert_eq!(no_default["result"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn feed_calls_reject_other_regions_without_the_network() {
+        let call = |f: unsafe extern "C" fn(*const c_char) -> *mut c_char, req: &str| {
+            let req = CString::new(req).unwrap();
+            take(unsafe { f(req.as_ptr()) })
+        };
+        let global = r#"{"region":"global"}"#;
+        let worlds = call(aetheryte_worlds_json, global);
+        let news = call(aetheryte_news_json, global);
+        let none = call(aetheryte_region_links_json, global);
+        let links = call(aetheryte_region_links_json, "{}");
+        let bad = take(unsafe { aetheryte_worlds_json(std::ptr::null()) });
+
+        assert_eq!(worlds["ok"], false);
+        assert_eq!(worlds["error"], "unsupported region");
+        assert_eq!(news["error"], "unsupported region");
+        assert_eq!(none["ok"], true);
+        assert_eq!(none["result"], Value::Null);
+        assert!(
+            links["result"]["upgrade"]
+                .as_str()
+                .unwrap()
+                .ends_with("suid=launcher")
+        );
+        assert!(
+            links["result"]["news"]
+                .as_str()
+                .unwrap()
+                .ends_with("/web/news/")
+        );
+        assert_eq!(bad["ok"], false);
     }
 
     #[test]

@@ -35,6 +35,13 @@ char *aetheryte_default_game_dir_json(const char *request_json);
 /* Install replies {"ok":true}; its progress events carry "stage": checking|downloading|applying. */
 char *aetheryte_patch_check_json(const char *request_json);
 char *aetheryte_patch_install_json(const char *request_json, AetheryteEventFn on_progress, void *context);
+/* Feeds take {"region"?} and reply {"ok":true,"result":...} or {"ok":false,"error":...}. */
+/* worlds: [{"name","status","can_create"}]; status 0 maintenance, 1 normal, 2 special, 3 preferred, 4 congested. */
+char *aetheryte_worlds_json(const char *request_json);
+/* news: {"banners":[{"image","link"}],"items":[{"title","date","category":"event|update|maint|other","link","pinned"}]}. */
+char *aetheryte_news_json(const char *request_json);
+/* region links: {"member","store","upgrade","news"}, or a null result for unsupported regions; no network. */
+char *aetheryte_region_links_json(const char *request_json);
 void aetheryte_free_string(char *ptr);
 
 #ifdef __cplusplus
