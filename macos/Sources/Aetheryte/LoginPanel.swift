@@ -1,0 +1,484 @@
+import AetheryteKit
+import AppKit
+import SwiftUI
+
+/// Account menu, login fields or progress, version line, then Launch and its ⋯ menu.
+struct LoginPanel: View {
+    @ObservedObject var controller: LaunchController
+    let hideLauncher: () -> Void
+    @State private var webHeight: CGFloat = 118
+    @State private var submitAttempt: Int?
+    @State private var settingsFolderMissing = false
+
+    var body: some View {
+        VStack(spacing: 12) {
+            AccountMenu(email: controller.accountEmail)
+            if case .conflict(let files, _) = controller.phase {
+                ConflictView(files: files) { controller.resolve($0) }
+            } else {
+                form
+                PhaseView(controller: controller)
+                if controller.showsVersionLine {
+                    VersionLine(controller: controller)
+                }
+                actions
+            }
+        }
+        .padding(16)
+        .frame(maxHeight: .infinity)
+        .alert("找不到遊戲設定資料夾", isPresented: $settingsFolderMissing) {} message: {
+            Text("遊戲第一次執行後才會建立這個資料夾。\n\(controller.gameSettingsFolder.path)")
+        }
+        .onChange(of: announcement) { _, text in
+            if let text { AccessibilityNotification.Announcement(text).post() }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: Theme.cardRadius)
+                .fill(Color(nsColor: .quaternarySystemFill))
+                .stroke(Color(nsColor: .separatorColor)))
+    }
+
+    /// What VoiceOver hears when the panel changes state; progress values stay on the bar itself.
+    private var announcement: String? {
+        switch controller.phase {
+        case .checkingRuntime: "正在檢查執行環境"
+        case .installingRuntime: "正在下載 Wine"
+        case .checkingUpdate: "正在確認遊戲版本"
+        case .awaitingInstall: "這個資料夾還沒有安裝遊戲"
+        case .patching: "正在更新遊戲"
+        case .syncing: "正在同步角色設定"
+        case .loggingIn: "登入伺服器…"
+        case .gameRunning(pid: nil): "正在啟動遊戲…"
+        case .gameRunning: "遊戲執行中"
+        case .conflict: "角色設定有衝突，請選擇要保留的版本"
+        case .failed(let message): message
+        case .ready:
+            switch controller.loginStage {
+            case .requested?, .verifying?: "安全驗證…"
+            case .signingIn?: "登入伺服器…"
+            case .failed?: nil  // the page's role="alert" line reads it
+            case nil: "準備就緒，請登入"
+            }
+        }
+    }
+
+    /// The page stays loaded in every phase so the typed email survives; it only collapses.
+    @ViewBuilder
+    private var form: some View {
+        let visible = controller.phase == .ready || controller.phase == .loggingIn
+            || controller.phase == .gameRunning(pid: nil)
+        if let webRoot = Bundle.main.resourceURL?.appendingPathComponent("web") {
+            LoginWebView(
+                controller: controller, webRoot: webRoot, locked: controller.fieldsLocked,
+                submitAttempt: submitAttempt, height: $webHeight, onSubmitIntent: launch)
+                .frame(height: visible ? webHeight : 0)
+                // The page pads 3 px for the focus ring; this lines its fields up with the panel.
+                .padding(.horizontal, -3)
+                .opacity(visible ? (controller.loginBusy ? 0.55 : 1) : 0)
+                .allowsHitTesting(visible)
+                .accessibilityHidden(!visible)
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 6) {
+            primaryButton
+            Menu {
+                Button("打開遊戲資料夾") { reveal(URL(fileURLWithPath: controller.gameDir)) }
+                    .disabled(controller.gameDir.isEmpty)
+                Button("打開遊戲設定資料夾") { openSettingsFolder() }
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("更多啟動選項")
+            .accessibilityLabel("更多啟動選項")
+            .modifier(PanelButton(prominent: false))
+        }
+    }
+
+    private var primaryButton: some View {
+        let action = controller.primaryAction
+        // Every role shares the Launch button's style; only the label and enabled state change.
+        return Button(action: primary) {
+            Text(label(action)).fontWeight(.semibold).frame(maxWidth: .infinity)
+        }
+        .disabled(!controller.primaryEnabled)
+        .keyboardShortcut(action == .launch ? .defaultAction : nil)
+        .modifier(PanelButton(prominent: true))
+    }
+
+    private func label(_ action: LaunchController.PrimaryAction) -> String {
+        switch action {
+        case .preparing: "準備中…"
+        case .checking: "檢查中…"
+        case .install(let resume): resume ? "繼續安裝遊戲" : "安裝遊戲"
+        case .pausePatch: "暫停修補"
+        case .launch: "啟動遊戲"
+        case .loggingIn: "啟動遊戲"  // disabled; the version line says what is happening
+        case .hideLauncher: "隱藏啟動器"
+        case .syncing: "同步中…"
+        case .retry: "重試"
+        case .none: ""
+        }
+    }
+
+    private func primary() {
+        switch controller.primaryAction {
+        case .launch: launch()
+        case .install: controller.installGame()
+        case .hideLauncher: hideLauncher()
+        case .retry: controller.retry()
+        default: break
+        }
+    }
+
+    /// Asks the page to validate and submit; it marks bad fields itself.
+    private func launch() {
+        guard let attempt = controller.requestLogin() else { return }
+        submitAttempt = attempt
+    }
+
+    /// Opens the game's settings folder as it is; a missing one is reported, never created.
+    private func openSettingsFolder() {
+        let folder = controller.gameSettingsFolder
+        if FileManager.default.fileExists(atPath: folder.path) {
+            NSWorkspace.shared.open(folder)
+        } else {
+            settingsFolderMissing = true
+        }
+    }
+
+    /// Opens the folder, or the nearest parent that exists.
+    private func reveal(_ url: URL) {
+        var folder = url
+        while !FileManager.default.fileExists(atPath: folder.path), folder.pathComponents.count > 1 {
+            folder.deleteLastPathComponent()
+        }
+        NSWorkspace.shared.open(folder)
+    }
+}
+
+/// `.borderedProminent` on macOS 15, Liquid Glass on macOS 26; one rounded shape for every role.
+private struct PanelButton: ViewModifier {
+    let prominent: Bool
+
+    func body(content: Content) -> some View {
+        shaped(content).buttonBorderShape(.roundedRectangle(radius: Theme.glass ? 10 : 6))
+    }
+
+    @ViewBuilder
+    private func shaped(_ content: Content) -> some View {
+        if #available(macOS 26, *) {
+            if prominent {
+                content.buttonStyle(.glassProminent).controlSize(.extraLarge)
+            } else {
+                content.buttonStyle(.glass).controlSize(.extraLarge)
+            }
+        } else if prominent {
+            content.buttonStyle(.borderedProminent).controlSize(.extraLarge)
+        } else {
+            content.buttonStyle(.bordered).controlSize(.extraLarge)
+        }
+    }
+}
+
+/// A single account for now; managing several arrives with saved accounts.
+private struct AccountMenu: View {
+    let email: String
+
+    var body: some View {
+        Menu {
+            Toggle(email.isEmpty ? "目前的帳號" : email, isOn: .constant(true))
+            Divider()
+            Button("管理帳號…") {}.disabled(true)
+        } label: {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle().fill(Theme.avatar)
+                    if let initial = email.first {
+                        Text(String(initial).uppercased()).font(.system(size: 13, weight: .semibold))
+                    } else {
+                        Image(systemName: "person.fill").font(.system(size: 14))
+                    }
+                }
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(email.isEmpty ? "尚未輸入帳號" : email)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text("台灣").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .accessibilityLabel("帳號")
+    }
+}
+
+/// Progress, running time or failure, vertically centred where the fields would be.
+private struct PhaseView: View {
+    @ObservedObject var controller: LaunchController
+
+    var body: some View {
+        switch controller.phase {
+        case .ready, .loggingIn, .gameRunning(pid: nil):
+            VStack {
+                LoginStatus(controller: controller)
+                Spacer(minLength: 0)
+            }
+            .frame(maxHeight: .infinity)
+        case .checkingRuntime:
+            ProgressBlock(title: "正在檢查執行環境…")
+        case .installingRuntime:
+            let p = controller.progress
+            ProgressBlock(
+                title: runtimeStage(p?.stage), done: p?.downloaded, total: p?.total)
+        case .checkingUpdate:
+            ProgressBlock(title: "正在確認遊戲版本…")
+        case .patching:
+            let p = controller.patchProgress
+            ProgressBlock(
+                title: patchTitle(p), done: p?.downloaded, total: p?.total,
+                speed: p?.bytesPerSecond, eta: p?.etaSeconds)
+        case .syncing:
+            ProgressBlock(title: "正在同步角色設定…")
+        case .awaitingInstall(let offer):
+            CenteredMessage(
+                icon: "arrow.down.circle", color: .accentColor,
+                text: "\(controller.gameDir) 還沒有安裝遊戲。\(offer.resume ? "繼續安裝" : "安裝")需要下載 \(sizeText(offer.downloadBytes))，安裝後約佔 \(sizeText(offer.installedBytes))。")
+        case .gameRunning(let pid):
+            RunningView(pid: pid, startedAt: controller.gameStartedAt, email: controller.accountEmail)
+        case .failed(let message):
+            CenteredMessage(icon: "exclamationmark.triangle.fill", color: .orange, text: message)
+        case .conflict:
+            EmptyView()
+        }
+    }
+
+    private func runtimeStage(_ stage: String?) -> String {
+        switch stage {
+        case "extracting": "正在解壓縮 Wine…"
+        case "booting_prefix": "正在建立 Wine 環境…"
+        default: "正在下載 Wine（只需一次）"
+        }
+    }
+
+    private func patchTitle(_ p: PatchProgress?) -> String {
+        guard let p, let index = p.index, let count = p.count else { return "正在更新遊戲" }
+        let verb = p.stage == "applying" ? "正在套用更新" : "正在更新遊戲"
+        return "\(verb) · 修補檔 \(index + 1) / \(count)"
+    }
+}
+
+/// 安全驗證 → 登入伺服器, and reCAPTCHA load failures, under the fields.
+private struct LoginStatus: View {
+    @ObservedObject var controller: LaunchController
+
+    var body: some View {
+        // Progress goes on the version line and failures on the page; only this notice stays here.
+        if controller.loginStage == nil, controller.recaptchaLoaded == false {
+            Label("無法載入安全驗證，請確認網路連線後重新開啟 Aetheryte", systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .font(.caption)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private struct ProgressBlock: View {
+    let title: String
+    var done: Int64?
+    var total: Int64?
+    var speed: Int64?
+    var eta: Int64?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.system(size: 13, weight: .semibold))
+            if let done, let total, total > 0 {
+                ProgressView(value: Double(done), total: Double(total))
+                HStack {
+                    Text("\(Int(Double(done) * 100 / Double(total)))% · \(sizeText(done)) / \(sizeText(total))")
+                    Spacer()
+                    Text(rate)
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            } else {
+                ProgressView().progressViewStyle(.linear)
+            }
+        }
+        .frame(maxHeight: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var rate: String {
+        var parts: [String] = []
+        if let speed, speed > 0 { parts.append("\(sizeText(speed))/s") }
+        if let eta { parts.append(eta < 60 ? "剩餘不到 1 分鐘" : "剩餘約 \(durationText(eta))") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+private struct CenteredMessage: View {
+    let icon: String
+    let color: Color
+    let text: String
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon).font(.system(size: 28)).foregroundStyle(color)
+            Text(text)
+                .font(.system(size: 13))
+                .multilineTextAlignment(.center)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct RunningView: View {
+    let pid: UInt32?
+    let startedAt: Date?
+    let email: String
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Image(systemName: "gamecontroller.fill")
+                .font(.system(size: 22))
+                .foregroundStyle(.green)
+                .frame(width: 56, height: 56)
+                .background(Circle().fill(Color.green.opacity(0.16)))
+                .padding(.bottom, 8)
+            Text(pid == nil ? "正在啟動遊戲…" : "遊戲執行中").font(.system(size: 13, weight: .semibold))
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Text(elapsed(context.date))
+                    .font(.system(size: 26, weight: .semibold).monospacedDigit())
+            }
+            if let pid {
+                Text([email, "PID \(String(pid))"].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Text("遊戲結束後 Aetheryte 會自動關閉")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.top, 6)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func elapsed(_ now: Date) -> String {
+        let secs = max(0, Int(now.timeIntervalSince(startedAt ?? now)))
+        return String(format: "%02d:%02d:%02d", secs / 3600, secs / 60 % 60, secs % 60)
+    }
+}
+
+/// 遊戲 x · 已是最新, or 遊戲 a → b while an update is due; the launcher version is in Settings.
+private struct VersionLine: View {
+    @ObservedObject var controller: LaunchController
+
+    var body: some View {
+        Group {
+            if let progress = controller.launchProgress {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text(progress)
+                }
+            } else if let current = controller.gameVersion, let target = controller.targetVersion {
+                Text("遊戲 \(current) → \(target)")
+            } else if let version = controller.gameVersion {
+                Text("遊戲 \(version) · 已是最新")
+            }
+        }
+        .font(.caption.monospacedDigit())
+        .foregroundStyle(.secondary)
+        .help("啟動器版本在「設定 › 關於」")
+    }
+}
+
+/// One row per differing file; a file changed on only one side starts on that side.
+private struct ConflictView: View {
+    let files: [ConflictFile]
+    let apply: ([String: SyncSide]) -> Void
+    @State private var choices: [String: SyncSide]
+
+    init(files: [ConflictFile], apply: @escaping ([String: SyncSide]) -> Void) {
+        self.files = files
+        self.apply = apply
+        var initial: [String: SyncSide] = [:]
+        for file in files where file.localChanged != file.remoteChanged {
+            initial[file.path] = file.localChanged ? .local : .remote
+        }
+        _choices = State(initialValue: initial)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("兩邊都改過角色設定，請逐一選擇要保留的版本", systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .symbolRenderingMode(.multicolor)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(files, id: \.path) { file in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(file.path).lineLimit(1).truncationMode(.head)
+                            Text(change(file)).font(.caption).foregroundStyle(.secondary)
+                            Picker("", selection: binding(file.path)) {
+                                Text("這台電腦").tag(SyncSide?.some(.local))
+                                Text("同步資料夾").tag(SyncSide?.some(.remote))
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                        }
+                        Divider()
+                    }
+                }
+            }
+            Button("套用") { apply(choices) }
+                .keyboardShortcut(.defaultAction)
+                .disabled(files.contains { choices[$0.path] == nil })
+                .frame(maxWidth: .infinity)
+                .modifier(PanelButton(prominent: true))
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private func binding(_ path: String) -> Binding<SyncSide?> {
+        Binding(get: { choices[path] }, set: { choices[path] = $0 })
+    }
+
+    private func change(_ file: ConflictFile) -> String {
+        switch (file.localChanged, file.remoteChanged) {
+        case (true, true): "兩邊都改過"
+        case (true, false): file.local == nil ? "這台電腦刪除了" : "這台電腦改過"
+        default: file.remote == nil ? "其他電腦刪除了" : "其他電腦改過"
+        }
+    }
+}
+
+/// GB above one GiB, else MB, in binary units like the Windows and Linux apps.
+func sizeText(_ bytes: Int64) -> String {
+    let value = Double(bytes)
+    return value >= 1_073_741_824
+        ? String(format: "%.1f GB", value / 1_073_741_824)
+        : String(format: "%.1f MB", value / 1_048_576)
+}
+
+func durationText(_ seconds: Int64) -> String {
+    switch seconds {
+    case ..<60: "不到 1 分鐘"
+    case ..<3600: "\((seconds + 59) / 60) 分鐘"
+    default: "\(seconds / 3600) 小時 \(seconds % 3600 / 60) 分"
+    }
+}

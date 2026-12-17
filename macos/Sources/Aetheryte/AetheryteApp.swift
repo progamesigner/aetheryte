@@ -6,7 +6,9 @@ import UserNotifications
 @main
 struct AetheryteApp: App {
     @StateObject private var controller: LaunchController
+    @StateObject private var feeds: FeedsModel
     @StateObject private var session = SessionWindow()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -24,44 +26,149 @@ struct AetheryteApp: App {
             machine: Host.current().localizedName ?? ProcessInfo.processInfo.hostName)
         let session = SessionWindow()
         controller.onFinished = { NSApp.terminate(nil) }
+        AppDelegate.gameSessionActive = { controller.gameSessionActive }
+        AppDelegate.showLauncher = { session.show() }
         controller.onAttention = { message in
             session.show()
             Notifier.post(message)
         }
         controller.start(arguments: Array(CommandLine.arguments.dropFirst()))
         _controller = StateObject(wrappedValue: controller)
+        _feeds = StateObject(wrappedValue: FeedsModel(core: core))
         _session = StateObject(wrappedValue: session)
+    }
+
+    /// The monochrome crystal (assets/icon/aetheryte-symbolic.svg) as a template image.
+    static let menuBarIcon: NSImage? = {
+        guard let url = Bundle.main.url(forResource: "MenuBarIcon", withExtension: "svg"),
+              let svg = NSImage(contentsOf: url) else { return nil }
+        return templateBitmap(of: svg, points: 18)
+    }()
+
+    /// Bitmaps at 1x and 2x: a status button may draw an SVG-backed image as nothing.
+    static func templateBitmap(of source: NSImage, points: Int) -> NSImage? {
+        let size = NSSize(width: points, height: points)
+        let image = NSImage(size: size)
+        for scale in [1, 2] {
+            guard let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: points * scale, pixelsHigh: points * scale,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+                let context = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+            rep.size = size
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            // The bitmap context draws in pixels; points scale up to fill the 2x bitmap.
+            context.cgContext.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+            source.draw(in: NSRect(origin: .zero, size: size))
+            NSGraphicsContext.restoreGraphicsState()
+            image.addRepresentation(rep)
+        }
+        image.isTemplate = true
+        return image
     }
 
     var body: some Scene {
         Window("Aetheryte", id: "main") {
-            ContentView(controller: controller)
-                .frame(minWidth: 420, idealWidth: 460, minHeight: 560, idealHeight: 620)
-                .background(WindowReader { session.window = $0 })
+            MainView(controller: controller, feeds: feeds) { session.hide() }
+                .frame(minWidth: 960, minHeight: 760)
+                .background(WindowReader { window in
+                    session.window = window
+                    if let window { session.place(window) }
+                })
                 .onOpenURL { url in controller.start(arguments: [url.absoluteString]) }
-                .onChange(of: controller.phase) { _, phase in
-                    if case .gameRunning = phase { session.hide() }
+                .onChange(of: controller.gameProcessStarted) { _, started in
+                    if started { session.hide() }
                 }
         }
-        .windowResizability(.contentSize)
+        .defaultSize(width: 1200, height: 860)
+        .windowResizability(.contentMinSize)
 
-        MenuBarExtra("Aetheryte", systemImage: "gamecontroller", isInserted: Binding(get: { session.hidden }, set: { if session.hidden != $0 { session.hidden = $0 } })) {
-            Text(session.hidden && controller.phase == .syncing ? "正在同步角色設定…" : "遊戲執行中")
-            Button("顯示 Aetheryte") { session.show() }
+        Settings {
+            SettingsView(controller: controller)
+        }
+
+        // Always inserted: SwiftUI saved an item it removed at launch as hidden by the user.
+        MenuBarExtra {
+            let menu = StatusMenuModel(
+                gameSession: controller.gameSessionActive, syncing: controller.phase == .syncing,
+                windowShown: !session.hidden)
+            if let status = menu.status {
+                Text(status)
+            }
+            Button(menu.toggle) { session.hidden ? session.show() : session.hide() }
+            Divider()
+            Button("結束 Aetheryte") { NSApp.terminate(nil) }
+                .keyboardShortcut("q")
+        } label: {
+            if let crystal = Self.menuBarIcon {
+                Image(nsImage: crystal).accessibilityLabel("Aetheryte")
+            } else {
+                Label("Aetheryte", systemImage: "gamecontroller")
+            }
         }
     }
 }
 
-/// While the game runs the launcher lives in the menu bar only, without a window or Dock icon.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Set by the app: a game runs or its settings still wait for their push.
+    @MainActor static var gameSessionActive: () -> Bool = { false }
+    @MainActor static var showLauncher: () -> Void = {}
+
+    /// Opening Aetheryte again (Finder, Dock, Spotlight) brings the launcher window back to the front.
+    @MainActor
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        Self.showLauncher()
+        return false
+    }
+
+    /// Closing the main window quits through CloseGuard; the window hidden for the game and the
+    /// Settings window closing on their own never do.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    /// Quitting during a game session drops this run's settings push, so it asks first.
+    @MainActor
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard Self.gameSessionActive() else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "遊戲仍在執行，要結束 Aetheryte 嗎？"
+        alert.informativeText = "結束後不會同步這次的設定。"
+        alert.addButton(withTitle: "結束")
+        alert.addButton(withTitle: "取消")
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+    }
+}
+
+/// The launcher window: hidden, the launcher lives in the menu bar only, without a Dock icon.
 @MainActor
 final class SessionWindow: ObservableObject {
     @Published var hidden = false
-    weak var window: NSWindow?
+    weak var window: NSWindow? {
+        didSet { if let window, window !== oldValue { closeGuard.install(on: window) } }
+    }
+    /// Closing the main window quits, through the quit confirmation during a game session.
+    private let closeGuard = CloseGuard()
 
     func hide() {
-        window?.orderOut(nil)
         NSApp.setActivationPolicy(.accessory)
         hidden = true
+        window?.orderOut(nil)
+    }
+
+    /// Every launch opens centred on the display under the pointer; only the size is remembered.
+    func place(_ window: NSWindow) {
+        let pointer = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(pointer, $0.frame, false) })
+            ?? NSScreen.screens.first else { return }
+        let area = screen.visibleFrame
+        var frame = window.frame
+        frame.size.width = min(frame.width, area.width)
+        frame.size.height = min(frame.height, area.height)
+        frame.origin = NSPoint(x: area.midX - frame.width / 2, y: area.midY - frame.height / 2)
+        window.setFrame(frame, display: true)
     }
 
     func show() {
@@ -69,6 +176,32 @@ final class SessionWindow: ObservableObject {
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate()
         hidden = false
+    }
+}
+
+/// Sits in front of SwiftUI's window delegate to turn a close into a quit; forwards everything else.
+@MainActor
+private final class CloseGuard: NSObject, NSWindowDelegate {
+    private weak var original: NSWindowDelegate?
+
+    func install(on window: NSWindow) {
+        guard window.delegate !== self else { return }
+        original = window.delegate
+        window.delegate = self
+    }
+
+    /// Quitting closes the window; 取消 in the quit confirmation keeps it open.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        NSApp.terminate(nil)
+        return false
+    }
+
+    override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || (original?.responds(to: selector) ?? false)
+    }
+
+    override func forwardingTarget(for selector: Selector!) -> Any? {
+        original?.responds(to: selector) == true ? original : super.forwardingTarget(for: selector)
     }
 }
 
@@ -94,248 +227,6 @@ private enum Notifier {
             content.title = "Aetheryte"
             content.body = message
             center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
-        }
-    }
-}
-
-struct ContentView: View {
-    @ObservedObject var controller: LaunchController
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Form {
-                Section("遊戲") {
-                    LabeledContent("遊戲目錄") {
-                        FolderField(path: controller.gameDir, placeholder: "尚未選擇") {
-                            pickFolder("選擇包含 game 資料夾的 FINAL FANTASY XIV 目錄") { controller.gameDir = $0 }
-                        }
-                    }
-                    Picker("執行環境", selection: $controller.arch) {
-                        Text("x86_64（Rosetta）").tag(MacArch.x86_64Rosetta)
-                        Text("ARM64EC + FEX（實驗性）").tag(MacArch.arm64Fex)
-                    }
-                }
-                Section {
-                    LabeledContent("同步資料夾") {
-                        FolderField(path: controller.syncDir, placeholder: "不同步") {
-                            pickFolder("選擇 iCloud Drive、Dropbox 等會在電腦之間同步的資料夾") {
-                                controller.syncDir = $0
-                            }
-                        }
-                    }
-                } header: {
-                    Text("角色設定同步")
-                } footer: {
-                    Text(syncFooter).font(.caption).foregroundStyle(.secondary)
-                }
-                Section {
-                    StatusRow(controller: controller)
-                }
-            }
-            .formStyle(.grouped)
-            .scrollDisabled(true)
-            .fixedSize(horizontal: false, vertical: true)
-            .disabled(!controller.canChangeSettings)
-
-            if case .conflict(let files, _) = controller.phase {
-                ConflictView(files: files) { controller.resolve($0) }
-            } else if let webRoot = Bundle.main.resourceURL?.appendingPathComponent("web") {
-                LoginWebView(controller: controller, webRoot: webRoot)
-                    .disabled(!controller.canLogin)
-                    .opacity(controller.canLogin ? 1 : 0.5)
-            }
-        }
-    }
-
-    private var syncFooter: String {
-        guard let profile = controller.profile else {
-            return "只有指定 profile 時才同步，例如 --profile main 或 aetheryte://launch?profile=main。"
-        }
-        return controller.syncDir.isEmpty
-            ? "Profile「\(profile)」：選擇同步資料夾後，遊戲啟動前取回、結束後上傳。"
-            : "Profile「\(profile)」：遊戲啟動前取回、結束後上傳。FFXIV.cfg 等本機設定不同步。"
-    }
-
-    private func pickFolder(_ message: String, _ chosen: (String) -> Void) {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.message = message
-        if panel.runModal() == .OK, let url = panel.url {
-            chosen(url.path)
-        }
-    }
-}
-
-private struct FolderField: View {
-    let path: String
-    let placeholder: String
-    let choose: () -> Void
-
-    var body: some View {
-        HStack {
-            Text(path.isEmpty ? placeholder : path)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .foregroundStyle(path.isEmpty ? .secondary : .primary)
-            Button("選擇…", action: choose)
-        }
-    }
-}
-
-/// One row per differing file; a file changed on only one side starts on that side.
-private struct ConflictView: View {
-    let files: [ConflictFile]
-    let apply: ([String: SyncSide]) -> Void
-    @State private var choices: [String: SyncSide]
-
-    init(files: [ConflictFile], apply: @escaping ([String: SyncSide]) -> Void) {
-        self.files = files
-        self.apply = apply
-        var initial: [String: SyncSide] = [:]
-        for file in files where file.localChanged != file.remoteChanged {
-            initial[file.path] = file.localChanged ? .local : .remote
-        }
-        _choices = State(initialValue: initial)
-    }
-
-    var body: some View {
-        Form {
-            Section {
-                ForEach(files, id: \.path) { file in
-                    LabeledContent {
-                        Picker("", selection: binding(file.path)) {
-                            Text("這台電腦").tag(SyncSide?.some(.local))
-                            Text("同步資料夾").tag(SyncSide?.some(.remote))
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .fixedSize()
-                    } label: {
-                        Text(file.path).lineLimit(1).truncationMode(.head)
-                        Text(change(file)).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            } header: {
-                Text("兩邊都改過角色設定，請逐一選擇要保留的版本")
-            }
-            Button("套用") { apply(choices) }
-                .keyboardShortcut(.defaultAction)
-                .disabled(files.contains { choices[$0.path] == nil })
-        }
-        .formStyle(.grouped)
-    }
-
-    private func binding(_ path: String) -> Binding<SyncSide?> {
-        Binding(get: { choices[path] }, set: { choices[path] = $0 })
-    }
-
-    private func change(_ file: ConflictFile) -> String {
-        switch (file.localChanged, file.remoteChanged) {
-        case (true, true): "兩邊都改過"
-        case (true, false): file.local == nil ? "這台電腦刪除了" : "這台電腦改過"
-        default: file.remote == nil ? "其他電腦刪除了" : "其他電腦改過"
-        }
-    }
-}
-
-private struct StatusRow: View {
-    @ObservedObject var controller: LaunchController
-
-    var body: some View {
-        switch controller.phase {
-        case .checkingRuntime:
-            Label("正在檢查執行環境…", systemImage: "hourglass")
-        case .installingRuntime:
-            VStack(alignment: .leading) {
-                Text(stageText)
-                if let p = controller.progress, let done = p.downloaded, let total = p.total, total > 0 {
-                    ProgressView(value: Double(done), total: Double(total))
-                    Text("\(done / 1_048_576) / \(total / 1_048_576) MB")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    ProgressView().progressViewStyle(.linear)
-                }
-            }
-        case .checkingUpdate:
-            Label("正在確認遊戲版本…", systemImage: "hourglass")
-        case .awaitingInstall(let offer):
-            VStack(alignment: .leading) {
-                Text("\(controller.gameDir) 還沒有安裝遊戲。\(offer.resume ? "繼續安裝" : "安裝")需要下載 \(sizeText(offer.downloadBytes))，安裝後約佔 \(sizeText(offer.installedBytes))。")
-                Button(offer.resume ? "繼續安裝遊戲" : "安裝遊戲") { controller.installGame() }
-                    .buttonStyle(.borderedProminent)
-            }
-        case .patching:
-            VStack(alignment: .leading) {
-                Text(patchText)
-                if let p = controller.patchProgress, let done = p.downloaded, let total = p.total, total > 0 {
-                    ProgressView(value: Double(done), total: Double(total))
-                    Text(transferText(p, done: done, total: total))
-                        .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    ProgressView().progressViewStyle(.linear)
-                }
-            }
-        case .syncing:
-            Label("正在同步角色設定…", systemImage: "arrow.triangle.2.circlepath")
-        case .ready:
-            Label(
-                controller.gameVersion.map { "準備就緒，請登入（遊戲版本 \($0)）" } ?? "準備就緒，請登入",
-                systemImage: "checkmark.circle")
-        case .loggingIn:
-            Label("正在登入…", systemImage: "person.badge.key")
-        case .gameRunning(let pid):
-            Label(pid.map { "遊戲執行中（PID \(String($0))）" } ?? "正在啟動遊戲…", systemImage: "gamecontroller")
-        case .conflict:
-            Label("角色設定有衝突", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-        case .failed(let message):
-            HStack {
-                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
-                Spacer()
-                Button("重試") { controller.retry() }
-            }
-        }
-    }
-
-    private func transferText(_ p: PatchProgress, done: Int64, total: Int64) -> String {
-        var text = "\(sizeText(done)) / \(sizeText(total))"
-        if let speed = p.bytesPerSecond, speed > 0 { text += "，每秒 \(sizeText(speed))" }
-        if let eta = p.etaSeconds { text += "，約還要 \(durationText(eta))" }
-        return text
-    }
-
-    /// GB above one GiB, else MB, in binary units like the Windows and Linux apps.
-    private func sizeText(_ bytes: Int64) -> String {
-        let value = Double(bytes)
-        return value >= 1_073_741_824
-            ? String(format: "%.1f GB", value / 1_073_741_824)
-            : String(format: "%.1f MB", value / 1_048_576)
-    }
-
-    private func durationText(_ seconds: Int64) -> String {
-        switch seconds {
-        case ..<60: "不到 1 分鐘"
-        case ..<3600: "\((seconds + 59) / 60) 分鐘"
-        default: "\(seconds / 3600) 小時 \(seconds % 3600 / 60) 分"
-        }
-    }
-
-    private var patchText: String {
-        guard let p = controller.patchProgress, let index = p.index, let count = p.count else {
-            return "正在更新遊戲…"
-        }
-        switch p.stage {
-        case "applying": return "正在套用更新 \(index + 1)/\(count)：\(p.name ?? "")"
-        default: return "正在下載更新 \(index + 1)/\(count)"
-        }
-    }
-
-    private var stageText: String {
-        switch controller.progress?.stage {
-        case "extracting": "正在解壓縮 Wine…"
-        case "booting_prefix": "正在建立 Wine 環境…"
-        default: "正在下載 Wine（只需一次）…"
         }
     }
 }

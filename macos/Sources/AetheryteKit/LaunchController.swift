@@ -27,36 +27,110 @@ public final class LaunchController: ObservableObject {
         case failed(String)
     }
 
+    /// What the panel's main button offers; the view maps each case to its label.
+    public enum PrimaryAction: Equatable, Sendable {
+        case preparing, checking, install(resume: Bool), pausePatch, launch, loggingIn
+        case hideLauncher, syncing, retry
+        /// The conflict view brings its own apply button.
+        case none
+    }
+
+    /// The login page's progress after the user pressed Launch.
+    public enum LoginStage: Equatable, Sendable {
+        /// Launch was accepted and `request_submit` sent; the page has not started reCAPTCHA yet.
+        case requested
+        case verifying, signingIn
+        case failed(String)
+    }
+
     @Published public private(set) var phase: Phase = .checkingRuntime
     @Published public private(set) var wineStatus: WineStatus?
     @Published public private(set) var progress: InstallProgress?
     @Published public private(set) var patchProgress: PatchProgress?
     /// The installed game version, shown once the update check succeeds.
     @Published public private(set) var gameVersion: String?
-    @Published public private(set) var profile: String?
+    /// The game version the pending patches lead to, while an update is due.
+    @Published public private(set) var targetVersion: String?
+    /// The email typed so far on the login page.
+    @Published public private(set) var accountEmail = ""
+    /// nil until the page reports ready.
+    @Published public private(set) var recaptchaLoaded: Bool?
+    @Published public private(set) var loginStage: LoginStage?
+    /// When the running game reported its PID, for the play time.
+    @Published public private(set) var gameStartedAt: Date?
+    /// The profile a --profile or ?profile= link named for this run; it wins over the saved one.
+    /// Empty when the link named `default`, which means 預設.
+    @Published public private(set) var linkProfile: String?
     /// Counts finished game runs so the login page can clear the previous session's state.
     @Published public private(set) var finishedRuns = 0
-    @Published public var gameDir: String {
-        didSet {
-            defaults.set(gameDir, forKey: Self.gameDirKey)
-            if oldValue != gameDir && canChangeSettings { restart() }
+    // Settings are refused while locked (a flow runs, or the game's settings still await their
+    // push), so nothing computed for the old value is ever applied under the new one.
+    @Published private var storedGameDir: String
+    public var gameDir: String {
+        get { storedGameDir }
+        set {
+            guard newValue != storedGameDir, settingsWritable else { return }
+            storedGameDir = newValue
+            defaults.set(newValue, forKey: Self.gameDirKey)
+            if started { restart() }
         }
     }
-    @Published public var syncDir: String {
-        didSet {
-            defaults.set(syncDir, forKey: Self.syncDirKey)
-            if oldValue != syncDir && phase == .ready { Task { await pullSettings() } }
+    @Published private var storedSyncDir: String
+    public var syncDir: String {
+        get { storedSyncDir }
+        set {
+            guard newValue != storedSyncDir, settingsWritable else { return }
+            storedSyncDir = newValue
+            defaults.set(newValue, forKey: Self.syncDirKey)
+            if isPreLaunchSyncState { syncFolderChanged() }
         }
     }
-    @Published public var arch: MacArch {
-        didSet {
-            defaults.set(arch.rawValue, forKey: Self.archKey)
-            if oldValue != arch { restart() }
+    /// The profile chosen in Settings; empty is 預設 (the default settings folder).
+    @Published private var storedProfile: String
+    public var selectedProfile: String {
+        get { storedProfile }
+        set {
+            guard newValue != storedProfile, settingsWritable else { return }
+            storedProfile = newValue
+            defaults.set(newValue, forKey: Self.profileKey)
+            if isPreLaunchSyncState { syncFolderChanged() }
+        }
+    }
+    /// Where the game keeps its settings when no profile is selected; empty is `dataDir/ffxivConfig`.
+    /// Changing it moves nothing.
+    @Published private var storedDefaultUserDir: String
+    public var defaultUserDir: String {
+        get { storedDefaultUserDir }
+        set {
+            guard newValue != storedDefaultUserDir, settingsWritable else { return }
+            storedDefaultUserDir = newValue
+            defaults.set(newValue, forKey: Self.defaultUserDirKey)
+            if isPreLaunchSyncState { syncFolderChanged() }
+        }
+    }
+    @Published private var storedArch: MacArch
+    public var arch: MacArch {
+        get { storedArch }
+        set {
+            guard newValue != storedArch, settingsWritable else { return }
+            storedArch = newValue
+            defaults.set(newValue.rawValue, forKey: Self.archKey)
+            if started { restart() }
         }
     }
 
+    /// Before the first start nothing runs yet, so the initial values are taken as they are.
+    private var settingsWritable: Bool { !started || canChangeSettings }
+
     /// The game exited and its settings are pushed: nothing is left for the launcher to do.
     public var onFinished: (() -> Void)?
+    /// A game that exits sooner than this never really ran: the launcher stays open and says so.
+    public var minimumGameRun: TimeInterval = 10
+    /// Why the last game run counts as failed; shown, instead of quitting, once its push is done.
+    private var gameProblem: String?
+    /// From starting the game until it exited and its settings are pushed: quitting, or closing
+    /// the window, asks first.
+    @Published public private(set) var gameSessionActive = false
     /// A finished game needs the user (conflict or failure) while the window may be hidden.
     public var onAttention: ((String) -> Void)?
 
@@ -71,6 +145,8 @@ public final class LaunchController: ObservableObject {
     private static let gameDirKey = "gameDir"
     private static let syncDirKey = "syncDir"
     private static let archKey = "wineArch"
+    private static let profileKey = "profile"
+    private static let defaultUserDirKey = "defaultUserDir"
 
     public init(
         core: CoreAPI, defaults: SettingsStore = UserDefaults.standard, dataDir: URL, profilesDir: URL,
@@ -81,61 +157,302 @@ public final class LaunchController: ObservableObject {
         self.dataDir = dataDir
         self.profilesDir = profilesDir
         self.machine = machine
-        gameDir = defaults.string(forKey: Self.gameDirKey) ?? core.defaultGameDir() ?? ""
-        syncDir = defaults.string(forKey: Self.syncDirKey) ?? ""
-        arch = defaults.string(forKey: Self.archKey).flatMap(MacArch.init(rawValue:)) ?? .x86_64Rosetta
+        storedGameDir = defaults.string(forKey: Self.gameDirKey) ?? core.defaultGameDir() ?? ""
+        storedSyncDir = defaults.string(forKey: Self.syncDirKey) ?? ""
+        storedProfile = defaults.string(forKey: Self.profileKey) ?? ""
+        storedDefaultUserDir = defaults.string(forKey: Self.defaultUserDirKey) ?? ""
+        storedArch = defaults.string(forKey: Self.archKey).flatMap(MacArch.init(rawValue:)) ?? .x86_64Rosetta
     }
 
     public var gameExecutable: URL {
         URL(fileURLWithPath: gameDir).appendingPathComponent("game/ffxiv_dx11.exe")
     }
 
+    /// The profile this run uses: the link's, else the one selected in Settings, else none (預設).
+    public var profile: String? {
+        let name = linkProfile ?? storedProfile
+        return name.isEmpty ? nil : name
+    }
+
+    /// The default settings folder when `defaultUserDir` is empty.
+    public var standardUserFolder: URL { dataDir.appendingPathComponent("ffxivConfig") }
+
+    public var defaultUserFolder: URL {
+        storedDefaultUserDir.isEmpty ? standardUserFolder : URL(fileURLWithPath: storedDefaultUserDir)
+    }
+
+    /// The game's settings (FFXIV.cfg, FFXIV_CHR… and log), passed to the game as its UserPath:
+    /// the profile's folder, else the default folder. The core creates it when the game starts.
+    public var gameSettingsFolder: URL {
+        guard let profile else { return defaultUserFolder }
+        return profilesDir.appendingPathComponent(profile).appendingPathComponent("ffxivConfig")
+    }
+
+    /// The folders under the profiles folder, sorted; `default` is the sync name of 預設, not a profile.
+    public func profiles() -> [String] {
+        let entries = (try? FileManager.default.contentsOfDirectory(
+            at: profilesDir, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? []
+        return entries
+            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+            .map(\.lastPathComponent)
+            .filter { $0.lowercased() != Self.defaultSyncName }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// Creates the profile's ffxivConfig folder and selects it; returns why the name is refused.
+    public func createProfile(_ name: String) -> String? {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+        guard (1...32).contains(name.count), name.unicodeScalars.allSatisfy(allowed.contains) else {
+            return "名稱只能使用英數字、- 或 _"
+        }
+        // Compared without case: the Mac's file system would put both names in one folder.
+        guard name.lowercased() != Self.defaultSyncName else { return "default 是保留名稱" }
+        guard !profiles().contains(where: { $0.lowercased() == name.lowercased() }) else {
+            return "已經有同名的設定檔"
+        }
+        do {
+            try FileManager.default.createDirectory(
+                at: profilesDir.appendingPathComponent(name).appendingPathComponent("ffxivConfig"),
+                withIntermediateDirectories: true)
+        } catch {
+            return "無法建立設定檔：\(error.localizedDescription)"
+        }
+        selectedProfile = name
+        return nil
+    }
+
+    /// The sync name of the default settings folder.
+    static let defaultSyncName = "default"
+
+    /// The game version line is out of the way from the game's start to its settings push.
+    public var showsVersionLine: Bool {
+        !gameSessionActive || phase == .gameRunning(pid: nil)
+    }
+
+    /// What a launch is doing, shown in place of the version line; nil when nothing is under way.
+    public var launchProgress: String? {
+        switch phase {
+        case .ready:
+            switch loginStage {
+            case .requested?, .verifying?: "安全驗證…"
+            case .signingIn?: "登入伺服器…"
+            case nil, .failed?: recaptchaLoaded == nil ? "正在載入安全驗證…" : nil
+            }
+        case .loggingIn: "登入伺服器…"
+        case .gameRunning(pid: nil): "正在啟動遊戲…"
+        default: nil
+        }
+    }
+
     public var canLogin: Bool { phase == .ready }
 
-    public var canChangeSettings: Bool {
+    /// The game process exists (Wine reported its pid): only now may the launcher hide its window.
+    public var gameProcessStarted: Bool {
+        if case .gameRunning(pid: .some) = phase { true } else { false }
+    }
+
+    /// Where the pre-launch pull has left the launcher; a new sync folder starts over from each.
+    private var isPreLaunchSyncState: Bool {
         switch phase {
-        case .ready, .failed, .awaitingInstall, .conflict(_, afterGame: false): true
+        case .ready, .conflict(_, afterGame: false): true
+        case .failed: syncFailedBeforeLogin
         default: false
         }
     }
 
-    /// Only profiles sync; without one the game keeps its default settings folder.
+    /// The page's `lock`: busy phases only. The page ignores `request_submit` while locked and
+    /// disables its own fields while it submits, so the login itself never locks it.
+    public var fieldsLocked: Bool {
+        !(phase == .ready || phase == .loggingIn)
+    }
+
+    /// A login is under way: Launch stays as it is, disabled, and the form dims.
+    public var loginBusy: Bool {
+        phase == .loggingIn || phase == .gameRunning(pid: nil) || loginInFlight || loginStage == .signingIn
+    }
+
+    public var primaryAction: PrimaryAction {
+        switch phase {
+        case .checkingRuntime, .installingRuntime: .preparing
+        case .checkingUpdate: .checking
+        case .awaitingInstall(let offer): .install(resume: offer.resume)
+        case .patching: .pausePatch
+        case .syncing: .syncing
+        case .ready: loginBusy ? .loggingIn : .launch
+        case .loggingIn: .loggingIn
+        // Until the game process exists the card keeps Launch, disabled, under 正在啟動遊戲….
+        case .gameRunning(pid: nil): .loggingIn
+        case .gameRunning: .hideLauncher
+        case .conflict: .none
+        case .failed: .retry
+        }
+    }
+
+    /// The core cannot pause a patch yet, so `pausePatch` stays disabled.
+    public var primaryEnabled: Bool {
+        switch primaryAction {
+        case .install, .hideLauncher, .retry: true
+        // The form's own validity does not gate it: the page marks bad fields when pressed, so a
+        // press is never silently ignored. Without reCAPTCHA the notice under the fields says why.
+        case .launch: recaptchaLoaded == true
+        default: false
+        }
+    }
+
+    /// Bumped on every `ready`: a reloaded page cancels the login of the page before it.
+    public private(set) var pageGeneration = 0
+
+    /// A fresh page: empty fields, and nothing it could still submit for the old one.
+    public func pageReady(recaptchaLoaded loaded: Bool) {
+        pageGone()
+        recaptchaLoaded = loaded
+    }
+
+    /// The page crashed or started to reload: cancel its login, so a late reply cannot start the game,
+    /// and forget its failure, so the new page's reCAPTCHA notice is not hidden behind it.
+    public func pageGone() {
+        pageGeneration += 1
+        recaptchaLoaded = nil
+        currentAttempt = nil
+        loginStage = nil
+    }
+
+    /// The last `request_submit` id handed out; each Launch press gets the next one.
+    private var lastAttempt = 0
+    /// The attempt the page still owes an answer for; answers to any other are stale.
+    public private(set) var currentAttempt: Int?
+
+    /// Requested or verifying: a login belongs to the current profile and must not be pulled away.
+    private var loginInFlight: Bool { loginStage == .requested || loginStage == .verifying }
+
+    /// Reserves the login when Launch is pressed, before `request_submit` reaches the page, so a
+    /// deep link arriving before `verifying` cannot switch the profile under it. Returns the attempt
+    /// id to send with `request_submit`, or nil when Launch is not allowed now.
+    @discardableResult
+    public func requestLogin() -> Int? {
+        guard primaryAction == .launch, recaptchaLoaded == true else { return nil }
+        lastAttempt += 1
+        currentAttempt = lastAttempt
+        loginStage = .requested
+        expire(attempt: lastAttempt, in: .requested, after: submitTimeout)
+        return lastAttempt
+    }
+
+    /// `validity`: only the email is kept, for the account line and the next page's prefill.
+    public func formChanged(email: String) {
+        accountEmail = email
+    }
+
+    /// Launch pressed, the page has not said `verifying` yet.
+    public var submitTimeout: Duration = .seconds(20)
+    /// reCAPTCHA running, an image challenge included.
+    public var verifyTimeout: Duration = .seconds(120)
+    /// An attempt timed out: the host answers it with `login_result` ok false and this message,
+    /// which ends the page's submitting state and keeps what the user typed.
+    public var onLoginTimeout: ((String) -> Void)?
+
+    /// The page started reCAPTCHA for this attempt.
+    public func loginVerifying(attempt: Int) {
+        guard attempt == currentAttempt, loginStage == .requested else { return }
+        loginStage = .verifying
+        expire(attempt: attempt, in: .verifying, after: verifyTimeout)
+    }
+
+    /// Gives the attempt up if it is still in `stage` after `timeout`; Launch and settings come back.
+    private func expire(attempt: Int, in stage: LoginStage, after timeout: Duration) {
+        Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard let self, currentAttempt == attempt, loginStage == stage else { return }
+            let message = "安全驗證逾時，請再試一次"
+            currentAttempt = nil
+            loginStage = .failed(message)
+            onLoginTimeout?(message)
+        }
+    }
+
+    /// `submit_error`: the attempt ended in the page without a login; the page shows its own message.
+    public func loginEnded(attempt: Int, message: String?) {
+        guard attempt == currentAttempt else { return }
+        currentAttempt = nil
+        loginStage = message.map { .failed($0) }
+    }
+
+    public var canChangeSettings: Bool {
+        switch phase {
+        case .ready: !loginInFlight
+        case .failed: !pushPending
+        case .awaitingInstall, .conflict(_, afterGame: false): true
+        default: false
+        }
+    }
+
+    /// The profile's folder syncs under its name; the default folder under `default`.
     public var syncSpec: SyncSpec? {
-        guard !syncDir.isEmpty, let profile, let userPath = userPath() else { return nil }
+        guard !syncDir.isEmpty else { return nil }
+        let name = profile ?? Self.defaultSyncName
         return SyncSpec(
-            userPath: userPath.path,
+            userPath: gameSettingsFolder.path,
             store: syncDir,
-            profile: profile,
-            stateFile: dataDir.appendingPathComponent("sync/\(profile).json").path,
+            profile: name,
+            stateFile: dataDir.appendingPathComponent("sync/\(name).json").path,
             machine: machine)
     }
 
     /// CLI arguments and `aetheryte://` URLs go to the core unparsed.
     public func start(arguments: [String]) {
-        switch phase {
-        case .patching, .gameRunning, .loggingIn, .syncing, .conflict(_, afterGame: true): return
-        default: break
-        }
+        // A deep link while a flow runs would start a second one beside it (two pulls at once).
+        guard !afterGameSyncPending, beginFlow(.checkingRuntime) else { return }
+        started = true
+        currentAttempt = nil
         self.arguments = arguments
         rearm()
-        profile = core.state().profile
+        linkProfile = core.state().profile.map { $0.lowercased() == Self.defaultSyncName ? "" : $0 }
         prepareRuntime()
     }
 
     /// Brings the core back to CheckingUpdate with the original launch arguments.
     private func rearm() {
+        syncFailedBeforeLogin = false
         core.dispatch(.reset)
         core.dispatch(.start(args: arguments))
     }
 
+    private var started = false
+
+    /// The launcher rests in these phases; any other belongs to a running flow.
+    private var flowInFlight: Bool {
+        guard started else { return false }
+        switch phase {
+        case .ready, .failed, .awaitingInstall, .conflict: return loginInFlight || syncCallInFlight
+        default: return true
+        }
+    }
+
+    /// The only way to start core work: refused while a flow runs, else busy in the caller's turn,
+    /// before any Task exists, so a second entry in the same turn is refused too.
+    private func beginFlow(_ busy: Phase) -> Bool {
+        guard !flowInFlight else { return false }
+        phase = busy
+        return true
+    }
+
+    /// The game's settings are not pushed yet (a conflict, or a failed push): only resolve or
+    /// Retry may act, so nothing can rearm the core and drop them.
+    private var afterGameSyncPending: Bool {
+        if case .conflict(_, afterGame: true) = phase { return true }
+        return pushPending
+    }
+
     /// Runs the whole preparation again: runtime, update check and patching, settings pull.
     private func restart() {
+        guard !afterGameSyncPending, beginFlow(.checkingRuntime) else { return }
         rearm()
         prepareRuntime()
     }
 
     public func retry() {
         if pushPending {
+            guard beginFlow(.syncing) else { return }
             core.dispatch(.retry)
             Task { await pushSettings() }
         } else {
@@ -198,6 +515,8 @@ public final class LaunchController: ObservableObject {
             return updateFailed(kind: "network", checked.error)
         }
         gameVersion = check.installed.game
+        targetVersion = check.needsPatch
+            ? check.patches?.last(where: { $0.repository == "game" })?.version : nil
         if let state = check.state, state != "installed" {
             phase = .awaitingInstall(InstallOffer(
                 resume: state == "installing", downloadBytes: check.totalBytes,
@@ -213,7 +532,7 @@ public final class LaunchController: ObservableObject {
 
     /// Installs the whole game after the user agreed to the offer, then continues to login.
     public func installGame() {
-        guard case .awaitingInstall = phase else { return }
+        guard case .awaitingInstall = phase, beginFlow(.patching) else { return }
         core.dispatch(.updateChecked(needsPatch: true))
         let request = PatchRequest(gameDir: gameDir, installGame: true)
         Task {
@@ -239,6 +558,7 @@ public final class LaunchController: ObservableObject {
         core.dispatch(.patchFinished)
         let after = await Self.background { core.patchCheck(PatchRequest(gameDir: request.gameDir)) }
         gameVersion = after.result?.installed.game ?? gameVersion
+        targetVersion = nil
         return true
     }
 
@@ -252,36 +572,91 @@ public final class LaunchController: ObservableObject {
 
     /// Before login, so a conflict is settled before the OTP starts its clock.
     private func pullSettings() async {
+        await startPull().value
+    }
+
+    /// Bumped by each pull; a pull or resolve from an older folder drops its result (defence only:
+    /// the folder cannot change while a core sync call runs).
+    private var syncGeneration = 0
+    /// At most one core sync call at a time: each writes the profile files until it returns.
+    private var syncCallInFlight = false
+    /// The pull or resolve before login failed; Retry would run that folder's preparation again.
+    private var syncFailedBeforeLogin = false
+
+    /// The one rule for a new sync folder before login: everything tied to the old folder (conflict
+    /// list, choices, failed pull or resolve) is dropped, then sync off -> Ready, else pull afresh.
+    private func syncFolderChanged() {
+        guard beginFlow(.syncing) else { return }
+        syncFailedBeforeLogin = false
+        startPull()
+    }
+
+    /// Enters `.syncing` before returning, so settings and resolve are locked from this turn on.
+    @discardableResult
+    private func startPull() -> Task<Void, Never> {
+        guard !syncCallInFlight else {
+            assertionFailure("a second core sync call would write the same profile files")
+            return Task {}
+        }
+        syncGeneration += 1
+        let generation = syncGeneration
         guard let spec = syncSpec else {
             phase = .ready
-            return
+            return Task {}
         }
         phase = .syncing
+        syncCallInFlight = true
         let core = core
-        let result = await Self.background { core.syncPull(spec) }
+        return Task {
+            let result = await Self.background { core.syncPull(spec) }
+            syncCallInFlight = false
+            guard generation == syncGeneration else { return }
+            applyPull(result)
+        }
+    }
+
+    private func applyPull(_ result: SyncResult) {
         switch result.result {
         case .conflict(let files)?:
             phase = .conflict(files, afterGame: false)
         case _? where result.ok:
             phase = .ready
         default:
+            syncFailedBeforeLogin = true
             phase = .failed("角色設定同步失敗：\(result.error ?? "未知錯誤")")
         }
     }
 
     /// Handles the web page's `submit_login`; returns the message for `login_result`.
-    public func submitLogin(_ request: LoginRequest) async -> (ok: Bool, message: String?) {
-        guard phase == .ready else { return (false, "執行環境尚未就緒") }
+    public func submitLogin(
+        _ request: LoginRequest, attempt: Int
+    ) async -> (ok: Bool, message: String?) {
+        guard attempt == currentAttempt, phase == .ready, loginStage == .verifying else {
+            return (false, "執行環境尚未就緒")
+        }
+        currentAttempt = nil
         guard FileManager.default.isReadableFile(atPath: gameExecutable.path) else {
-            return (false, "找不到遊戲執行檔：\(gameExecutable.path)")
+            let message = "找不到遊戲執行檔：\(gameExecutable.path)"
+            loginStage = .failed(message)
+            return (false, message)
         }
         phase = .loggingIn
+        loginStage = .signingIn
+        let generation = pageGeneration
         let core = core
         let response = await Self.background { core.login(request) }
-        guard response.ok, let session = response.session else {
+        guard generation == pageGeneration else {
+            // The page reloaded while signing in; its session is dropped and the new page starts over.
             phase = .ready
-            return (false, response.error ?? "登入失敗")
+            return (false, nil)
         }
+        guard response.ok, let session = response.session else {
+            let message = response.error ?? "登入失敗"
+            loginStage = .failed(message)
+            phase = .ready
+            return (false, message)
+        }
+        loginStage = nil
         core.dispatch(.submitLogin)
         core.dispatch(.loginSucceeded(
             sessionId: session.sessionId,
@@ -290,29 +665,39 @@ public final class LaunchController: ObservableObject {
 
         let run = GameRunRequest(
             gameDir: gameDir,
-            userPath: userPath()?.path,
+            userPath: gameSettingsFolder.path,
             sessionId: session.sessionId,
             arch: arch,
             dataDir: dataDir.path)
         phase = .gameRunning(pid: nil)
+        gameSessionActive = true
         Task { await runGame(run) }
         return (true, nil)
     }
 
     private func runGame(_ request: GameRunRequest) async {
         let core = core
+        let launchedAt = Date()
+        gameProblem = nil
         let result = await Self.background {
             core.runGame(request) { pid in
                 Task { @MainActor in
                     self.core.dispatch(.gameStarted(pid: pid))
+                    self.gameStartedAt = Date()
                     self.phase = .gameRunning(pid: pid)
                 }
             }
         }
+        gameStartedAt = nil
         if let code = result.exitCode {
             core.dispatch(.gameExited(exitCode: code))
+            // Only a run that ends right away failed: the TC client quits normally with exit code 1.
+            if Date().timeIntervalSince(launchedAt) < minimumGameRun {
+                gameProblem = "遊戲啟動後立即結束（結束代碼 \(code)），請再試一次。"
+            }
             await pushSettings()
         } else {
+            gameSessionActive = false
             fail(kind: "runtime", result.error ?? "遊戲啟動失敗")
         }
     }
@@ -321,8 +706,10 @@ public final class LaunchController: ObservableObject {
         pushPending = false
         guard let spec = syncSpec else { return finish() }
         phase = .syncing
+        syncCallInFlight = true
         let core = core
         let result = await Self.background { core.syncPush(spec) }
+        syncCallInFlight = false
         switch result.result {
         case .conflict(let files)?:
             phase = .conflict(files, afterGame: true)
@@ -337,11 +724,14 @@ public final class LaunchController: ObservableObject {
 
     /// Applies the user's choice per conflicting file and pushes the merged settings.
     public func resolve(_ choices: [String: SyncSide]) {
-        guard case .conflict(_, let afterGame) = phase, let spec = syncSpec else { return }
-        phase = .syncing
+        guard case .conflict(_, let afterGame) = phase, let spec = syncSpec, beginFlow(.syncing) else { return }
+        syncCallInFlight = true
+        let generation = syncGeneration
         let core = core
         Task {
             let result = await Self.background { core.syncResolve(spec, choices: choices) }
+            syncCallInFlight = false
+            guard generation == syncGeneration else { return }
             switch result.result {
             case .conflict(let files)?:
                 phase = .conflict(files, afterGame: afterGame)
@@ -350,7 +740,10 @@ public final class LaunchController: ObservableObject {
             default:
                 pushPending = afterGame
                 let message = "角色設定同步失敗：\(result.error ?? "未知錯誤")"
-                if afterGame { fail(kind: "sync", message, rearm: false) } else { phase = .failed(message) }
+                if afterGame { fail(kind: "sync", message, rearm: false) } else {
+                    syncFailedBeforeLogin = true
+                    phase = .failed(message)
+                }
             }
         }
     }
@@ -360,8 +753,16 @@ public final class LaunchController: ObservableObject {
         rearm()
         // The version was checked right before this run; the next launch checks again.
         core.dispatch(.updateChecked(needsPatch: false))
-        phase = .ready
         finishedRuns += 1
+        gameSessionActive = false
+        if let problem = gameProblem {
+            gameProblem = nil
+            // Quitting would hide that the game did not run; the launcher stays and says why.
+            phase = .failed(problem)
+            onAttention?(problem)
+            return
+        }
+        phase = .ready
         onFinished?()
     }
 
@@ -372,11 +773,6 @@ public final class LaunchController: ObservableObject {
         phase = .failed(message)
         finishedRuns += 1
         onAttention?(message)
-    }
-
-    private func userPath() -> URL? {
-        guard let profile, !profile.isEmpty else { return nil }
-        return profilesDir.appendingPathComponent(profile).appendingPathComponent("ffxivConfig")
     }
 
     private static func background<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {

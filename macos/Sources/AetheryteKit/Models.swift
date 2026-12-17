@@ -183,8 +183,14 @@ public struct PatchCheck: Decodable, Equatable, Sendable {
         public let game: String?
     }
 
+    public struct Patch: Decodable, Equatable, Sendable {
+        public let repository: String
+        public let version: String
+    }
+
     public let needsPatch: Bool
     public let installed: Installed
+    public let patches: [Patch]?
     public let totalBytes: Int64
     /// installed, empty or installing; empty and installing wait for the user to install.
     public let state: String?
@@ -272,6 +278,53 @@ public struct SyncResult: Decodable, Sendable {
     public let result: SyncOutcome?
 }
 
+/// One world of the region; `status` 0 maintenance, 1 normal, 2 special, 3 preferred, 4 congested.
+public struct World: Decodable, Equatable, Sendable {
+    public let name: String
+    public let status: Int
+    public let canCreate: Bool
+
+    public init(name: String, status: Int, canCreate: Bool) {
+        self.name = name
+        self.status = status
+        self.canCreate = canCreate
+    }
+}
+
+public struct NewsFeed: Decodable, Equatable, Sendable {
+    public struct Banner: Decodable, Equatable, Sendable {
+        public let image: String
+        public let link: String
+    }
+
+    public struct Item: Decodable, Equatable, Sendable {
+        public let title: String
+        public let date: String
+        /// event, update, maint or other.
+        public let category: String
+        public let link: String
+        public let pinned: Bool
+    }
+
+    public let banners: [Banner]
+    public let items: [Item]
+}
+
+/// The official site's pages for a region.
+public struct RegionLinks: Decodable, Equatable, Sendable {
+    public let member: String
+    public let store: String
+    public let upgrade: String
+    public let news: String
+}
+
+/// The `{"ok":…,"result":…,"error":…}` reply of the feed calls.
+public struct FeedResult<T: Decodable & Sendable>: Decodable, Sendable {
+    public let ok: Bool
+    public let error: String?
+    public let result: T?
+}
+
 public protocol CoreAPI: Sendable {
     @discardableResult func dispatch(_ intent: Intent) -> [CoreEvent]
     func state() -> CoreState
@@ -286,6 +339,10 @@ public protocol CoreAPI: Sendable {
     /// The folder to suggest when none is set: the platform's equivalent of the official one.
     func defaultGameDir() -> String?
     func installPatch(_ request: PatchRequest, progress: @escaping @Sendable (PatchProgress) -> Void) -> CallResult
+    /// Blocking network calls; nil result when the region is unsupported or the fetch failed.
+    func worlds(region: String) -> [World]?
+    func news(region: String) -> NewsFeed?
+    func regionLinks(region: String) -> RegionLinks?
 }
 
 enum JSON {

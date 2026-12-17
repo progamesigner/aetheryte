@@ -112,6 +112,14 @@ fn macos(config: &str) -> Result {
     copy(&bin.join("Aetheryte"), &contents.join("MacOS/Aetheryte"))?;
     copy(&here.join("Info.plist"), &contents.join("Info.plist"))?;
     copy_dir(&repo.join("web/dist"), &contents.join("Resources/web"))?;
+    copy(
+        &here.join("AppIcon.icns"),
+        &contents.join("Resources/AppIcon.icns"),
+    )?;
+    copy(
+        &repo.join("assets/icon/aetheryte-symbolic.svg"),
+        &contents.join("Resources/MenuBarIcon.svg"),
+    )?;
     let identity = env::var("CODESIGN_IDENTITY").unwrap_or_else(|_| "-".into());
     run(Command::new("codesign")
         .args(["--force", "--sign", &identity])

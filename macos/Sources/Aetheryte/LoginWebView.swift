@@ -11,9 +11,17 @@ enum LoginPage {
     static let url = URL(string: "\(scheme)://\(host)/index.html")!
 }
 
+/// The three login fields; the native panel owns the button, status line and account menu.
 struct LoginWebView: NSViewRepresentable {
     let controller: LaunchController
     let webRoot: URL
+    /// Locks the fields while logging in, playing or preparing.
+    let locked: Bool
+    /// The attempt id from the last Launch press; each new one sends one `request_submit`.
+    let submitAttempt: Int?
+    @Binding var height: CGFloat
+    /// Enter in a field: the page asks the host to press Launch.
+    let onSubmitIntent: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(controller: controller) }
 
@@ -21,61 +29,99 @@ struct LoginWebView: NSViewRepresentable {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(BundleSchemeHandler(root: webRoot), forURLScheme: LoginPage.scheme)
         config.userContentController.add(context.coordinator, name: "aetheryte")
-        let view = WKWebView(frame: .zero, configuration: config)
+        let view = ThemedWebView(frame: .zero, configuration: config)
         view.setValue(false, forKey: "drawsBackground")
+        view.onAppearanceChange = { [weak coordinator = context.coordinator] in coordinator?.sendTheme() }
+        view.navigationDelegate = context.coordinator
         context.coordinator.webView = view
         view.load(URLRequest(url: LoginPage.url))
         return view
     }
 
-    func updateNSView(_ view: WKWebView, context: Context) {}
+    func updateNSView(_ view: WKWebView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        coordinator.setLocked(locked)
+        if coordinator.submitAttempt != submitAttempt, let submitAttempt {
+            coordinator.submitAttempt = submitAttempt
+            coordinator.send(["type": "request_submit", "attempt": submitAttempt])
+        }
+    }
 
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
         view.configuration.userContentController.removeScriptMessageHandler(forName: "aetheryte")
     }
 
+    /// Resends the theme when the system appearance or accent color changes.
+    final class ThemedWebView: WKWebView {
+        var onAppearanceChange: (() -> Void)?
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            onAppearanceChange?()
+        }
+    }
+
     @MainActor
-    final class Coordinator: NSObject, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let controller: LaunchController
+        var parent: LoginWebView?
         weak var webView: WKWebView?
+        var submitAttempt: Int?
+        private let bridge: LoginBridge
         private var finishedRuns: AnyCancellable?
 
         init(controller: LaunchController) {
             self.controller = controller
+            bridge = LoginBridge(controller: controller)
             super.init()
+            bridge.send = { [weak self] in self?.send($0) }
+            bridge.onReady = { [weak self] in
+                guard let self else { return }
+                sendTheme()
+                send(["type": "locale", "value": "zh-TW"])
+            }
+            bridge.onSize = { [weak self] in self?.parent?.height = ceil($0) }
+            bridge.onOpenURL = { NSWorkspace.shared.open($0) }
+            bridge.onSubmitIntent = { [weak self] in self?.parent?.onSubmitIntent() }
             finishedRuns = controller.$finishedRuns.dropFirst().sink { [weak self] _ in
-                self?.send(["type": "reset"])
+                self?.bridge.reset()
             }
         }
+
+        func setLocked(_ value: Bool) { bridge.setLocked(value) }
 
         func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let text = message.body as? String,
-                  let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
-                  let type = object["type"] as? String
+                  let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
             else { return }
-            switch type {
-            case "ready":
-                let loaded = object["recaptchaLoaded"] as? Bool ?? false
+            if object["type"] as? String == "ready" {
                 NSLog("Aetheryte login page ready: origin=%@ recaptcha=%d",
-                      object["origin"] as? String ?? "?", loaded ? 1 : 0)
-            case "submit_login":
-                let request = LoginRequest(
-                    email: object["email"] as? String ?? "",
-                    password: object["password"] as? String ?? "",
-                    otp: object["otp"] as? String ?? "",
-                    recaptchaToken: object["recaptchaToken"] as? String ?? "")
-                Task {
-                    let result = await controller.submitLogin(request)
-                    var reply: [String: Any] = ["type": "login_result", "ok": result.ok]
-                    if let message = result.message { reply["message"] = message }
-                    send(reply)
-                }
-            default:
-                break
+                      object["origin"] as? String ?? "?", object["recaptchaLoaded"] as? Bool == true ? 1 : 0)
             }
+            bridge.receive(object)
         }
 
-        private func send(_ payload: [String: Any]) {
+        /// WebKit killed the page (memory pressure, crash): load it again; its ready resets the login.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            bridge.pageGone()
+            webView.reload()
+        }
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            bridge.pageGone()
+        }
+
+        func sendTheme() {
+            guard bridge.isPageReady, let webView else { return }
+            let appearance = webView.effectiveAppearance
+            send([
+                "type": "theme", "platform": "macos", "scheme": appearance.isDark ? "dark" : "light",
+                "vars": Theme.webVars(for: appearance),
+            ])
+        }
+
+        func send(_ payload: [String: Any]) {
             guard let data = try? JSONSerialization.data(withJSONObject: payload),
                   let json = String(data: data, encoding: .utf8)
             else { return }

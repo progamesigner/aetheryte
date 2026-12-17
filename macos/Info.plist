@@ -8,6 +8,8 @@
 	<string>Aetheryte</string>
 	<key>CFBundleExecutable</key>
 	<string>Aetheryte</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.progamesigner.Aetheryte</string>
 	<key>CFBundleName</key>

@@ -98,6 +98,26 @@ public final class CoreBridge: CoreAPI, @unchecked Sendable {
         return Self.result(out)
     }
 
+    public func worlds(region: String) -> [World]? {
+        Self.feed([World].self, Self.take(aetheryte_worlds_json(Self.regionRequest(region))))
+    }
+
+    public func news(region: String) -> NewsFeed? {
+        Self.feed(NewsFeed.self, Self.take(aetheryte_news_json(Self.regionRequest(region))))
+    }
+
+    public func regionLinks(region: String) -> RegionLinks? {
+        Self.feed(RegionLinks.self, Self.take(aetheryte_region_links_json(Self.regionRequest(region))))
+    }
+
+    private static func regionRequest(_ region: String) -> String {
+        JSON.encode(["region": region])
+    }
+
+    private static func feed<T: Decodable & Sendable>(_ type: T.Type, _ text: String) -> T? {
+        JSON.decode(FeedResult<T>.self, from: text)?.result
+    }
+
     private static func syncResult(_ text: String) -> SyncResult {
         JSON.decode(SyncResult.self, from: text)
             ?? JSON.decode(SyncResult.self, from: #"{"ok":false,"error":"無法解析同步回應"}"#)!
