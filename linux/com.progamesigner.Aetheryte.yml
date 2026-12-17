@@ -19,6 +19,7 @@ finish-args:
   - --allow=per-app-dev-shm
   - --env=XDG_DATA_DIRS=/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share:/usr/lib/pressure-vessel/overrides/share
   - --talk-name=org.freedesktop.Flatpak
+  - --talk-name=org.kde.StatusNotifierWatcher
 add-extensions:
   org.freedesktop.Platform.Compat.i386:
     directory: lib/i386-linux-gnu
@@ -50,6 +51,8 @@ modules:
       - mkdir -p /app/share/aetheryte/web
       - cp -r web/dist/. /app/share/aetheryte/web/
       - install -Dm644 linux/com.progamesigner.Aetheryte.desktop /app/share/applications/com.progamesigner.Aetheryte.desktop
+      - install -Dm644 assets/icon/aetheryte.svg /app/share/icons/hicolor/scalable/apps/com.progamesigner.Aetheryte.svg
+      - install -Dm644 assets/icon/aetheryte-symbolic.svg /app/share/icons/hicolor/symbolic/apps/com.progamesigner.Aetheryte-symbolic.svg
     sources:
       - type: dir
         path: ..

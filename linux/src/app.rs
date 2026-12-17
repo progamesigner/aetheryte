@@ -1,108 +1,217 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use aetheryte_core::auth::{self, LoginCredentials, LoginSession};
+use aetheryte_core::feeds::{self, News, NewsCategory, World};
 use aetheryte_core::launch::{self, LaunchSpec};
 use aetheryte_core::machine::StateMachine;
 use aetheryte_core::patch::{self, CheckResult, InstallState, PatchProgress, PatchRequest};
 use aetheryte_core::protocol::{ErrorKind, Intent};
-use aetheryte_core::proton;
+use aetheryte_core::proton::{self, ProtonLayout};
 use aetheryte_core::region::Region;
 use aetheryte_core::runtime::Runtime;
 use aetheryte_core::sync::{self, Side, SyncOutcome, SyncSpec};
 use relm4::MessageBroker;
 use relm4::adw::{self, prelude::*};
-use relm4::gtk::{self, gio, glib};
+use relm4::gtk::{self, gdk, gio, glib};
 use relm4::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use webkit6::prelude::*;
 
-const APP_ID: &str = "com.progamesigner.Aetheryte";
+use crate::logic::{self, PageMessage, Phase, Retry};
+use crate::ui::{self, Widgets};
+
+pub const APP_ID: &str = "com.progamesigner.Aetheryte";
 const PAGE: &str = "aetheryte-web://aetheryte.ffxiv.com.tw/index.html";
+/// A page that never answers `request_submit` must not hold the launcher forever.
+const SUBMIT_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long reCAPTCHA may take once the page reports it is verifying.
+const VERIFY_TIMEOUT: Duration = Duration::from_secs(120);
+const BANNER_INTERVAL: u32 = 6;
 static BROKER: MessageBroker<Msg> = MessageBroker::new();
 
 #[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
 struct Config {
     game_dir: String,
     sync_dir: String,
+    /// The settings folder used without a profile; empty is logic::default_user_folder.
+    #[serde(rename = "defaultUserDir")]
+    default_user_dir: String,
+    /// The saved profile; empty is 預設. A link or --profile overrides it for one run.
+    profile: String,
+}
+
+/// The folders the settings pick with a file chooser.
+#[derive(Clone, Copy)]
+pub enum Folder {
+    Game,
+    Sync,
+    UserDefault,
 }
 
 // Messages contain credentials and session IDs, so Relm4 tracing must never print their payloads.
-enum Msg {
+pub enum Msg {
     Start(Vec<String>),
-    Configure,
-    Prepare,
     Prepared(Result<(), String>),
     Progress(u64, u64),
     Checked(Result<CheckResult, String>),
-    Install,
     Patching(PatchProgress),
     Patched(Result<(), String>),
     Web(String),
-    Login(Result<LoginSession, String>),
+    /// The attempt and the phase the wait was armed in.
+    SubmitTimeout(u64, Phase),
+    /// Tagged with the Launch it answers; a fresh page cancels older ones.
+    Login(u64, Result<LoginSession, String>),
     Started(u32),
     Exited(Result<i32, String>),
-    Synced(Result<SyncOutcome, String>, bool),
-    Resolve,
-    Retry,
+    /// Tagged with the sync generation; a folder change drops older results.
+    Synced(u64, Result<SyncOutcome, String>, bool),
+    Action,
+    Choice,
+    Close,
+    Tick,
+    Theme,
+    ReloadPage,
+    /// The web view started a new load; the old page and its login are gone.
+    PageLoading,
+    Worlds(Result<Vec<World>, String>),
+    WorldsOpened,
+    News(Result<News, String>),
+    BannerImage(usize, Vec<u8>),
+    BannerTick,
+    BannerStep(i32),
+    BannerPaused(bool),
+    BannerActivated(usize),
+    NewsActivated(i32),
+    MoreNews,
+    Category(Option<String>),
+    NewsFit(usize),
+    OpenUrl(String),
+    OpenGameDir,
+    OpenGameSettings,
+    OpenPrefix,
+    Preferences,
+    PreferencesClosed,
+    Shortcuts,
+    About,
+    PickFolder(Folder),
+    GameDir(String),
+    SyncDir(Option<String>),
+    /// None restores the default settings folder.
+    UserDir(Option<String>),
+    /// Empty is 預設.
+    Profile(String),
+    NewProfile,
+    CreateProfile(String),
+    /// The tray icon was registered (Some) or there is no panel to show it (None).
+    Tray(Option<crate::tray::Handle>),
+    /// The panel hosting tray icons went away or came back.
+    TrayAvailable(bool),
+    TrayToggle,
+    /// 結束 from the tray; the close button sends Close, which quits the same way.
+    Quit,
+    WindowVisible(bool),
 }
 
 impl std::fmt::Debug for Msg {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::Start(_) => "Start",
-            Self::Configure => "Configure",
-            Self::Prepare => "Prepare",
             Self::Prepared(_) => "Prepared",
-            Self::Progress(_, _) => "Progress",
+            Self::Progress(..) => "Progress",
             Self::Checked(_) => "Checked",
-            Self::Install => "Install",
             Self::Patching(_) => "Patching",
             Self::Patched(_) => "Patched",
             Self::Web(_) => "Web",
-            Self::Login(_) => "Login",
+            Self::SubmitTimeout(..) => "SubmitTimeout",
+            Self::Login(..) => "Login",
             Self::Started(_) => "Started",
             Self::Exited(_) => "Exited",
-            Self::Synced(_, _) => "Synced",
-            Self::Resolve => "Resolve",
-            Self::Retry => "Retry",
+            Self::Synced(..) => "Synced",
+            Self::Action => "Action",
+            Self::Choice => "Choice",
+            Self::Close => "Close",
+            Self::Tick => "Tick",
+            Self::Theme => "Theme",
+            Self::ReloadPage => "ReloadPage",
+            Self::PageLoading => "PageLoading",
+            Self::Worlds(_) => "Worlds",
+            Self::WorldsOpened => "WorldsOpened",
+            Self::News(_) => "News",
+            Self::BannerImage(..) => "BannerImage",
+            Self::BannerTick => "BannerTick",
+            Self::BannerStep(_) => "BannerStep",
+            Self::BannerPaused(_) => "BannerPaused",
+            Self::BannerActivated(_) => "BannerActivated",
+            Self::NewsActivated(_) => "NewsActivated",
+            Self::MoreNews => "MoreNews",
+            Self::Category(_) => "Category",
+            Self::NewsFit(_) => "NewsFit",
+            Self::OpenUrl(_) => "OpenUrl",
+            Self::OpenGameDir => "OpenGameDir",
+            Self::OpenGameSettings => "OpenGameSettings",
+            Self::OpenPrefix => "OpenPrefix",
+            Self::Preferences => "Preferences",
+            Self::PreferencesClosed => "PreferencesClosed",
+            Self::Shortcuts => "Shortcuts",
+            Self::About => "About",
+            Self::PickFolder(_) => "PickFolder",
+            Self::GameDir(_) => "GameDir",
+            Self::SyncDir(_) => "SyncDir",
+            Self::UserDir(_) => "UserDir",
+            Self::Profile(_) => "Profile",
+            Self::NewProfile => "NewProfile",
+            Self::CreateProfile(_) => "CreateProfile",
+            Self::Tray(_) => "Tray",
+            Self::TrayAvailable(_) => "TrayAvailable",
+            Self::TrayToggle => "TrayToggle",
+            Self::Quit => "Quit",
+            Self::WindowVisible(_) => "WindowVisible",
         })
     }
 }
 
-#[derive(Clone, Copy)]
-enum Retry {
-    Prepare,
-    Pull,
-    Push,
-    Resolve,
-}
-
-struct App {
+pub struct App {
     machine: StateMachine,
     config: Config,
     data: PathBuf,
-    busy: bool,
-    ready: bool,
+    phase: Phase,
     after_game: bool,
     game_error: Option<String>,
     game_version: Option<String>,
+    patch_target: Option<String>,
+    installing: bool,
     retry: Retry,
+    sync_generation: u64,
+    /// The last email the page reported, sent back as a prefill after every ready.
+    email: String,
+    page_lock: logic::PageLock,
+    /// The last good world list; a failed refresh keeps showing it.
+    worlds: Option<Vec<World>>,
     hold: Option<gio::ApplicationHoldGuard>,
-}
-
-struct Widgets {
-    settings: gtk::Box,
-    game: gtk::Entry,
-    store: gtk::Entry,
-    status: gtk::Label,
-    progress: gtk::ProgressBar,
-    install: gtk::Button,
-    retry: gtk::Button,
-    web: webkit6::WebView,
-    conflicts: gtk::Box,
-    choices: Vec<(String, gtk::CheckButton, gtk::CheckButton)>,
+    page_ready: bool,
+    /// Bumped by every Launch; a timeout for an older one is ignored.
+    submit: u64,
+    started: Option<Instant>,
+    clock: Option<glib::SourceId>,
+    worlds_at: Option<Instant>,
+    news: Option<News>,
+    shown_links: Vec<String>,
+    /// How many news rows fit without scrolling.
+    news_limit: usize,
+    banner_links: Vec<String>,
+    pictures: Vec<gtk::Picture>,
+    rotation: Option<glib::SourceId>,
+    /// The pause button on the banner.
+    rotation_paused: bool,
+    announced: String,
+    tray: Option<crate::tray::Handle>,
+    /// A panel shows the tray icon, so hiding the window cannot strand the app.
+    tray_available: bool,
+    window_visible: bool,
 }
 
 impl Component for App {
@@ -116,8 +225,11 @@ impl Component for App {
     fn init_root() -> Self::Root {
         adw::ApplicationWindow::builder()
             .title("Aetheryte")
-            .default_width(500)
-            .default_height(720)
+            .default_width(1200)
+            .default_height(860)
+            .width_request(900)
+            // At 900 × 700 the 3:1 banner still leaves room for about six news rows.
+            .height_request(700)
             .build()
     }
 
@@ -128,105 +240,69 @@ impl Component for App {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         if config.game_dir.is_empty() {
-            // Suggested only; it is saved once the user applies the settings.
+            // Suggested only; it is saved once the user picks a folder.
             config.game_dir = Region::Taiwan
                 .default_install_dir()
                 .map(|dir| dir.to_string_lossy().into_owned())
                 .unwrap_or_default();
         }
+        let input = sender.input_sender().clone();
+        let widgets = ui::build(&root, &input, login_view(input.clone()));
+        install_actions(&input);
+        let style = adw::StyleManager::default();
+        for name in ["dark", "accent-color"] {
+            let input = input.clone();
+            style.connect_notify_local(Some(name), move |_, _| input.emit(Msg::Theme));
+        }
+        let input = sender.input_sender().clone();
+        root.connect_close_request(move |_| {
+            input.emit(Msg::Close);
+            glib::Propagation::Stop
+        });
+        let input = sender.input_sender().clone();
+        root.connect_visible_notify(move |root| input.emit(Msg::WindowVisible(root.is_visible())));
+        crate::tray::spawn(sender.input_sender().clone(), root.is_visible());
+        fetch_worlds(sender.input_sender().clone());
+        let input = sender.input_sender().clone();
+        std::thread::spawn(move || {
+            input.emit(Msg::News(
+                feeds::fetch_news(Region::Taiwan).map_err(|error| error.to_string()),
+            ))
+        });
         let model = Self {
             machine: StateMachine::new(),
             config,
             data,
-            busy: false,
-            ready: false,
+            phase: Phase::Idle,
             after_game: false,
             game_error: None,
             game_version: None,
+            patch_target: None,
+            installing: false,
             retry: Retry::Prepare,
+            sync_generation: 0,
+            email: String::new(),
+            page_lock: logic::PageLock::default(),
+            worlds: None,
             hold: None,
+            page_ready: false,
+            submit: 0,
+            started: None,
+            clock: None,
+            worlds_at: None,
+            news: None,
+            shown_links: Vec::new(),
+            news_limit: 0,
+            banner_links: Vec::new(),
+            pictures: Vec::new(),
+            rotation: None,
+            rotation_paused: false,
+            announced: String::new(),
+            tray: None,
+            tray_available: false,
+            window_visible: false,
         };
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        content.append(&adw::HeaderBar::new());
-        let settings = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        settings.set_margin_all(12);
-        let game = gtk::Entry::builder()
-            .placeholder_text("遊戲目錄（包含 game 資料夾）")
-            .text(&model.config.game_dir)
-            .build();
-        let store = gtk::Entry::builder()
-            .placeholder_text("同步資料夾（留空則不同步）")
-            .text(&model.config.sync_dir)
-            .build();
-        settings.append(&gtk::Label::new(Some("遊戲目錄")));
-        settings.append(&folder_row(&root, &game));
-        settings.append(&gtk::Label::new(Some("角色設定同步資料夾")));
-        settings.append(&folder_row(&root, &store));
-        let hint = gtk::Label::new(Some(
-            "指定 --profile main 或 aetheryte://launch?profile=main 才會同步。",
-        ));
-        hint.set_wrap(true);
-        settings.append(&hint);
-        let apply = gtk::Button::with_label("套用設定並準備登入");
-        let input = sender.input_sender().clone();
-        apply.connect_clicked(move |_| input.emit(Msg::Prepare));
-        settings.append(&apply);
-        for entry in [&game, &store] {
-            let input = sender.input_sender().clone();
-            entry.connect_changed(move |_| input.emit(Msg::Configure));
-        }
-        content.append(&settings);
-        let status = gtk::Label::new(None);
-        status.set_wrap(true);
-        status.set_margin_all(12);
-        content.append(&status);
-        let progress = gtk::ProgressBar::new();
-        progress.set_visible(false);
-        content.append(&progress);
-        let install = gtk::Button::with_label("安裝遊戲");
-        install.add_css_class("suggested-action");
-        install.set_visible(false);
-        let input = sender.input_sender().clone();
-        install.connect_clicked(move |_| input.emit(Msg::Install));
-        content.append(&install);
-        let retry = gtk::Button::with_label("重試");
-        retry.set_visible(false);
-        let input = sender.input_sender().clone();
-        retry.connect_clicked(move |_| input.emit(Msg::Retry));
-        content.append(&retry);
-        let conflicts = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        let scroll = gtk::ScrolledWindow::builder()
-            .vexpand(true)
-            .child(&conflicts)
-            .build();
-        content.append(&scroll);
-        scroll.set_visible(false);
-        let web = login_view(sender.input_sender().clone());
-        web.set_vexpand(true);
-        web.set_visible(false);
-        content.append(&web);
-        root.set_content(Some(&content));
-        root.connect_close_request(|window| {
-            if let Some(app) = window.application() {
-                app.quit();
-            }
-            glib::Propagation::Proceed
-        });
-        ComponentParts {
-            model,
-            widgets: Widgets {
-                settings,
-                game,
-                store,
-                status,
-                progress,
-                install,
-                retry,
-                web,
-                conflicts,
-                choices: Vec::new(),
-            },
-        }
+        ComponentParts { model, widgets }
     }
 
     fn update_with_view(
@@ -238,70 +314,30 @@ impl Component for App {
     ) {
         match msg {
             Msg::Start(args) => {
-                if self.busy || self.after_game {
+                root.present();
+                if self.phase.busy() || self.after_game {
                     return;
                 }
-                root.present();
                 if let Err(error) = launch::parse_launch_args(&args) {
                     self.fail(widgets, root, &error.to_string());
                     return;
                 }
                 self.machine.dispatch(Intent::Reset);
                 self.machine.dispatch(Intent::Start { args });
-                sender.input(Msg::Prepare);
-            }
-            Msg::Configure => {
-                if self.busy || self.after_game {
-                    return;
-                }
-                self.ready = false;
-                widgets.web.set_visible(false);
-                widgets.status.set_label("請套用設定後再登入");
-            }
-            Msg::Prepare => {
-                if self.busy || self.after_game {
-                    return;
-                }
-                let args = self
-                    .machine
-                    .active_profile()
-                    .map(|profile| vec![format!("--profile={profile}")])
-                    .unwrap_or_default();
-                self.machine.dispatch(Intent::Reset);
-                self.machine.dispatch(Intent::Start { args });
-                self.config.game_dir = widgets.game.text().trim().into();
-                self.config.sync_dir = widgets.store.text().trim().into();
-                if let Err(error) = self.save_config() {
-                    self.fail(widgets, root, &format!("無法儲存設定：{error}"));
-                    return;
-                }
-                self.retry = Retry::Prepare;
-                self.working(widgets, "正在準備 GE-Proton11-16 與 umu 1.4.4…");
-                let data = self.data.clone();
-                let input = sender.input_sender().clone();
-                std::thread::spawn(move || {
-                    let result = proton::install(&data, &mut |done, total| {
-                        input.emit(Msg::Progress(done, total))
-                    })
-                    .map_err(|error| error.to_string());
-                    input.emit(Msg::Prepared(result));
-                });
+                self.prepare(widgets, &sender);
             }
             Msg::Progress(done, total) => {
-                widgets.progress.set_visible(true);
+                self.progress(widgets, "正在下載 GE-Proton 與 umu（只需一次）", false);
+                widgets.bar.set_fraction(done as f64 / total.max(1) as f64);
                 widgets
-                    .progress
-                    .set_fraction(done as f64 / total.max(1) as f64);
-                widgets.status.set_label(&format!(
-                    "正在下載執行環境：{} / {} MiB",
-                    done / 1_048_576,
-                    total / 1_048_576
-                ));
+                    .progress_left
+                    .set_label(&logic::amount_text(done, total));
             }
             Msg::Prepared(result) => match result {
                 Ok(()) => {
                     // Patching happens before login; the game cannot be running yet.
-                    self.working(widgets, "正在確認遊戲版本…");
+                    self.set_phase(widgets, Phase::Checking);
+                    self.progress(widgets, "正在確認遊戲版本…", true);
                     let request = self.patch_request();
                     let input = sender.input_sender().clone();
                     std::thread::spawn(move || {
@@ -315,6 +351,16 @@ impl Component for App {
             Msg::Checked(result) => match result {
                 Ok(check) => {
                     self.game_version = check.installed.game.map(|v| v.to_string());
+                    let versions: Vec<_> = check
+                        .patches
+                        .iter()
+                        .map(|patch| (patch.repository, patch.version.to_string()))
+                        .collect();
+                    self.patch_target = logic::patch_target(
+                        versions
+                            .iter()
+                            .map(|(repo, version)| (*repo, version.as_str())),
+                    );
                     if check.state != InstallState::Installed {
                         self.offer_install(widgets, &check);
                         return;
@@ -323,63 +369,15 @@ impl Component for App {
                         needs_patch: check.needs_patch,
                     });
                     if !check.needs_patch {
+                        self.patch_target = None;
                         self.synchronize(widgets, &sender, false, None);
                         return;
                     }
-                    self.working(widgets, "正在更新遊戲…");
-                    self.run_install(&sender, false);
+                    self.run_install(widgets, &sender, false);
                 }
                 Err(error) => self.patch_failed(widgets, root, ErrorKind::Network, &error),
             },
-            Msg::Install => {
-                self.working(widgets, "正在安裝遊戲…");
-                self.machine
-                    .dispatch(Intent::UpdateChecked { needs_patch: true });
-                self.run_install(&sender, true);
-            }
-            Msg::Patching(progress) => {
-                let (label, fraction) = match progress {
-                    PatchProgress::Checking => ("正在確認遊戲版本…".to_owned(), None),
-                    PatchProgress::Downloading {
-                        index,
-                        count,
-                        downloaded,
-                        total,
-                        bytes_per_second,
-                        eta_seconds,
-                        ..
-                    } => {
-                        let mut label = format!(
-                            "正在下載更新 {}/{count}：{} / {}",
-                            index + 1,
-                            size_text(downloaded),
-                            size_text(total)
-                        );
-                        if bytes_per_second > 0 {
-                            label += &format!("，每秒 {}", size_text(bytes_per_second));
-                        }
-                        if let Some(eta) = eta_seconds {
-                            label += &format!("，約還要 {}", duration_text(eta));
-                        }
-                        (label, Some(downloaded as f64 / total.max(1) as f64))
-                    }
-                    PatchProgress::Applying {
-                        index,
-                        count,
-                        name,
-                        downloaded,
-                        total,
-                    } => (
-                        format!("正在套用更新 {}/{count}：{name}", index + 1),
-                        Some(downloaded as f64 / total.max(1) as f64),
-                    ),
-                };
-                widgets.status.set_label(&label);
-                if let Some(fraction) = fraction {
-                    widgets.progress.set_visible(true);
-                    widgets.progress.set_fraction(fraction);
-                }
-            }
+            Msg::Patching(progress) => self.patch_progress(widgets, progress),
             Msg::Patched(result) => match result {
                 Ok(()) => {
                     self.machine.dispatch(Intent::PatchFinished);
@@ -388,62 +386,38 @@ impl Component for App {
                             .ok()
                             .and_then(|installed| installed.game)
                             .map(|v| v.to_string());
-                    widgets.progress.set_visible(false);
+                    self.patch_target = None;
+                    let toast = match (&self.game_version, self.installing) {
+                        (_, true) => "遊戲已安裝完成".to_owned(),
+                        (Some(version), false) => format!("遊戲已更新到 {version}"),
+                        (None, false) => "遊戲已更新".to_owned(),
+                    };
+                    widgets
+                        .toasts
+                        .add_toast(adw::Toast::builder().title(toast).timeout(4).build());
                     self.synchronize(widgets, &sender, false, None);
                 }
                 Err(error) => self.patch_failed(widgets, root, ErrorKind::Patch, &error),
             },
-            Msg::Web(raw) => {
-                if widgets.web.uri().as_deref() != Some(PAGE) {
-                    return;
-                }
-                let Ok(value) = serde_json::from_str::<Value>(&raw) else {
-                    return;
-                };
-                match value["type"].as_str() {
-                    Some("ready") if value["recaptchaLoaded"] != true => {
-                        widgets
-                            .status
-                            .set_label("無法載入 reCAPTCHA Enterprise，請檢查網路後重新開啟");
-                    }
-                    Some("submit_login") if self.ready && !self.busy => {
-                        if !Path::new(&self.config.game_dir)
-                            .join("game/ffxiv_dx11.exe")
-                            .is_file()
-                        {
-                            reply(
-                                &widgets.web,
-                                false,
-                                Some("找不到 game/ffxiv_dx11.exe，請確認遊戲目錄"),
-                            );
-                            return;
-                        }
-                        let field =
-                            |name: &str| value[name].as_str().unwrap_or_default().to_owned();
-                        let credentials = LoginCredentials {
-                            region: Region::Taiwan,
-                            email: field("email"),
-                            password: field("password"),
-                            otp: field("otp"),
-                            recaptcha_token: field("recaptchaToken"),
-                            pre_encoded_hex: true,
-                        };
-                        self.working(widgets, "正在登入…");
-                        let input = sender.input_sender().clone();
-                        std::thread::spawn(move || {
-                            input.emit(Msg::Login(
-                                auth::login(&credentials).map_err(|error| error.to_string()),
-                            ))
-                        });
-                    }
-                    _ => {}
+            Msg::Web(raw) => self.page_message(widgets, &sender, root, &raw),
+            Msg::SubmitTimeout(submit, armed) => {
+                if submit == self.submit && self.phase.expires(armed) {
+                    // Abandon the attempt so a late reply is dropped, and unlock the page's form.
+                    self.submit += 1;
+                    self.set_phase(widgets, Phase::Ready);
+                    self.set_status(widgets, None);
+                    post(&widgets.web, logic::timeout_result());
                 }
             }
-            Msg::Login(result) => match result {
+            Msg::Login(submit, _) if !self.phase.accepts_login_result(self.submit, submit) => {}
+            Msg::Login(_, result) => match result {
                 Err(error) => {
-                    self.show_login(widgets);
-                    widgets.status.set_label(&error);
-                    reply(&widgets.web, false, Some(&error));
+                    self.set_phase(widgets, Phase::Ready);
+                    self.set_status(widgets, None);
+                    post(
+                        &widgets.web,
+                        json!({ "type": "login_result", "ok": false, "message": error }),
+                    );
                 }
                 Ok(session) => {
                     self.machine.dispatch(Intent::SubmitLogin {
@@ -460,12 +434,13 @@ impl Component for App {
                     let spec = LaunchSpec {
                         region: Region::Taiwan,
                         game_dir: self.config.game_dir.clone().into(),
-                        user_path: self.user_path(),
+                        user_path: Some(self.user_path()),
                         session_id: session.session_id,
                         runtime: Runtime::Proton,
                         data_dir: Some(self.data.clone()),
                     };
-                    self.working(widgets, "正在啟動遊戲…");
+                    self.set_phase(widgets, Phase::Launching);
+                    self.set_status(widgets, logic::login_status(Phase::Launching));
                     let input = sender.input_sender().clone();
                     std::thread::spawn(move || {
                         let result =
@@ -477,44 +452,62 @@ impl Component for App {
             },
             Msg::Started(pid) => {
                 self.machine.dispatch(Intent::GameStarted { pid });
-                reply(&widgets.web, true, None);
+                post(&widgets.web, json!({ "type": "login_result", "ok": true }));
+                self.set_phase(widgets, Phase::Running);
+                self.set_status(widgets, None);
+                widgets.stack.set_visible_child_name("running");
+                widgets.pid.set_label(&format!("PID {pid}"));
+                widgets
+                    .running_hint
+                    .set_label(logic::running_hint(self.sync_spec().is_some()));
+                self.started = Some(Instant::now());
+                widgets.elapsed.set_label(&logic::elapsed_text(0));
+                let input = sender.input_sender().clone();
+                self.clock = Some(glib::timeout_add_seconds_local(1, move || {
+                    input.emit(Msg::Tick);
+                    glib::ControlFlow::Continue
+                }));
                 self.hold = root.application().map(|app| app.hold());
-                root.set_visible(false);
+                // Without a tray icon a hidden window could not be brought back.
+                if self.tray_available {
+                    root.set_visible(false);
+                }
+            }
+            Msg::Tick => {
+                if let Some(started) = self.started {
+                    widgets
+                        .elapsed
+                        .set_label(&logic::elapsed_text(started.elapsed().as_secs()));
+                }
             }
             Msg::Exited(result) => {
+                if let Some(clock) = self.clock.take() {
+                    clock.remove();
+                }
+                let seconds = self.started.take().map_or(0, |at| at.elapsed().as_secs());
+                post(&widgets.web, json!({ "type": "reset" }));
+                self.page_lock.page_unlocked();
                 self.after_game = true;
                 match result {
                     Ok(exit_code) => {
                         self.machine.dispatch(Intent::GameExited { exit_code });
-                        self.game_error =
-                            (exit_code != 0).then(|| format!("遊戲結束，exit code：{exit_code}"));
+                        // Settings are still pushed; then a short or failed run shows Failed.
+                        self.game_error = logic::game_exit_error(seconds, exit_code);
                         self.synchronize(widgets, &sender, true, None);
                     }
                     Err(error) => {
                         self.after_game = false;
-                        self.machine.dispatch(Intent::Reset);
-                        self.machine.dispatch(Intent::Start {
-                            args: self
-                                .machine
-                                .active_profile()
-                                .map(|profile| vec![format!("--profile={profile}")])
-                                .unwrap_or_default(),
-                        });
+                        self.restart_machine();
                         self.retry = Retry::Prepare;
-                        reply(&widgets.web, false, Some(&error));
                         self.fail(widgets, root, &error);
                     }
                 }
             }
-            Msg::Synced(result, after_game) => {
+            Msg::Synced(generation, ..) if generation != self.sync_generation => {}
+            Msg::Synced(_, result, after_game) => {
                 self.after_game = after_game;
                 match result {
                     Ok(SyncOutcome::Conflict { files }) => {
-                        self.busy = false;
-                        widgets.settings.set_sensitive(false);
-                        widgets.progress.set_visible(false);
-                        widgets.web.set_visible(false);
-                        widgets.status.set_label("請逐一選擇要保留的角色設定版本");
                         while let Some(child) = widgets.conflicts.first_child() {
                             widgets.conflicts.remove(&child);
                         }
@@ -523,6 +516,8 @@ impl Component for App {
                             let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
                             let title = gtk::Label::new(Some(&file.path));
                             title.set_wrap(true);
+                            title.set_xalign(0.0);
+                            title.add_css_class("heading");
                             row.append(&title);
                             let local = gtk::CheckButton::with_label("這台電腦");
                             let remote = gtk::CheckButton::with_label("同步資料夾");
@@ -534,24 +529,30 @@ impl Component for App {
                                     remote.set_active(true);
                                 }
                             }
+                            for button in [&local, &remote] {
+                                let input = sender.input_sender().clone();
+                                button.connect_toggled(move |_| input.emit(Msg::Choice));
+                            }
                             row.append(&local);
                             row.append(&remote);
                             widgets.conflicts.append(&row);
                             widgets.choices.push((file.path, local, remote));
                         }
-                        let apply = gtk::Button::with_label("套用選擇");
-                        let input = sender.input_sender().clone();
-                        apply.connect_clicked(move |_| input.emit(Msg::Resolve));
-                        widgets.conflicts.append(&apply);
-                        widgets.conflicts.parent().unwrap().set_visible(true);
+                        self.set_phase(widgets, Phase::Conflict);
+                        self.set_status(widgets, None);
+                        widgets.stack.set_visible_child_name("conflict");
+                        self.announce(widgets, "請逐一選擇要保留的角色設定版本");
                         if after_game {
                             attention(root, "角色設定在其他電腦上也改過，請選擇要保留的版本");
                         }
                     }
                     Ok(_) if after_game => {
                         if let Some(error) = self.game_error.take() {
+                            // The game failed on its own; Retry signs in again from the start.
+                            self.after_game = false;
+                            self.restart_machine();
+                            self.retry = Retry::Prepare;
                             self.fail(widgets, root, &error);
-                            widgets.retry.set_visible(false);
                             return;
                         }
                         self.machine.dispatch(Intent::SyncFinished);
@@ -563,47 +564,343 @@ impl Component for App {
                     Err(error) => self.fail(widgets, root, &format!("角色設定同步失敗：{error}")),
                 }
             }
-            Msg::Resolve => {
-                if self.busy {
+            Msg::Choice => self.refresh_button(widgets),
+            Msg::Action => match self.phase {
+                Phase::Offer { .. } => self.run_install(widgets, &sender, true),
+                Phase::Ready => self.request_submit(widgets, &sender),
+                Phase::Running if self.tray_available => root.set_visible(false),
+                Phase::Conflict => self.resolve(widgets, &sender),
+                Phase::Failed => match self.retry {
+                    Retry::Prepare => self.prepare(widgets, &sender),
+                    Retry::Pull => self.synchronize(widgets, &sender, false, None),
+                    Retry::Push => self.synchronize(widgets, &sender, true, None),
+                    Retry::Resolve => self.resolve(widgets, &sender),
+                },
+                _ => {}
+            },
+            Msg::Close | Msg::Quit => self.quit(root),
+            Msg::Tray(handle) => {
+                self.tray_available = handle.is_some();
+                self.tray = handle;
+                self.refresh_tray();
+                self.refresh_button(widgets);
+            }
+            Msg::TrayAvailable(available) => {
+                self.tray_available = available && self.tray.is_some();
+                if !self.tray_available && !root.is_visible() {
+                    root.present();
+                }
+                self.refresh_button(widgets);
+            }
+            Msg::TrayToggle => {
+                if !root.is_visible() {
+                    root.present();
+                } else if self.tray_available {
+                    root.set_visible(false);
+                }
+            }
+            Msg::WindowVisible(visible) => {
+                self.window_visible = visible;
+                self.refresh_tray();
+            }
+            Msg::Theme => self.send_theme(widgets),
+            Msg::PageLoading => self.page_gone(widgets),
+            Msg::ReloadPage => {
+                self.page_gone(widgets);
+                widgets.banner.set_revealed(false);
+                widgets.web.reload();
+            }
+            Msg::Worlds(result) => self.show_worlds(widgets, result),
+            Msg::WorldsOpened => match self.worlds_at {
+                Some(at) => {
+                    widgets
+                        .worlds_updated
+                        .set_label(&logic::updated_text(at.elapsed().as_secs()));
+                    if at.elapsed() > Duration::from_secs(60) {
+                        fetch_worlds(sender.input_sender().clone());
+                    }
+                }
+                // The last fetch failed: try again now that someone is looking.
+                None => fetch_worlds(sender.input_sender().clone()),
+            },
+            Msg::News(result) => self.show_news(widgets, &sender, result),
+            Msg::BannerImage(index, bytes) => {
+                if let (Some(picture), Ok(texture)) = (
+                    self.pictures.get(index),
+                    gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)),
+                ) {
+                    picture.set_paintable(Some(&texture));
+                }
+            }
+            Msg::BannerTick => {
+                let carousel = &widgets.carousel;
+                let pages = carousel.n_pages();
+                let paused = self.rotation_paused
+                    || !gtk::Settings::default()
+                        .is_some_and(|settings| settings.is_gtk_enable_animations())
+                    || !root.is_visible()
+                    || widgets
+                        .hero
+                        .state_flags()
+                        .intersects(gtk::StateFlags::PRELIGHT | gtk::StateFlags::FOCUS_WITHIN);
+                if pages > 1 && !paused {
+                    let next = (carousel.position().round() as u32 + 1) % pages;
+                    carousel.scroll_to(&carousel.nth_page(next), true);
+                }
+            }
+            Msg::BannerStep(step) => {
+                let carousel = &widgets.carousel;
+                let pages = carousel.n_pages() as i32;
+                if pages > 0 {
+                    let page = (carousel.position().round() as i32 + step).rem_euclid(pages);
+                    carousel.scroll_to(&carousel.nth_page(page as u32), true);
+                }
+            }
+            Msg::BannerPaused(paused) => self.rotation_paused = paused,
+            Msg::BannerActivated(index) => {
+                if let Some(link) = self.banner_links.get(index) {
+                    open_url(root, link);
+                }
+            }
+            Msg::NewsActivated(index) => {
+                if let Some(link) = usize::try_from(index)
+                    .ok()
+                    .and_then(|i| self.shown_links.get(i))
+                {
+                    open_url(root, link);
+                }
+            }
+            Msg::MoreNews => {
+                if let Some(links) = feeds::region_links(Region::Taiwan) {
+                    open_url(root, links.news);
+                }
+            }
+            Msg::Category(name) => self.fill_news(widgets, name.as_deref()),
+            Msg::NewsFit(rows) => {
+                self.news_limit = rows;
+                self.fill_news(widgets, widgets.categories.active_name().as_deref());
+            }
+            Msg::OpenUrl(url) => open_url(root, &url),
+            Msg::OpenGameDir => {
+                self.open_folder(widgets, root, PathBuf::from(&self.config.game_dir))
+            }
+            Msg::OpenGameSettings => {
+                let folder = self.user_path();
+                if folder.is_dir() {
+                    self.open_folder(widgets, root, folder);
+                } else {
+                    // Nothing is created here; the game makes the folder on its first run.
+                    let (title, body) = logic::missing_settings_folder(&home_relative(&folder));
+                    let alert = adw::AlertDialog::new(Some(title), Some(&body));
+                    alert.add_response("close", "好");
+                    alert.present(Some(root));
+                }
+            }
+            Msg::OpenPrefix => {
+                self.open_folder(widgets, root, ProtonLayout::new(&self.data).prefix)
+            }
+            Msg::Preferences => {
+                let prefix = ProtonLayout::new(&self.data).prefix;
+                let prefs = ui::preferences(
+                    sender.input_sender(),
+                    &home_relative(&prefix),
+                    logic::release_tag(proton::PROTON.url),
+                    logic::release_tag(proton::UMU.url),
+                );
+                prefs.dialog.present(Some(root));
+                widgets.prefs = Some(prefs);
+                self.refresh_prefs(widgets);
+            }
+            Msg::PreferencesClosed => widgets.prefs = None,
+            Msg::Shortcuts => ui::shortcuts().present(Some(root)),
+            Msg::About => ui::about().present(Some(root)),
+            Msg::PickFolder(folder) => {
+                let (title, current) = match folder {
+                    Folder::Game => ("選擇遊戲資料夾", self.config.game_dir.clone()),
+                    Folder::Sync => ("選擇同步資料夾", self.config.sync_dir.clone()),
+                    Folder::UserDefault => (
+                        "選擇預設設定檔位置",
+                        self.default_user_dir().to_string_lossy().into_owned(),
+                    ),
+                };
+                let dialog = gtk::FileDialog::builder().title(title).modal(true).build();
+                if !current.is_empty() && Path::new(&current).is_dir() {
+                    dialog.set_initial_folder(Some(&gio::File::for_path(&current)));
+                }
+                let input = sender.input_sender().clone();
+                dialog.select_folder(Some(root), None::<&gio::Cancellable>, move |result| {
+                    if let Some(path) = result.ok().and_then(|file| file.path()) {
+                        let path = path.to_string_lossy().into_owned();
+                        input.emit(match folder {
+                            Folder::Game => Msg::GameDir(path),
+                            Folder::Sync => Msg::SyncDir(Some(path)),
+                            Folder::UserDefault => Msg::UserDir(Some(path)),
+                        });
+                    }
+                });
+            }
+            Msg::GameDir(path) => {
+                if !self.can_change_settings() {
                     return;
                 }
-                let mut choices = BTreeMap::new();
-                for (path, local, remote) in &widgets.choices {
-                    let side = if local.is_active() {
-                        Side::Local
-                    } else if remote.is_active() {
-                        Side::Remote
-                    } else {
-                        widgets.status.set_label("每個檔案都必須選擇一個版本");
-                        return;
-                    };
-                    choices.insert(path.clone(), side);
+                let data = &self.data;
+                if logic::change_or_restore(
+                    &mut self.config,
+                    |c| &mut c.game_dir,
+                    path,
+                    |c| save(data, c, widgets),
+                ) {
+                    self.refresh_prefs(widgets);
+                    self.restart_machine();
+                    self.prepare(widgets, &sender);
                 }
-                self.synchronize(widgets, &sender, self.after_game, Some(choices));
             }
-            Msg::Retry => match self.retry {
-                Retry::Prepare => sender.input(Msg::Prepare),
-                Retry::Pull => self.synchronize(widgets, &sender, false, None),
-                Retry::Push => self.synchronize(widgets, &sender, true, None),
-                Retry::Resolve => sender.input(Msg::Resolve),
-            },
+            Msg::SyncDir(path) => {
+                if !self.can_change_settings() {
+                    return;
+                }
+                let data = &self.data;
+                let path = path.unwrap_or_default();
+                if logic::change_or_restore(
+                    &mut self.config,
+                    |c| &mut c.sync_dir,
+                    path,
+                    |c| save(data, c, widgets),
+                ) {
+                    self.refresh_prefs(widgets);
+                    self.sync_folder_changed(widgets, &sender);
+                }
+            }
+            // Changing where settings live moves nothing; sync then pulls for the new folder.
+            Msg::UserDir(path) => {
+                if !self.can_change_settings() {
+                    return;
+                }
+                let data = &self.data;
+                if logic::change_or_restore(
+                    &mut self.config,
+                    |c| &mut c.default_user_dir,
+                    path.unwrap_or_default(),
+                    |c| save(data, c, widgets),
+                ) {
+                    self.refresh_prefs(widgets);
+                    self.sync_folder_changed(widgets, &sender);
+                }
+            }
+            Msg::Profile(profile) => {
+                // A link's profile rules this run; the picker is disabled then.
+                let allowed = self.can_change_settings()
+                    && self.machine.active_profile().is_none()
+                    && profile != self.config.profile;
+                let data = &self.data;
+                if allowed
+                    && logic::change_or_restore(
+                        &mut self.config,
+                        |c| &mut c.profile,
+                        profile,
+                        |c| save(data, c, widgets),
+                    )
+                {
+                    self.sync_folder_changed(widgets, &sender);
+                }
+                // Also puts the picker back when the change was refused.
+                self.refresh_prefs(widgets);
+            }
+            Msg::NewProfile => {
+                if let Some(prefs) = &widgets.prefs {
+                    ui::new_profile(sender.input_sender(), profile_names())
+                        .present(Some(&prefs.dialog));
+                }
+            }
+            Msg::CreateProfile(name) => {
+                if !self.can_change_settings()
+                    || name.is_empty()
+                    || logic::check_new_profile(&name, &profile_names()).is_err()
+                {
+                    return;
+                }
+                let folder = profiles_dir().join(&name).join("ffxivConfig");
+                if let Err(error) = std::fs::create_dir_all(&folder) {
+                    widgets
+                        .toasts
+                        .add_toast(adw::Toast::new(&format!("無法建立設定檔：{error}")));
+                    return;
+                }
+                sender.input(Msg::Profile(name));
+            }
         }
     }
 }
 
 impl App {
-    fn save_config(&self) -> Result<(), Box<dyn std::error::Error>> {
-        for path in [&self.config.game_dir, &self.config.sync_dir] {
-            if !path.is_empty() && !Path::new(path).is_absolute() {
-                return Err("請使用完整的資料夾路徑".into());
-            }
+    /// The old page's login must not finish once a new load starts or its process dies.
+    fn page_gone(&mut self, widgets: &Widgets) {
+        self.submit += 1;
+        let next = self.phase.after_page_gone();
+        if next != self.phase {
+            self.set_phase(widgets, next);
+            self.set_status(widgets, None);
         }
-        std::fs::create_dir_all(&self.data)?;
-        std::fs::write(
-            self.data.join("config.json"),
-            serde_json::to_vec(&self.config)?,
-        )?;
-        Ok(())
+        self.page_ready = false;
+        self.page_lock.forget();
+        self.refresh_button(widgets);
+    }
+
+    /// The single path for a sync-folder change before launch; see logic::after_sync_folder_change.
+    fn sync_folder_changed(&mut self, widgets: &mut Widgets, sender: &ComponentSender<Self>) {
+        self.sync_generation += 1;
+        while let Some(child) = widgets.conflicts.first_child() {
+            widgets.conflicts.remove(&child);
+        }
+        widgets.choices.clear();
+        let step = logic::after_sync_folder_change(self.phase, self.retry);
+        if matches!(self.retry, Retry::Pull | Retry::Resolve) {
+            self.retry = Retry::Prepare;
+        }
+        if step == Some(Retry::Pull) {
+            self.synchronize(widgets, sender, false, None);
+        }
+    }
+
+    fn can_change_settings(&self) -> bool {
+        !self.phase.busy() && !self.after_game
+    }
+
+    /// Back to CheckingUpdate with the same profile, as a fresh start would.
+    fn restart_machine(&mut self) {
+        let args = self
+            .machine
+            .active_profile()
+            .map(|profile| vec![format!("--profile={profile}")])
+            .unwrap_or_default();
+        self.machine.dispatch(Intent::Reset);
+        self.machine.dispatch(Intent::Start { args });
+    }
+
+    fn prepare(&mut self, widgets: &mut Widgets, sender: &ComponentSender<Self>) {
+        // A restart or profile switch abandons any login attempt.
+        self.submit += 1;
+        self.retry = Retry::Prepare;
+        self.after_game = false;
+        self.set_phase(widgets, Phase::Runtime);
+        self.progress(
+            widgets,
+            &format!(
+                "正在準備 {} 與 umu {}…",
+                logic::release_tag(proton::PROTON.url),
+                logic::release_tag(proton::UMU.url)
+            ),
+            true,
+        );
+        let data = self.data.clone();
+        let input = sender.input_sender().clone();
+        std::thread::spawn(move || {
+            let result = proton::install(&data, &mut |done, total| {
+                input.emit(Msg::Progress(done, total))
+            })
+            .map_err(|error| error.to_string());
+            input.emit(Msg::Prepared(result));
+        });
     }
 
     fn patch_request(&self) -> PatchRequest {
@@ -616,27 +913,44 @@ impl App {
 
     /// Installing the whole game waits for the user: it is about 100 GB.
     fn offer_install(&mut self, widgets: &Widgets, check: &CheckResult) {
-        self.busy = false;
-        widgets.settings.set_sensitive(true);
-        widgets.progress.set_visible(false);
         let resume = check.state == InstallState::Installing;
+        self.set_phase(widgets, Phase::Offer { resume });
         let action = if resume { "繼續安裝" } else { "安裝" };
-        widgets.status.set_label(&format!(
-            "{} 還沒有安裝遊戲。{action}需要下載 {}，安裝後約佔 {}。",
-            self.config.game_dir,
-            size_text(check.total_bytes),
-            size_text(check.installed_bytes)
-        ));
-        widgets.install.set_label(if resume {
-            "繼續安裝遊戲"
-        } else {
-            "安裝遊戲"
-        });
-        widgets.install.set_visible(true);
+        self.progress(
+            widgets,
+            &format!(
+                "{} 還沒有安裝遊戲。{action}需要下載 {}，安裝後約佔 {}。",
+                self.config.game_dir,
+                logic::size_text(check.total_bytes),
+                logic::size_text(check.installed_bytes)
+            ),
+            false,
+        );
+        widgets.bar.set_visible(false);
     }
 
     /// Updates, or with `install_game` installs, the game on a worker thread.
-    fn run_install(&self, sender: &ComponentSender<Self>, install_game: bool) {
+    fn run_install(
+        &mut self,
+        widgets: &Widgets,
+        sender: &ComponentSender<Self>,
+        install_game: bool,
+    ) {
+        if install_game {
+            self.machine
+                .dispatch(Intent::UpdateChecked { needs_patch: true });
+        }
+        self.installing = install_game;
+        self.set_phase(widgets, Phase::Patching);
+        self.progress(
+            widgets,
+            if install_game {
+                "正在安裝遊戲…"
+            } else {
+                "正在更新遊戲…"
+            },
+            true,
+        );
         let request = PatchRequest {
             install_game,
             ..self.patch_request()
@@ -649,6 +963,64 @@ impl App {
             .map_err(|error| error.to_string());
             input.emit(Msg::Patched(result));
         });
+    }
+
+    fn patch_progress(&mut self, widgets: &Widgets, progress: PatchProgress) {
+        match progress {
+            PatchProgress::Checking => self.progress(widgets, "正在確認遊戲版本…", true),
+            PatchProgress::Downloading {
+                index,
+                count,
+                downloaded,
+                total,
+                bytes_per_second,
+                eta_seconds,
+                ..
+            } => {
+                let verb = if self.installing {
+                    "正在安裝遊戲"
+                } else {
+                    "正在更新遊戲"
+                };
+                self.progress(
+                    widgets,
+                    &format!("{verb} · 修補檔 {} / {count}", index + 1),
+                    false,
+                );
+                widgets
+                    .bar
+                    .set_fraction(downloaded as f64 / total.max(1) as f64);
+                widgets
+                    .progress_left
+                    .set_label(&logic::amount_text(downloaded, total));
+                let mut right = Vec::new();
+                if bytes_per_second > 0 {
+                    right.push(format!("{}/s", logic::size_text(bytes_per_second)));
+                }
+                if let Some(eta) = eta_seconds {
+                    right.push(logic::remaining_text(eta));
+                }
+                widgets.progress_right.set_label(&right.join(" · "));
+            }
+            PatchProgress::Applying {
+                index,
+                count,
+                name,
+                downloaded,
+                total,
+            } => {
+                self.progress(
+                    widgets,
+                    &format!("正在套用更新 · 修補檔 {} / {count}", index + 1),
+                    false,
+                );
+                widgets
+                    .bar
+                    .set_fraction(downloaded as f64 / total.max(1) as f64);
+                widgets.progress_left.set_label(&name);
+                widgets.progress_right.set_label("");
+            }
+        }
     }
 
     /// Login stays closed until the game is current; Retry runs the whole preparation again.
@@ -667,22 +1039,37 @@ impl App {
         self.fail(widgets, root, &format!("遊戲更新失敗：{error}"));
     }
 
-    fn user_path(&self) -> Option<PathBuf> {
-        self.machine.active_profile().map(|profile| {
-            glib::home_dir()
-                .join(".aetheryte/profiles")
-                .join(profile)
-                .join("ffxivConfig")
-        })
+    /// The profile for this run: a link's, else the saved one; None is 預設.
+    fn profile(&self) -> Option<&str> {
+        logic::effective_profile(self.machine.active_profile(), &self.config.profile)
+    }
+
+    /// The game always gets a user folder; launching creates it if it is missing.
+    fn user_path(&self) -> PathBuf {
+        logic::user_folder(
+            &glib::home_dir(),
+            &self.data,
+            self.profile(),
+            &self.config.default_user_dir,
+        )
+    }
+
+    fn default_user_dir(&self) -> PathBuf {
+        logic::user_folder(
+            &glib::home_dir(),
+            &self.data,
+            None,
+            &self.config.default_user_dir,
+        )
     }
 
     fn sync_spec(&self) -> Option<SyncSpec> {
         if self.config.sync_dir.is_empty() {
             return None;
         }
-        let profile = self.machine.active_profile()?.to_owned();
+        let profile = logic::sync_key(self.profile()).to_owned();
         Some(SyncSpec {
-            user_path: self.user_path()?,
+            user_path: self.user_path(),
             store: self.config.sync_dir.clone().into(),
             state_file: self.data.join("sync").join(format!("{profile}.json")),
             profile,
@@ -692,7 +1079,7 @@ impl App {
 
     fn synchronize(
         &mut self,
-        widgets: &mut Widgets,
+        widgets: &Widgets,
         sender: &ComponentSender<Self>,
         after_game: bool,
         choices: Option<BTreeMap<String, Side>>,
@@ -704,9 +1091,11 @@ impl App {
         } else {
             Retry::Pull
         };
-        self.working(widgets, "正在同步角色設定…");
+        self.set_phase(widgets, Phase::Syncing);
+        self.progress(widgets, "正在同步角色設定…", true);
         let input = sender.input_sender().clone();
         let spec = self.sync_spec();
+        let generation = self.sync_generation;
         std::thread::spawn(move || {
             let result = match spec {
                 None => Ok(SyncOutcome::UpToDate),
@@ -717,98 +1106,571 @@ impl App {
                 },
             }
             .map_err(|error| error.to_string());
-            input.emit(Msg::Synced(result, after_game));
+            input.emit(Msg::Synced(generation, result, after_game));
         });
     }
 
-    fn working(&mut self, widgets: &Widgets, message: &str) {
-        self.busy = true;
-        self.ready = false;
-        widgets.settings.set_sensitive(false);
-        widgets.install.set_visible(false);
-        widgets.retry.set_visible(false);
-        widgets.web.set_sensitive(false);
-        widgets.status.set_label(message);
-        widgets.conflicts.parent().unwrap().set_visible(false);
+    fn resolve(&mut self, widgets: &Widgets, sender: &ComponentSender<Self>) {
+        let mut choices = BTreeMap::new();
+        for (path, local, remote) in &widgets.choices {
+            let side = if local.is_active() {
+                Side::Local
+            } else if remote.is_active() {
+                Side::Remote
+            } else {
+                return;
+            };
+            choices.insert(path.clone(), side);
+        }
+        self.synchronize(widgets, sender, self.after_game, Some(choices));
+    }
+
+    /// Launch is reserved now, before the page answers, so a relaunch cannot slip in.
+    fn request_submit(&mut self, widgets: &Widgets, sender: &ComponentSender<Self>) {
+        if self.phase != Phase::Ready || !self.form_ready() {
+            return;
+        }
+        self.submit += 1;
+        self.set_phase(widgets, Phase::Submitting);
+        self.set_status(widgets, None);
+        post(
+            &widgets.web,
+            json!({ "type": "request_submit", "attempt": self.submit }),
+        );
+        self.arm_timeout(sender, Phase::Submitting, SUBMIT_TIMEOUT);
+    }
+
+    fn arm_timeout(&self, sender: &ComponentSender<Self>, phase: Phase, after: Duration) {
+        let input = sender.input_sender().clone();
+        let submit = self.submit;
+        glib::timeout_add_local_once(after, move || input.emit(Msg::SubmitTimeout(submit, phase)));
+    }
+
+    /// Launch only needs a ready page; the page itself reports bad fields or a missing reCAPTCHA.
+    fn form_ready(&self) -> bool {
+        self.page_ready
+    }
+
+    fn page_message(
+        &mut self,
+        widgets: &mut Widgets,
+        sender: &ComponentSender<Self>,
+        root: &adw::ApplicationWindow,
+        raw: &str,
+    ) {
+        if widgets.web.uri().as_deref() != Some(PAGE) {
+            return;
+        }
+        let Some(message) = logic::parse_page_message(raw) else {
+            return;
+        };
+        let next = self.phase.after_page(self.submit, &message);
+        match message {
+            PageMessage::Ready { recaptcha } => {
+                if let Some(next) = next {
+                    // Any reply to the old page's login is dropped by its generation.
+                    self.submit += 1;
+                    self.set_phase(widgets, next);
+                    self.set_status(widgets, None);
+                }
+                self.page_ready = true;
+                // A fresh page knows nothing: tell it everything, the lock included.
+                let locked = self.phase.locks_fields();
+                self.page_lock.forget();
+                self.page_lock.want(locked);
+                for message in logic::ready_messages(theme(), locked, &self.email) {
+                    post(&widgets.web, message);
+                }
+                widgets.banner.set_revealed(!recaptcha);
+                self.refresh_button(widgets);
+            }
+            PageMessage::Validity { email, .. } => {
+                self.email.clone_from(&email);
+                widgets
+                    .account
+                    .set_label(if email.is_empty() { "帳號" } else { &email });
+                widgets.avatar.set_text(Some(&email));
+                if let Some(next) = next {
+                    self.set_phase(widgets, next);
+                }
+                self.refresh_button(widgets);
+            }
+            PageMessage::Size(height) => widgets.web.set_height_request(height.ceil() as i32),
+            PageMessage::SubmitIntent => self.request_submit(widgets, sender),
+            PageMessage::Verifying { .. } => {
+                if let Some(next) = next {
+                    self.set_phase(widgets, next);
+                    self.set_status(widgets, logic::login_status(next));
+                    self.arm_timeout(sender, Phase::Verifying, VERIFY_TIMEOUT);
+                }
+            }
+            PageMessage::SubmitError { .. } => {
+                if let Some(next) = next {
+                    self.set_phase(widgets, next);
+                    // The page shows its own error; the status line does not repeat it.
+                    self.set_status(widgets, logic::login_status(next));
+                }
+            }
+            PageMessage::OpenUrl(url) => open_url(root, &url),
+            PageMessage::SubmitLogin { fields: value, .. } => {
+                // Anything but the login Launch reserved is stale and dropped.
+                let Some(next) = next else {
+                    return;
+                };
+                self.set_phase(widgets, next);
+                self.set_status(widgets, logic::login_status(Phase::LoggingIn));
+                if !Path::new(&self.config.game_dir)
+                    .join("game/ffxiv_dx11.exe")
+                    .is_file()
+                {
+                    sender.input(Msg::Login(
+                        self.submit,
+                        Err("找不到 game/ffxiv_dx11.exe，請確認遊戲資料夾".to_owned()),
+                    ));
+                    return;
+                }
+                let field = |name: &str| value[name].as_str().unwrap_or_default().to_owned();
+                let credentials = LoginCredentials {
+                    region: Region::Taiwan,
+                    email: field("email"),
+                    password: field("password"),
+                    otp: field("otp"),
+                    recaptcha_token: field("recaptchaToken"),
+                    pre_encoded_hex: true,
+                };
+                let input = sender.input_sender().clone();
+                let submit = self.submit;
+                std::thread::spawn(move || {
+                    input.emit(Msg::Login(
+                        submit,
+                        auth::login(&credentials).map_err(|error| error.to_string()),
+                    ))
+                });
+            }
+        }
+    }
+
+    fn set_phase(&mut self, widgets: &Widgets, phase: Phase) {
+        self.phase = phase;
+        if let Some(locked) = self.page_lock.want(phase.locks_fields()) {
+            post(&widgets.web, json!({ "type": "lock", "value": locked }));
+        }
+        if matches!(
+            phase,
+            Phase::Ready | Phase::Submitting | Phase::Verifying | Phase::LoggingIn
+        ) {
+            widgets.stack.set_visible_child_name("form");
+        }
+        self.refresh_button(widgets);
+        self.refresh_prefs(widgets);
+        self.refresh_tray();
+    }
+
+    fn refresh_line(&self, widgets: &Widgets) {
+        let version = logic::version_line(
+            self.game_version.as_deref(),
+            self.patch_target.as_deref(),
+            self.phase == Phase::Patching,
+        );
+        let line = logic::card_line(self.phase, version, self.page_ready, self.after_game);
+        widgets
+            .version
+            .set_label(line.as_deref().unwrap_or_default());
+        widgets.version.set_visible(line.is_some());
+    }
+
+    /// The button and the line above it, which says why the button waits when it does.
+    /// The tray menu follows the phase, the game session and the window.
+    fn refresh_tray(&self) {
+        if let Some(tray) = &self.tray {
+            let (phase, after_game, visible) = (self.phase, self.after_game, self.window_visible);
+            tray.update(move |tray| {
+                tray.phase = phase;
+                tray.after_game = after_game;
+                tray.window_visible = visible;
+            });
+        }
+    }
+
+    /// Closing the window or 結束 quits; during a game session only after the user confirms.
+    fn quit(&self, root: &adw::ApplicationWindow) {
+        let Some(app) = root.application() else {
+            return;
+        };
+        if !logic::quit_needs_confirm(self.phase, self.after_game) {
+            app.quit();
+            return;
+        }
+        if root
+            .visible_dialog()
+            .is_some_and(|dialog| dialog.is::<adw::AlertDialog>())
+        {
+            root.present();
+            return;
+        }
+        let alert = adw::AlertDialog::new(
+            None,
+            Some("遊戲仍在執行，要結束 Aetheryte 嗎？結束後不會同步這次的設定。"),
+        );
+        alert.add_responses(&[("cancel", "取消"), ("quit", "結束")]);
+        alert.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
+        alert.set_default_response(Some("cancel"));
+        alert.set_close_response("cancel");
+        alert.connect_response(Some("quit"), move |_, _| app.quit());
+        root.present();
+        alert.present(Some(root));
+    }
+
+    fn refresh_button(&self, widgets: &Widgets) {
+        self.refresh_line(widgets);
+        let choices = widgets
+            .choices
+            .iter()
+            .all(|(_, local, remote)| local.is_active() || remote.is_active());
+        let button = self.phase.button(self.form_ready(), choices);
+        widgets.action.set_label(button.label);
+        widgets
+            .action
+            .set_sensitive(button.enabled || self.phase == Phase::Ready);
+        // Hiding needs a tray icon to come back from; without one the button says so.
+        let stranded = self.phase == Phase::Running && !self.tray_available;
+        widgets
+            .action
+            .set_tooltip_text(stranded.then_some("桌面沒有系統匣圖示，無法隱藏啟動器"));
+        // The split button's menu stays usable; only the main half follows the phase.
+        if let Some(main) = widgets.action.first_child() {
+            main.set_sensitive(button.enabled && !stranded);
+        }
+        if button.primary {
+            widgets.action.add_css_class("suggested-action");
+        } else {
+            widgets.action.remove_css_class("suggested-action");
+        }
+    }
+
+    fn refresh_prefs(&self, widgets: &Widgets) {
+        let Some(prefs) = &widgets.prefs else {
+            return;
+        };
+        let allowed = self.can_change_settings();
+        prefs.game.set_subtitle(if self.config.game_dir.is_empty() {
+            "尚未選擇"
+        } else {
+            &self.config.game_dir
+        });
+        prefs.sync.set_subtitle(if self.config.sync_dir.is_empty() {
+            "不同步"
+        } else {
+            &self.config.sync_dir
+        });
+        prefs
+            .sync_hint
+            .set_label(&logic::sync_caption(self.profile()));
+        let default = self.default_user_dir();
+        prefs.user_dir.set_subtitle(&home_relative(&default));
+        prefs
+            .restore_user_dir
+            .set_visible(default != logic::default_user_folder(&self.data));
+        prefs.restore_user_dir.set_sensitive(allowed);
+        let link = self.machine.active_profile();
+        let current = self.profile();
+        prefs.set_profiles(&profile_names(), current);
+        prefs.profile_info.set_label(&logic::profile_info(
+            link.map(|link| current.map_or("預設", |_| link)),
+        ));
+        prefs.profile_action.set_enabled(allowed && link.is_none());
+        prefs
+            .profile_button
+            .set_sensitive(allowed && link.is_none());
+        for button in &prefs.buttons {
+            button.set_sensitive(allowed);
+        }
+        prefs
+            .clear
+            .set_sensitive(allowed && !self.config.sync_dir.is_empty());
+    }
+
+    /// Replaces the fields with a centred message; `spinner` shows work without a known size.
+    fn progress(&mut self, widgets: &Widgets, title: &str, spinner: bool) {
+        widgets.stack.set_visible_child_name("progress");
+        widgets.progress_title.set_label(title);
+        widgets.spinner.set_visible(spinner);
+        widgets.bar.set_visible(!spinner);
+        widgets.progress_left.set_visible(!spinner);
+        widgets.progress_right.set_visible(!spinner);
+        if spinner {
+            widgets.progress_left.set_label("");
+            widgets.progress_right.set_label("");
+        }
+        self.set_status(widgets, None);
+        self.announce(widgets, title);
+    }
+
+    /// Launch progress is shown on the card line by set_phase; this only announces it.
+    fn set_status(&mut self, widgets: &Widgets, text: Option<&str>) {
+        if let Some(text) = text {
+            self.announce(widgets, text);
+        }
+    }
+
+    /// Screen readers hear each new state once, not every progress tick.
+    fn announce(&mut self, widgets: &Widgets, text: &str) {
+        if self.announced != text {
+            self.announced = text.to_owned();
+            widgets
+                .stack
+                .announce(text, gtk::AccessibleAnnouncementPriority::Medium);
+        }
     }
 
     fn show_login(&mut self, widgets: &Widgets) {
-        self.busy = false;
-        self.ready = true;
-        widgets.settings.set_sensitive(true);
-        widgets.progress.set_visible(false);
-        widgets.retry.set_visible(false);
-        widgets.conflicts.parent().unwrap().set_visible(false);
-        widgets.web.set_visible(true);
-        widgets.web.set_sensitive(true);
-        widgets.status.set_label(&match &self.game_version {
-            Some(version) => format!("準備就緒，請登入（遊戲版本 {version}）"),
-            None => "準備就緒，請登入".to_owned(),
-        });
+        self.retry = Retry::Prepare;
+        self.set_phase(widgets, Phase::Ready);
+        self.set_status(widgets, None);
     }
 
     fn fail(&mut self, widgets: &Widgets, root: &adw::ApplicationWindow, message: &str) {
-        self.busy = false;
-        self.ready = false;
-        widgets.settings.set_sensitive(!self.after_game);
-        widgets.progress.set_visible(false);
-        widgets.install.set_visible(false);
-        widgets.web.set_visible(false);
-        widgets.status.set_label(message);
-        widgets.retry.set_visible(true);
+        self.set_phase(widgets, Phase::Failed);
+        self.progress(widgets, message, false);
+        widgets.bar.set_visible(false);
+        widgets.progress_left.set_visible(false);
+        widgets.progress_right.set_visible(false);
         attention(root, message);
     }
-}
 
-/// Bytes as GB above one GiB, else MB, in the binary units file managers show.
-fn size_text(bytes: u64) -> String {
-    let bytes = bytes as f64;
-    if bytes >= 1_073_741_824.0 {
-        format!("{:.1} GB", bytes / 1_073_741_824.0)
-    } else {
-        format!("{:.1} MB", bytes / 1_048_576.0)
+    fn send_theme(&self, widgets: &Widgets) {
+        if self.page_ready {
+            post(&widgets.web, theme());
+        }
     }
-}
 
-fn duration_text(seconds: u64) -> String {
-    match seconds {
-        0..60 => "不到 1 分鐘".to_owned(),
-        60..3600 => format!("{} 分鐘", seconds.div_ceil(60)),
-        _ => format!("{} 小時 {} 分", seconds / 3600, seconds % 3600 / 60),
-    }
-}
-
-fn folder_row(root: &adw::ApplicationWindow, entry: &gtk::Entry) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    entry.set_hexpand(true);
-    row.append(entry);
-    let browse = gtk::Button::with_label("選擇…");
-    let root = root.clone();
-    let entry = entry.clone();
-    browse.connect_clicked(move |_| {
-        let chooser = gtk::FileChooserNative::new(
-            Some("選擇資料夾"),
-            Some(&root),
-            gtk::FileChooserAction::SelectFolder,
-            Some("選擇"),
-            Some("取消"),
-        );
-        let entry = entry.clone();
-        chooser.connect_response(move |chooser, response| {
-            if response == gtk::ResponseType::Accept
-                && let Some(path) = chooser.file().and_then(|file| file.path())
-            {
-                entry.set_text(&path.to_string_lossy());
+    fn show_worlds(&mut self, widgets: &Widgets, result: Result<Vec<World>, String>) {
+        while let Some(child) = widgets.world_list.first_child() {
+            widgets.world_list.remove(&child);
+        }
+        let (worlds, fresh) = logic::worlds_after_fetch(self.worlds.take(), result);
+        self.worlds = worlds;
+        let tone = logic::WorldTone::overall(self.worlds.as_deref());
+        match &self.worlds {
+            Some(worlds) => {
+                if fresh {
+                    self.worlds_at = Some(Instant::now());
+                }
+                for world in worlds {
+                    widgets.world_list.append(&ui::world_row(
+                        &world.name,
+                        world.status,
+                        world.can_create,
+                    ));
+                }
+                let age = self.worlds_at.map_or(0, |at| at.elapsed().as_secs());
+                widgets.worlds_updated.set_label(&logic::updated_text(age));
             }
-            chooser.destroy();
-        });
-        chooser.show();
-    });
-    row.append(&browse);
-    row
+            None => {
+                self.worlds_at = None;
+                let message = gtk::Label::new(Some(logic::WORLDS_UNAVAILABLE));
+                message.set_wrap(true);
+                message.add_css_class("dim-label");
+                widgets.world_list.append(&message);
+                widgets.worlds_updated.set_label("");
+            }
+        }
+        widgets.worlds.set_tooltip_text(Some(tone.summary()));
+        widgets
+            .worlds
+            .update_property(&[gtk::accessible::Property::Label(tone.summary())]);
+        for other in [logic::WorldTone::Down, logic::WorldTone::Unknown] {
+            widgets
+                .worlds
+                .remove_css_class(other.css_class().unwrap_or_default());
+        }
+        if let Some(class) = tone.css_class() {
+            widgets.worlds.add_css_class(class);
+        }
+        widgets.worlds.set_visible(true);
+    }
+
+    fn show_news(
+        &mut self,
+        widgets: &Widgets,
+        sender: &ComponentSender<Self>,
+        result: Result<News, String>,
+    ) {
+        let Ok(news) = result else {
+            // Only the 更多消息 link to the official site remains.
+            widgets.hero.set_visible(false);
+            return;
+        };
+        let count = news.banners.len();
+        for (index, banner) in news.banners.iter().enumerate() {
+            let (slide, picture) = ui::banner_slide(index, count, sender.input_sender());
+            widgets.carousel.append(&slide);
+            self.pictures.push(picture);
+            self.banner_links.push(banner.link.clone());
+            if logic::is_https(&banner.image) {
+                let input = sender.input_sender().clone();
+                let url = banner.image.clone();
+                std::thread::spawn(move || {
+                    if let Some(bytes) = fetch_bytes(&url) {
+                        input.emit(Msg::BannerImage(index, bytes));
+                    }
+                });
+            }
+        }
+        if count > 0 {
+            widgets.slides.set_visible_child_name("banners");
+        } else {
+            widgets.hero.set_visible(false);
+        }
+        for control in &widgets.banner_controls {
+            control.set_visible(count > 1);
+        }
+        if count > 1 && self.rotation.is_none() {
+            let input = sender.input_sender().clone();
+            self.rotation = Some(glib::timeout_add_seconds_local(
+                BANNER_INTERVAL,
+                move || {
+                    input.emit(Msg::BannerTick);
+                    glib::ControlFlow::Continue
+                },
+            ));
+        }
+        let has_items = !news.items.is_empty();
+        self.news = Some(news);
+        widgets.categories.set_visible(has_items);
+        widgets.news_frame.set_visible(has_items);
+        self.fill_news(widgets, widgets.categories.active_name().as_deref());
+    }
+
+    fn fill_news(&mut self, widgets: &Widgets, name: Option<&str>) {
+        let Some(news) = &self.news else {
+            return;
+        };
+        let category = match name {
+            Some("event") => Some(NewsCategory::Event),
+            Some("update") => Some(NewsCategory::Update),
+            Some("maint") => Some(NewsCategory::Maint),
+            _ => None,
+        };
+        widgets.news.remove_all();
+        self.shown_links.clear();
+        for item in logic::filter_news(&news.items, category)
+            .into_iter()
+            .take(self.news_limit)
+        {
+            let class = match item.category {
+                NewsCategory::Event => "tag-event",
+                NewsCategory::Update => "tag-update",
+                NewsCategory::Maint => "tag-maint",
+                NewsCategory::Other => "tag-other",
+            };
+            let title = if item.pinned {
+                format!("置頂 · {}", item.title)
+            } else {
+                item.title.clone()
+            };
+            widgets.news.append(&ui::news_row(
+                logic::category_label(item.category),
+                class,
+                &title,
+                &item.date,
+            ));
+            self.shown_links.push(item.link.clone());
+        }
+    }
+
+    fn open_folder(&self, widgets: &Widgets, root: &adw::ApplicationWindow, folder: PathBuf) {
+        if !folder.is_dir() {
+            widgets.toasts.add_toast(adw::Toast::new(&format!(
+                "找不到資料夾：{}",
+                home_relative(&folder)
+            )));
+            return;
+        }
+        gtk::FileLauncher::new(Some(&gio::File::for_path(folder))).launch(
+            Some(root),
+            None::<&gio::Cancellable>,
+            |_| {},
+        );
+    }
 }
 
+fn install_actions(input: &relm4::Sender<Msg>) {
+    let app = relm4::main_application();
+    let simple = |name: &str, msg: fn() -> Msg| {
+        let action = gio::SimpleAction::new(name, None);
+        let input = input.clone();
+        action.connect_activate(move |_, _| input.emit(msg()));
+        app.add_action(&action);
+    };
+    simple("preferences", || Msg::Preferences);
+    simple("shortcuts", || Msg::Shortcuts);
+    simple("about", || Msg::About);
+    simple("open-game-dir", || Msg::OpenGameDir);
+    simple("open-game-settings", || Msg::OpenGameSettings);
+    app.set_accels_for_action("app.preferences", &["<Control>comma"]);
+    app.set_accels_for_action("app.shortcuts", &["<Control>question"]);
+    app.set_accels_for_action("window.close", &["<Control>w"]);
+}
+
+fn fetch_worlds(input: relm4::Sender<Msg>) {
+    std::thread::spawn(move || {
+        input.emit(Msg::Worlds(
+            feeds::fetch_worlds(Region::Taiwan).map_err(|error| error.to_string()),
+        ))
+    });
+}
+
+fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
+    let response = reqwest::blocking::Client::builder()
+        .https_only(true)
+        .timeout(Duration::from_secs(15))
+        .build()
+        .ok()?
+        .get(url)
+        .send()
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    response.bytes().ok().map(|bytes| bytes.to_vec())
+}
+
+fn profiles_dir() -> PathBuf {
+    glib::home_dir().join(".aetheryte/profiles")
+}
+
+/// The profiles the picker offers, read from disk each time so new folders show up.
+fn profile_names() -> Vec<String> {
+    let names = std::fs::read_dir(profiles_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| entry.file_name().into_string().ok());
+    logic::listed_profiles(names)
+}
+
+fn home_relative(path: &Path) -> String {
+    match path.strip_prefix(glib::home_dir()) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// Only https links reach the browser, through the portal under Flatpak.
+fn open_url(root: &adw::ApplicationWindow, url: &str) {
+    if logic::is_https(url) {
+        gtk::UriLauncher::new(url).launch(Some(root), None::<&gio::Cancellable>, |_| {});
+    }
+}
+
+/// Failures and conflicts bring the window forward over any open dialog.
 fn attention(root: &adw::ApplicationWindow, message: &str) {
+    while let Some(dialog) = root.visible_dialog() {
+        if !dialog.close() {
+            dialog.force_close();
+        }
+    }
     root.present();
     if let Some(app) = root.application() {
         let notification = gio::Notification::new("Aetheryte");
@@ -817,8 +1679,7 @@ fn attention(root: &adw::ApplicationWindow, message: &str) {
     }
 }
 
-fn reply(web: &webkit6::WebView, ok: bool, message: Option<&str>) {
-    let payload = json!({ "type": "login_result", "ok": ok, "message": message });
+fn post(web: &webkit6::WebView, payload: Value) {
     web.evaluate_javascript(
         &format!("window.__aetheryteReceive?.({payload})"),
         None,
@@ -889,6 +1750,8 @@ fn login_view(input: relm4::Sender<Msg>) -> webkit6::WebView {
             ));
         }
     });
+    let reload = input.clone();
+    let loading = input.clone();
     let manager = webkit6::UserContentManager::new();
     manager.connect_script_message_received(Some("aetheryte"), move |_, value| {
         input.emit(Msg::Web(value.to_str().into()))
@@ -898,12 +1761,57 @@ fn login_view(input: relm4::Sender<Msg>) -> webkit6::WebView {
         .web_context(&context)
         .user_content_manager(&manager)
         .build();
+    // A crashed web process leaves a blank card; its fresh page then sends ready.
+    view.connect_web_process_terminated(move |_, _| reload.emit(Msg::ReloadPage));
+    view.connect_load_changed(move |_, event| {
+        if event == webkit6::LoadEvent::Started {
+            loading.emit(Msg::PageLoading);
+        }
+    });
+    // The card behind the fields is drawn by GTK.
+    view.set_background_color(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.0));
+    // A zero-height view never renders, so the page could not report its size.
+    view.set_height_request(180);
     view.load_uri(PAGE);
     view
 }
 
+/// The theme message from the system's light/dark choice and accent colour.
+fn theme() -> serde_json::Value {
+    let style = adw::StyleManager::default();
+    let dark = style.is_dark();
+    let accent = style.accent_color().to_standalone_rgba(dark);
+    let hex = format!(
+        "#{:02x}{:02x}{:02x}",
+        (accent.red() * 255.0).round() as u8,
+        (accent.green() * 255.0).round() as u8,
+        (accent.blue() * 255.0).round() as u8
+    );
+    logic::theme_message(dark, &hex)
+}
+
+/// Writes config.json; a failure is shown as a toast.
+fn save(data: &Path, config: &Config, widgets: &Widgets) -> bool {
+    let result: Result<(), Box<dyn std::error::Error>> = (|| {
+        std::fs::create_dir_all(data)?;
+        std::fs::write(data.join("config.json"), serde_json::to_vec(config)?)?;
+        Ok(())
+    })();
+    if let Err(error) = &result {
+        widgets
+            .toasts
+            .add_toast(adw::Toast::new(&format!("無法儲存設定：{error}")));
+    }
+    result.is_ok()
+}
+
 pub fn run() {
     adw::init().expect("initialize GTK and libadwaita");
+    // The application finds icons under its resource base path, /com/progamesigner/Aetheryte.
+    let icons =
+        glib::Bytes::from_static(include_bytes!(concat!(env!("OUT_DIR"), "/icons.gresource")));
+    gio::resources_register(&gio::Resource::from_data(&icons).expect("bundled icons"));
+    gtk::Window::set_default_icon_name(APP_ID);
     let application = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)

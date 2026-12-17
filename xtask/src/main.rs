@@ -193,6 +193,27 @@ fn linux() -> Result {
         &dist.join("aetheryte"),
     )?;
     copy_dir(&repo.join("web/dist"), &dist.join("web"))?;
+    // The same share/ layout the Flatpak installs, so the tarball carries its icon and launcher.
+    let share = dist.join("share");
+    for (from, to) in [
+        (
+            "linux/com.progamesigner.Aetheryte.desktop",
+            "applications/com.progamesigner.Aetheryte.desktop",
+        ),
+        (
+            "assets/icon/aetheryte.svg",
+            "icons/hicolor/scalable/apps/com.progamesigner.Aetheryte.svg",
+        ),
+        (
+            "assets/icon/aetheryte-symbolic.svg",
+            "icons/hicolor/symbolic/apps/com.progamesigner.Aetheryte-symbolic.svg",
+        ),
+    ] {
+        let to = share.join(to);
+        let parent = to.parent().expect("a share/ path has a folder");
+        fs::create_dir_all(parent).map_err(io_err(parent))?;
+        copy(&repo.join(from), &to)?;
+    }
     println!("{}", dist.join("aetheryte").display());
     Ok(())
 }

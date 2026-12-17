@@ -1,0 +1,1554 @@
+//! Decisions the window makes from its state, kept free of GTK so they can be unit tested.
+
+use aetheryte_core::feeds::{NewsCategory, NewsItem, World};
+use aetheryte_core::patch::version::Repository;
+use serde_json::{Value, json};
+
+/// What the login panel shows; the main button and the page lock follow from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Nothing has started yet; the first `Start` begins preparing.
+    Idle,
+    Runtime,
+    Checking,
+    Patching,
+    Offer {
+        resume: bool,
+    },
+    Ready,
+    /// Launch was accepted and `request_submit` sent; reserved before the page answers.
+    Submitting,
+    /// reCAPTCHA runs in the page.
+    Verifying,
+    LoggingIn,
+    /// Logged in and run_game is starting the game; only `Started` or `Exited` end it.
+    Launching,
+    Running,
+    Syncing,
+    Conflict,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Button {
+    pub label: &'static str,
+    pub enabled: bool,
+    /// Drawn with the accent colour (`.suggested-action`).
+    pub primary: bool,
+}
+
+impl Phase {
+    /// `form_ready` is the page's validity and reCAPTCHA state; `choices_made` counts for Conflict.
+    pub fn button(self, form_ready: bool, choices_made: bool) -> Button {
+        let (label, enabled, primary) = match self {
+            Self::Idle | Self::Runtime => ("準備中…", false, false),
+            Self::Checking => ("檢查中…", false, false),
+            // The core cannot pause a patch yet.
+            Self::Patching => ("暫停修補", false, false),
+            Self::Offer { resume: false } => ("安裝遊戲", true, true),
+            Self::Offer { resume: true } => ("繼續安裝遊戲", true, true),
+            Self::Ready => ("啟動遊戲", form_ready, true),
+            // Progress goes on the card line; the button just stays pressed.
+            Self::Submitting | Self::Verifying | Self::LoggingIn | Self::Launching => {
+                ("啟動遊戲", false, true)
+            }
+
+            Self::Running => ("隱藏啟動器", true, false),
+            Self::Syncing => ("同步中…", false, false),
+            Self::Conflict => ("套用", choices_made, true),
+            Self::Failed => ("重試", true, false),
+        };
+        Button {
+            label,
+            enabled,
+            primary,
+        }
+    }
+
+    /// Work is in flight: deep links, folder changes and Retry wait until it ends.
+    pub fn busy(self) -> bool {
+        matches!(
+            self,
+            Self::Runtime
+                | Self::Checking
+                | Self::Patching
+                | Self::Submitting
+                | Self::Verifying
+                | Self::LoggingIn
+                | Self::Launching
+                | Self::Running
+                | Self::Syncing
+        )
+    }
+
+    /// A login reserved by Launch; any other `submit_login` is stale and dropped.
+    pub fn accepts_submit_login(self) -> bool {
+        matches!(self, Self::Submitting | Self::Verifying)
+    }
+
+    /// Where a page message moves the login of attempt `current`; `None` leaves the phase alone.
+    /// Answers for any other attempt are stale and never move it.
+    pub fn after_page(self, current: u64, message: &PageMessage) -> Option<Self> {
+        let ours = |attempt: &Option<u64>| *attempt == Some(current);
+        match (self, message) {
+            (Self::Submitting, PageMessage::Verifying { attempt }) if ours(attempt) => {
+                Some(Self::Verifying)
+            }
+            (phase, PageMessage::SubmitLogin { attempt, .. })
+                if phase.accepts_submit_login() && ours(attempt) =>
+            {
+                Some(Self::LoggingIn)
+            }
+            // The page answers each attempt once; an error of any reason releases it.
+            (Self::Submitting | Self::Verifying, PageMessage::SubmitError { attempt, .. })
+                if ours(attempt) =>
+            {
+                Some(Self::Ready)
+            }
+            // A fresh page (reload or a restarted web process) knows nothing of the old login.
+            (Self::Submitting | Self::Verifying | Self::LoggingIn, PageMessage::Ready { .. }) => {
+                Some(Self::Ready)
+            }
+            _ => None,
+        }
+    }
+
+    /// A reloaded or crashed page ends any login; its attempt is abandoned with it.
+    pub fn after_page_gone(self) -> Self {
+        match self {
+            Self::Submitting | Self::Verifying | Self::LoggingIn => Self::Ready,
+            other => other,
+        }
+    }
+
+    /// Only the login thread of the current attempt may start the game.
+    pub fn accepts_login_result(self, current: u64, attempt: u64) -> bool {
+        self == Self::LoggingIn && attempt == current
+    }
+
+    /// A wait armed in `armed` expires only if the attempt never left that phase.
+    pub fn expires(self, armed: Self) -> bool {
+        self == armed && matches!(self, Self::Submitting | Self::Verifying)
+    }
+
+    /// Locked only around work; the page disables its own fields while it submits, and a locked
+    /// page ignores `request_submit`, so a login must never lock it.
+    pub fn locks_fields(self) -> bool {
+        matches!(
+            self,
+            Self::Idle
+                | Self::Runtime
+                | Self::Checking
+                | Self::Patching
+                | Self::Syncing
+                | Self::Launching
+                | Self::Running
+        )
+    }
+}
+
+/// Messages the login page posts, per the bridge contract.
+#[derive(Debug, PartialEq)]
+pub enum PageMessage {
+    Ready {
+        recaptcha: bool,
+    },
+    Validity {
+        valid: bool,
+        email: String,
+    },
+    Size(f64),
+    SubmitIntent,
+    Verifying {
+        attempt: Option<u64>,
+    },
+    SubmitLogin {
+        attempt: Option<u64>,
+        fields: Value,
+    },
+    SubmitError {
+        attempt: Option<u64>,
+        message: String,
+    },
+    OpenUrl(String),
+}
+
+pub fn parse_page_message(raw: &str) -> Option<PageMessage> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    let text = |name: &str| value[name].as_str().unwrap_or_default().to_owned();
+    let attempt = value["attempt"].as_u64();
+    Some(match value["type"].as_str()? {
+        "ready" => PageMessage::Ready {
+            recaptcha: value["recaptchaLoaded"] == true,
+        },
+        "validity" => PageMessage::Validity {
+            valid: value["valid"] == true,
+            email: text("email"),
+        },
+        "size" => PageMessage::Size(value["height"].as_f64().filter(|h| *h > 0.0)?),
+        "submit_intent" => PageMessage::SubmitIntent,
+        "verifying" => PageMessage::Verifying { attempt },
+        "submit_error" => PageMessage::SubmitError {
+            attempt,
+            message: text("message"),
+        },
+        "open_url" => PageMessage::OpenUrl(text("url")),
+        "submit_login" => PageMessage::SubmitLogin {
+            attempt,
+            fields: value,
+        },
+        _ => return None,
+    })
+}
+
+/// Links leave the launcher only for the web, never for files or custom schemes.
+pub fn is_https(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|url| url.scheme() == "https" && url.host_str().is_some())
+}
+
+/// The `theme` message for libadwaita's light or dark style; `focus` is the accent as #rrggbb.
+pub fn theme_message(dark: bool, focus: &str) -> Value {
+    let pick = |light: &str, dark_value: &str| if dark { dark_value } else { light }.to_owned();
+    json!({
+        "type": "theme",
+        "platform": "linux",
+        "scheme": if dark { "dark" } else { "light" },
+        "vars": {
+            "--ae-font": "\"Adwaita Sans\", Cantarell, \"Noto Sans CJK TC\", \"Noto Sans TC\", sans-serif",
+            "--ae-text": pick("rgba(0,0,6,0.8)", "#FFFFFF"),
+            "--ae-text-secondary": pick("rgba(0,0,6,0.6)", "rgba(255,255,255,0.7)"),
+            "--ae-field-bg": pick("rgba(0,0,6,0.07)", "rgba(255,255,255,0.1)"),
+            "--ae-field-border": "transparent",
+            "--ae-field-border-bottom": "transparent",
+            "--ae-focus": format!("{focus}80"),
+            "--ae-focus-style": "ring",
+            "--ae-icon-cell": pick("rgba(0,0,6,0.05)", "rgba(255,255,255,0.06)"),
+            "--ae-warning": pick("#905300", "#FFC252"),
+            "--ae-error": pick("#C30000", "#FF938C"),
+            "--ae-success": pick("#007C3D", "#78E9AB"),
+            "--ae-radius": "9px",
+            "--ae-field-height": "36px",
+        },
+    })
+}
+
+/// The newest game patch; expansion patches carry their own versions and never name the game's.
+pub fn patch_target<'a>(
+    patches: impl IntoIterator<Item = (Repository, &'a str)>,
+) -> Option<String> {
+    patches
+        .into_iter()
+        .filter(|(repository, _)| *repository == Repository::Game)
+        // Versions read yyyy.mm.dd.bbbb.rrrr, so text order is age order.
+        .map(|(_, version)| version)
+        .max()
+        .map(str::to_owned)
+}
+
+/// "遊戲 a → b" while patching, "遊戲 a · 已是最新" once current; nothing until a version is known.
+pub fn version_line(
+    installed: Option<&str>,
+    target: Option<&str>,
+    patching: bool,
+) -> Option<String> {
+    match (installed, target) {
+        (Some(installed), Some(target)) if patching => Some(format!("遊戲 {installed} → {target}")),
+        (Some(installed), None) if !patching => Some(format!("遊戲 {installed} · 已是最新")),
+        _ => None,
+    }
+}
+
+/// Bytes as GB above one GiB, else MB, in the binary units file managers show.
+pub fn size_text(bytes: u64) -> String {
+    let bytes = bytes as f64;
+    if bytes >= 1_073_741_824.0 {
+        format!("{:.1} GB", bytes / 1_073_741_824.0)
+    } else {
+        format!("{:.1} MB", bytes / 1_048_576.0)
+    }
+}
+
+pub fn remaining_text(seconds: u64) -> String {
+    match seconds {
+        0..60 => "剩餘不到 1 分鐘".to_owned(),
+        60..3600 => format!("剩餘約 {} 分鐘", seconds.div_ceil(60)),
+        _ => format!("剩餘約 {} 小時 {} 分", seconds / 3600, seconds % 3600 / 60),
+    }
+}
+
+/// "42% · 1.2 GB / 3.0 GB" under a progress bar.
+pub fn amount_text(done: u64, total: u64) -> String {
+    let percent = done.saturating_mul(100) / total.max(1);
+    format!("{percent}% · {} / {}", size_text(done), size_text(total))
+}
+
+pub fn elapsed_text(seconds: u64) -> String {
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+pub fn updated_text(seconds_ago: u64) -> String {
+    match seconds_ago / 60 {
+        0 => "剛剛更新".to_owned(),
+        minutes @ 1..60 => format!("{minutes} 分鐘前更新"),
+        _ => format!("{} 小時前更新", seconds_ago / 3600),
+    }
+}
+
+pub fn world_status_text(status: i64) -> &'static str {
+    match status {
+        0 => "維護中",
+        1 => "一般",
+        2 => "特別優待",
+        3 => "優待",
+        4 => "擁擠",
+        _ => "未知",
+    }
+}
+
+/// The title bar button's state: only maintenance is coloured, as in the design.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorldTone {
+    Down,
+    Normal,
+    /// The fetch failed or listed nothing.
+    Unknown,
+}
+
+impl WorldTone {
+    pub fn overall(worlds: Option<&[World]>) -> Self {
+        match worlds {
+            Some(worlds) if worlds.iter().any(|w| w.status == 0) => Self::Down,
+            Some(worlds) if !worlds.is_empty() => Self::Normal,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// `None` keeps the normal foreground colour of the other title bar buttons.
+    pub fn css_class(self) -> Option<&'static str> {
+        match self {
+            Self::Down => Some("world-down"),
+            Self::Normal => None,
+            Self::Unknown => Some("dim-label"),
+        }
+    }
+
+    /// The button's tooltip and accessible name, in words rather than colour alone.
+    pub fn summary(self) -> &'static str {
+        match self {
+            Self::Down => "伺服器狀態：有伺服器維護中",
+            Self::Normal => "伺服器狀態",
+            Self::Unknown => "伺服器狀態：無法載入",
+        }
+    }
+}
+
+/// A world's status word: red for 維護中, green for 優待/特別優待, normal text otherwise.
+pub fn world_text_class(status: i64) -> Option<&'static str> {
+    match status {
+        0 => Some("world-down"),
+        2 | 3 => Some("world-ok"),
+        _ => None,
+    }
+}
+
+/// A world's leading dot: red for 維護中, green otherwise.
+pub fn world_dot_class(status: i64) -> &'static str {
+    if status == 0 {
+        "world-down"
+    } else {
+        "world-ok"
+    }
+}
+
+pub fn category_label(category: NewsCategory) -> &'static str {
+    match category {
+        NewsCategory::Event => "活動",
+        NewsCategory::Update => "更新",
+        NewsCategory::Maint => "維護",
+        NewsCategory::Other => "其他",
+    }
+}
+
+/// Whole news rows that fit in `available` pixels; the rest stay behind 更多消息.
+pub fn rows_that_fit(available: i32, row_height: i32) -> usize {
+    if row_height <= 0 {
+        return 0;
+    }
+    usize::try_from(available.max(0) / row_height).unwrap_or_default()
+}
+
+/// Heights that stretch rows of natural height `base` to fill `target` exactly, extra pixels first.
+pub fn stretch_rows(base: &[i32], target: i32) -> Vec<i32> {
+    let count = i32::try_from(base.len()).unwrap_or(i32::MAX).max(1);
+    let extra = (target - base.iter().sum::<i32>()).max(0);
+    base.iter()
+        .zip(0..)
+        .map(|(height, index)| height + extra / count + i32::from(index < extra % count))
+        .collect()
+}
+
+/// A timed-out login; unlike `reset` it keeps the typed email and password.
+pub fn timeout_result() -> Value {
+    json!({ "type": "login_result", "ok": false, "message": "安全驗證逾時，請再試一次" })
+}
+
+/// Everything a fresh page needs after `ready`; the email comes back as a prefill once known.
+pub fn ready_messages(theme: Value, locked: bool, email: &str) -> Vec<Value> {
+    let mut messages = vec![
+        theme,
+        json!({ "type": "locale", "value": "zh-TW" }),
+        json!({ "type": "lock", "value": locked }),
+    ];
+    if !email.is_empty() {
+        messages.push(json!({ "type": "prefill", "email": email }));
+    }
+    messages
+}
+
+/// What the host last told the page about its lock, so the two always agree.
+#[derive(Debug, Default)]
+pub struct PageLock {
+    sent: Option<bool>,
+}
+
+impl PageLock {
+    /// The value to send for `wanted`, unless the page already has it.
+    pub fn want(&mut self, wanted: bool) -> Option<bool> {
+        (self.sent != Some(wanted)).then(|| {
+            self.sent = Some(wanted);
+            wanted
+        })
+    }
+
+    /// A `reset` unlocks the page by itself.
+    pub fn page_unlocked(&mut self) {
+        self.sent = Some(false);
+    }
+
+    /// A new page starts in an unknown state.
+    pub fn forget(&mut self) {
+        self.sent = None;
+    }
+}
+
+/// The popover body while no world list was ever loaded.
+pub const WORLDS_UNAVAILABLE: &str = "目前無法載入伺服器狀態。";
+
+/// The banner when the page cannot load reCAPTCHA; the same words on every platform.
+pub const RECAPTCHA_UNAVAILABLE: &str = "無法載入安全驗證，請確認網路連線後重新開啟 Aetheryte";
+
+/// The world list to show, and whether it is a new one. A failed or empty refresh keeps the
+/// last good list and its time, so it neither looks updated nor delays the next fetch.
+pub fn worlds_after_fetch(
+    last: Option<Vec<World>>,
+    result: Result<Vec<World>, String>,
+) -> (Option<Vec<World>>, bool) {
+    match result {
+        Ok(worlds) if !worlds.is_empty() => (Some(worlds), true),
+        _ => (last, false),
+    }
+}
+
+/// The profile for this run: a link or --profile wins over the saved choice; "default" is 預設.
+pub fn effective_profile<'a>(link: Option<&'a str>, saved: &'a str) -> Option<&'a str> {
+    link.or(Some(saved).filter(|saved| !saved.is_empty()))
+        .filter(|profile| !is_default(profile))
+}
+
+/// "default" is 預設 in any letter case, never a profile.
+fn is_default(name: &str) -> bool {
+    name.eq_ignore_ascii_case(DEFAULT_KEY)
+}
+
+/// A run under 10 s brings the launcher back; any longer run is a normal end, whatever the code
+/// (the game exits with 1 on a normal quit).
+pub fn game_exit_error(seconds: u64, code: i32) -> Option<String> {
+    (seconds < 10).then(|| format!("遊戲啟動後立即結束（結束代碼 {code}），請再試一次。"))
+}
+
+/// A game session is still going: quitting now skips this run's settings upload.
+pub fn quit_needs_confirm(phase: Phase, after_game: bool) -> bool {
+    matches!(phase, Phase::Launching | Phase::Running) || after_game
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayEntry {
+    /// A disabled line saying what the session is doing.
+    Status(&'static str),
+    /// Shows or hides the window; `show` says which.
+    Toggle {
+        label: &'static str,
+        show: bool,
+    },
+    Separator,
+    Quit,
+}
+
+/// The tray icon's menu: a status line only during a game session, then the window toggle and 結束.
+pub fn tray_menu(phase: Phase, after_game: bool, window_visible: bool) -> Vec<TrayEntry> {
+    let status = match phase {
+        Phase::Running => Some("遊戲執行中"),
+        Phase::Syncing if after_game => Some("正在同步角色設定…"),
+        _ => None,
+    };
+    let toggle = if window_visible {
+        TrayEntry::Toggle {
+            label: "隱藏 Aetheryte",
+            show: false,
+        }
+    } else {
+        TrayEntry::Toggle {
+            label: "顯示 Aetheryte",
+            show: true,
+        }
+    };
+    status
+        .map(TrayEntry::Status)
+        .into_iter()
+        .chain([toggle, TrayEntry::Separator, TrayEntry::Quit])
+        .collect()
+}
+
+/// The default folder's sync key, and a name no profile may take.
+pub const DEFAULT_KEY: &str = "default";
+
+/// Where the default settings live when the user has not chosen a folder.
+pub fn default_user_folder(data: &std::path::Path) -> std::path::PathBuf {
+    data.join("ffxivConfig")
+}
+
+/// The game's UserPath: the profile's ffxivConfig, else the default settings folder.
+pub fn user_folder(
+    home: &std::path::Path,
+    data: &std::path::Path,
+    profile: Option<&str>,
+    default_dir: &str,
+) -> std::path::PathBuf {
+    match profile {
+        Some(profile) => home
+            .join(".aetheryte/profiles")
+            .join(profile)
+            .join("ffxivConfig"),
+        None if default_dir.is_empty() => default_user_folder(data),
+        None => default_dir.into(),
+    }
+}
+
+pub fn sync_key(profile: Option<&str>) -> &str {
+    profile.unwrap_or(DEFAULT_KEY)
+}
+
+pub fn sync_caption(profile: Option<&str>) -> String {
+    match profile {
+        None => "在電腦之間同步預設設定。".to_owned(),
+        Some(profile) => format!("在電腦之間同步設定檔「{profile}」。"),
+    }
+}
+
+/// Folder names under ~/.aetheryte/profiles that work as profiles, sorted; "default" is reserved.
+pub fn listed_profiles(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut names: Vec<String> = names
+        .into_iter()
+        .filter(|name| {
+            !is_default(name)
+                && aetheryte_core::launch::parse_launch_args(&[format!("--profile={name}")]).is_ok()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// Why a name typed in 新增設定檔 cannot be used; an empty name is left to the caller.
+pub fn check_new_profile(name: &str, existing: &[String]) -> Result<(), &'static str> {
+    if is_default(name) {
+        Err("default 是保留名稱")
+    } else if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        Err("名稱只能使用英數字、- 或 _")
+    } else if existing.iter().any(|other| other == name) {
+        Err("已經有同名的設定檔")
+    } else {
+        Ok(())
+    }
+}
+
+pub fn profile_info(link: Option<&str>) -> String {
+    let base = "每個設定檔有自己的按鍵、介面與角色設定。也可以用 --profile main 或 aetheryte://launch?profile=main 指定，這時以指定的為準。";
+    match link {
+        None => base.to_owned(),
+        Some(link) => {
+            format!("{base}\n\n這次由連結或 --profile 指定為「{link}」，儲存的選擇不變。")
+        }
+    }
+}
+
+/// The line above the main button: launch progress, or why Launch must wait for the page, or
+/// else the game version.
+pub fn card_line(
+    phase: Phase,
+    version: Option<String>,
+    page_ready: bool,
+    after_game: bool,
+) -> Option<String> {
+    if let Some(status) = login_status(phase) {
+        return Some(status.to_owned());
+    }
+    // The game session (running, then its upload) has no use for the version.
+    if phase == Phase::Running || after_game {
+        return None;
+    }
+    if phase == Phase::Ready && !page_ready {
+        return Some("正在載入安全驗證…".to_owned());
+    }
+    version
+}
+
+/// The title and body when 打開遊戲設定資料夾 finds no folder yet.
+pub fn missing_settings_folder(path: &str) -> (&'static str, String) {
+    (
+        "找不到遊戲設定資料夾",
+        format!("遊戲第一次執行後才會建立這個資料夾。\n{path}"),
+    )
+}
+
+/// The host's status line during a login; errors and timeouts are shown by the page only.
+pub fn login_status(phase: Phase) -> Option<&'static str> {
+    match phase {
+        Phase::Submitting | Phase::Verifying => Some("安全驗證…"),
+        Phase::LoggingIn => Some("登入伺服器…"),
+        Phase::Launching => Some("正在啟動遊戲…"),
+        _ => None,
+    }
+}
+
+/// What 重試 does after a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retry {
+    Prepare,
+    Pull,
+    Push,
+    Resolve,
+}
+
+/// The one rule for a sync-folder change before launch: anything computed for the old folder
+/// (conflict, choices, a pending pull or resolve) is dropped and the new folder is pulled afresh.
+/// With sync off the pull reports up to date. `None`: nothing was pulled yet, and the next step
+/// (install, prepare) pulls with the new folder by itself.
+pub fn after_sync_folder_change(phase: Phase, retry: Retry) -> Option<Retry> {
+    let pulled = match phase {
+        Phase::Ready | Phase::Conflict => true,
+        Phase::Failed => matches!(retry, Retry::Pull | Retry::Resolve),
+        _ => false,
+    };
+    pulled.then_some(Retry::Pull)
+}
+
+/// Sets a field and saves; if saving fails the old value comes back, so memory matches the file.
+pub fn change_or_restore<C, T>(
+    config: &mut C,
+    field: fn(&mut C) -> &mut T,
+    value: T,
+    save: impl FnOnce(&C) -> bool,
+) -> bool {
+    let old = std::mem::replace(field(config), value);
+    let saved = save(config);
+    if !saved {
+        *field(config) = old;
+    }
+    saved
+}
+
+/// `None` is 全部.
+pub fn filter_news(items: &[NewsItem], category: Option<NewsCategory>) -> Vec<&NewsItem> {
+    items
+        .iter()
+        .filter(|item| category.is_none_or(|category| item.category == category))
+        .collect()
+}
+
+/// The launcher quits once the game exits and any sync succeeds; failures bring it back.
+pub fn running_hint(syncs: bool) -> &'static str {
+    if syncs {
+        "遊戲結束並同步角色設定後，啟動器會自動關閉"
+    } else {
+        "遊戲結束後，啟動器會自動關閉"
+    }
+}
+
+/// The release tag in a GitHub download URL, such as `1.4.4` in `…/download/1.4.4/…`.
+pub fn release_tag(url: &str) -> &str {
+    url.split_once("/download/")
+        .and_then(|(_, rest)| rest.split('/').next())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [Phase; 15] = [
+        Phase::Idle,
+        Phase::Launching,
+        Phase::Runtime,
+        Phase::Checking,
+        Phase::Patching,
+        Phase::Offer { resume: false },
+        Phase::Offer { resume: true },
+        Phase::Ready,
+        Phase::Submitting,
+        Phase::Verifying,
+        Phase::LoggingIn,
+        Phase::Running,
+        Phase::Syncing,
+        Phase::Conflict,
+        Phase::Failed,
+    ];
+
+    #[test]
+    fn the_first_start_is_not_refused() {
+        assert!(!Phase::Idle.busy());
+        assert!(!Phase::Idle.button(true, true).enabled);
+        assert!(Phase::Idle.locks_fields());
+    }
+
+    #[test]
+    fn launch_needs_a_ready_form() {
+        assert!(!Phase::Ready.button(false, true).enabled);
+        assert!(Phase::Ready.button(true, false).enabled);
+        assert_eq!(Phase::Ready.button(true, false).label, "啟動遊戲");
+    }
+
+    #[test]
+    fn busy_phases_disable_the_button_except_hide() {
+        for phase in ALL {
+            let button = phase.button(true, true);
+            if phase.busy() && phase != Phase::Running {
+                assert!(!button.enabled, "{phase:?}");
+            }
+        }
+        assert!(Phase::Running.button(false, false).enabled);
+    }
+
+    fn login(attempt: u64) -> PageMessage {
+        PageMessage::SubmitLogin {
+            attempt: Some(attempt),
+            fields: Value::Null,
+        }
+    }
+
+    fn error(attempt: u64) -> PageMessage {
+        PageMessage::SubmitError {
+            attempt: Some(attempt),
+            message: String::new(),
+        }
+    }
+
+    #[test]
+    fn only_a_reserved_login_is_accepted() {
+        for phase in ALL {
+            assert_eq!(
+                phase.accepts_submit_login(),
+                matches!(phase, Phase::Submitting | Phase::Verifying),
+                "{phase:?}"
+            );
+        }
+        assert_eq!(Phase::Ready.after_page(1, &login(1)), None);
+        assert_eq!(Phase::Checking.after_page(1, &login(1)), None);
+        assert_eq!(Phase::LoggingIn.after_page(1, &login(1)), None);
+        assert_eq!(
+            Phase::Verifying.after_page(1, &login(1)),
+            Some(Phase::LoggingIn)
+        );
+    }
+
+    #[test]
+    fn launch_reserves_the_window_before_verifying() {
+        // Between request_submit and verifying a deep link must find the launcher busy.
+        assert!(Phase::Submitting.busy());
+        assert!(!Phase::Submitting.button(true, true).enabled);
+        let verifying = PageMessage::Verifying { attempt: Some(3) };
+        assert_eq!(
+            Phase::Submitting.after_page(3, &verifying),
+            Some(Phase::Verifying)
+        );
+        assert_eq!(Phase::Verifying.after_page(3, &verifying), None);
+        assert_eq!(
+            Phase::Submitting.after_page(3, &login(3)),
+            Some(Phase::LoggingIn)
+        );
+        // Any submit_error (busy, locked, invalid, recaptcha) releases the reservation.
+        assert_eq!(
+            Phase::Submitting.after_page(3, &error(3)),
+            Some(Phase::Ready)
+        );
+        assert_eq!(
+            Phase::Verifying.after_page(3, &error(3)),
+            Some(Phase::Ready)
+        );
+        // An edit or a late error does not release a login already on its way.
+        let invalid = PageMessage::Validity {
+            valid: false,
+            email: String::new(),
+        };
+        assert_eq!(Phase::Submitting.after_page(3, &invalid), None);
+        assert_eq!(Phase::LoggingIn.after_page(3, &error(3)), None);
+    }
+
+    #[test]
+    fn stale_attempts_are_dropped() {
+        // Attempt 1 was abandoned; its answers arrive while attempt 2 is pending.
+        for phase in [Phase::Submitting, Phase::Verifying] {
+            assert_eq!(phase.after_page(2, &login(1)), None, "{phase:?}");
+            assert_eq!(phase.after_page(2, &error(1)), None, "{phase:?}");
+            assert_eq!(
+                phase.after_page(2, &PageMessage::Verifying { attempt: Some(1) }),
+                None
+            );
+        }
+        // An answer without an attempt cannot be matched to the current one.
+        let untagged = PageMessage::SubmitLogin {
+            attempt: None,
+            fields: Value::Null,
+        };
+        assert_eq!(Phase::Verifying.after_page(2, &untagged), None);
+        assert_eq!(
+            Phase::Verifying.after_page(2, &login(2)),
+            Some(Phase::LoggingIn)
+        );
+    }
+
+    #[test]
+    fn a_fresh_page_cancels_the_login() {
+        let ready = PageMessage::Ready { recaptcha: true };
+        for phase in [Phase::Submitting, Phase::Verifying, Phase::LoggingIn] {
+            assert_eq!(phase.after_page(1, &ready), Some(Phase::Ready), "{phase:?}");
+        }
+        for phase in [
+            Phase::Ready,
+            Phase::Checking,
+            Phase::Running,
+            Phase::Conflict,
+        ] {
+            assert_eq!(phase.after_page(1, &ready), None, "{phase:?}");
+        }
+        // The old page's late submit_login finds nothing reserved.
+        let after = Phase::Verifying.after_page(1, &ready).unwrap();
+        assert_eq!(after.after_page(1, &login(1)), None);
+    }
+
+    #[test]
+    fn a_lost_page_drops_the_login_in_flight() {
+        // submit_login(1), the web process dies, then the old login thread answers.
+        let mut current = 1;
+        let mut phase = Phase::Submitting
+            .after_page(current, &login(1))
+            .unwrap_or(Phase::Submitting);
+        phase = phase.after_page(current, &login(1)).unwrap_or(phase);
+        assert_eq!(phase, Phase::LoggingIn);
+        assert!(phase.accepts_login_result(current, 1));
+        current += 1;
+        phase = phase.after_page_gone();
+        assert_eq!(phase, Phase::Ready);
+        assert!(!phase.accepts_login_result(current, 1));
+        // Even a phase left as it was would no longer match the attempt.
+        assert!(!Phase::LoggingIn.accepts_login_result(current, 1));
+        for phase in [Phase::Submitting, Phase::Verifying, Phase::LoggingIn] {
+            assert_eq!(phase.after_page_gone(), Phase::Ready, "{phase:?}");
+        }
+        for phase in [
+            Phase::Ready,
+            Phase::Patching,
+            Phase::Running,
+            Phase::Conflict,
+        ] {
+            assert_eq!(phase.after_page_gone(), phase, "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn a_starting_game_outlives_the_page() {
+        // Login(Ok) hands over to run_game; no page event may take that back.
+        let ready = PageMessage::Ready { recaptcha: true };
+        assert!(Phase::Launching.busy());
+        assert!(!Phase::Launching.button(true, true).enabled);
+        assert_eq!(Phase::Launching.after_page_gone(), Phase::Launching);
+        assert_eq!(Phase::Launching.after_page(1, &ready), None);
+        assert_eq!(Phase::Launching.after_page(1, &login(1)), None);
+        assert!(!Phase::Launching.accepts_login_result(1, 1));
+        assert!(!Phase::Launching.expires(Phase::Launching));
+        assert!(Phase::Launching.locks_fields());
+    }
+
+    #[test]
+    fn a_sync_folder_change_always_pulls_the_new_folder() {
+        let retries = [Retry::Prepare, Retry::Pull, Retry::Push, Retry::Resolve];
+        // Pre-launch states where settings are unlocked and sync state for the old folder exists.
+        for (phase, retry) in [
+            (Phase::Ready, Retry::Prepare),
+            (Phase::Conflict, Retry::Pull),
+            (Phase::Failed, Retry::Pull),
+            (Phase::Failed, Retry::Resolve),
+        ] {
+            assert_eq!(
+                after_sync_folder_change(phase, retry),
+                Some(Retry::Pull),
+                "{phase:?} {retry:?}"
+            );
+        }
+        // Nothing pulled yet: the install offer and a failed prepare pull later with the new folder.
+        for (phase, retry) in [
+            (Phase::Offer { resume: false }, Retry::Prepare),
+            (Phase::Offer { resume: true }, Retry::Prepare),
+            (Phase::Failed, Retry::Prepare),
+            (Phase::Idle, Retry::Prepare),
+        ] {
+            assert_eq!(
+                after_sync_folder_change(phase, retry),
+                None,
+                "{phase:?} {retry:?}"
+            );
+        }
+        // Whatever the state, an old resolve (folder A's choices) or a push is never what runs.
+        for phase in ALL {
+            for retry in retries {
+                let step = after_sync_folder_change(phase, retry);
+                assert!(
+                    matches!(step, None | Some(Retry::Pull)),
+                    "{phase:?} {retry:?}"
+                );
+            }
+        }
+        // Syncing, logins and the game are busy, so the settings page refuses a change there.
+        for phase in [
+            Phase::Syncing,
+            Phase::Submitting,
+            Phase::Launching,
+            Phase::Running,
+        ] {
+            assert!(phase.busy(), "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn a_login_timeout_keeps_the_fields() {
+        let result = timeout_result();
+        assert_eq!(result["type"], "login_result");
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["message"], "安全驗證逾時，請再試一次");
+    }
+
+    #[test]
+    fn every_ready_gets_theme_locale_lock_and_email() {
+        let theme = json!({ "type": "theme" });
+        let kinds = |messages: Vec<Value>| -> Vec<String> {
+            messages
+                .iter()
+                .map(|m| m["type"].as_str().unwrap_or_default().to_owned())
+                .collect()
+        };
+        let messages = ready_messages(theme.clone(), true, "a@example.com");
+        assert_eq!(
+            kinds(messages.clone()),
+            ["theme", "locale", "lock", "prefill"]
+        );
+        assert_eq!(messages[2]["value"], true);
+        assert_eq!(messages[3]["email"], "a@example.com");
+        // Nothing to prefill before the user typed an email.
+        assert_eq!(
+            kinds(ready_messages(theme, false, "")),
+            ["theme", "locale", "lock"]
+        );
+    }
+
+    #[test]
+    fn the_page_lock_follows_a_reset() {
+        let mut lock = PageLock::default();
+        assert_eq!(lock.want(true), Some(true), "Running locks the page");
+        assert_eq!(lock.want(true), None);
+        // The game exits: the page is reset, which unlocks it; Syncing must lock it again.
+        lock.page_unlocked();
+        assert_eq!(lock.want(true), Some(true));
+        assert_eq!(lock.want(false), Some(false));
+        // A new page is unknown until told.
+        lock.forget();
+        assert_eq!(lock.want(false), Some(false));
+    }
+
+    #[test]
+    fn a_failed_refresh_keeps_the_last_worlds() {
+        let world = |status| World {
+            name: "伊弗利特".into(),
+            status,
+            can_create: true,
+        };
+        let good = Some(vec![world(1)]);
+        let len = |(list, _): (Option<Vec<World>>, bool)| list.map(|w| w.len());
+        let refreshed = |(_, fresh): (Option<Vec<World>>, bool)| fresh;
+        // A failure or an empty answer keeps the good list and does not count as an update.
+        for result in [Err("offline".to_owned()), Ok(Vec::new())] {
+            assert_eq!(
+                len(worlds_after_fetch(good.clone(), result.clone())),
+                Some(1)
+            );
+            assert!(!refreshed(worlds_after_fetch(good.clone(), result.clone())));
+            assert_eq!(len(worlds_after_fetch(None, result)), None);
+        }
+        assert_eq!(WORLDS_UNAVAILABLE, "目前無法載入伺服器狀態。");
+        let fetched = worlds_after_fetch(good, Ok(vec![world(0), world(1)]));
+        assert!(refreshed(fetched.clone()));
+        assert_eq!(len(fetched), Some(2));
+        assert_eq!(
+            RECAPTCHA_UNAVAILABLE,
+            "無法載入安全驗證，請確認網路連線後重新開啟 Aetheryte"
+        );
+        assert_eq!(WorldTone::Unknown.summary(), "伺服器狀態：無法載入");
+    }
+
+    #[test]
+    fn the_status_line_never_repeats_a_login_error() {
+        // The page shows failures and timeouts itself; the host line only narrates progress.
+        assert_eq!(login_status(Phase::Verifying), Some("安全驗證…"));
+        assert_eq!(login_status(Phase::LoggingIn), Some("登入伺服器…"));
+        assert_eq!(login_status(Phase::Launching), Some("正在啟動遊戲…"));
+        // Pressed and waiting for the page reads the same as verifying.
+        assert_eq!(login_status(Phase::Submitting), Some("安全驗證…"));
+        assert_eq!(login_status(Phase::Ready), None);
+    }
+
+    #[test]
+    fn launch_progress_takes_the_version_line() {
+        let version = || Some("遊戲 2026.11.05.0000.0000 · 已是最新".to_owned());
+        assert_eq!(card_line(Phase::Ready, version(), true, false), version());
+        // Until the page is ready, the line says why Launch cannot be pressed yet.
+        assert_eq!(
+            card_line(Phase::Ready, version(), false, false).as_deref(),
+            Some("正在載入安全驗證…")
+        );
+        for (phase, text) in [
+            (Phase::Submitting, "安全驗證…"),
+            (Phase::Verifying, "安全驗證…"),
+            (Phase::LoggingIn, "登入伺服器…"),
+            (Phase::Launching, "正在啟動遊戲…"),
+        ] {
+            assert_eq!(
+                card_line(phase, version(), true, false).as_deref(),
+                Some(text),
+                "{phase:?}"
+            );
+        }
+        // Outside a game session every phase without progress text shows the version.
+        for phase in [
+            Phase::Patching,
+            Phase::Syncing,
+            Phase::Failed,
+            Phase::Conflict,
+        ] {
+            assert_eq!(
+                card_line(phase, version(), true, false),
+                version(),
+                "{phase:?}"
+            );
+        }
+        assert_eq!(card_line(Phase::Ready, None, true, false), None);
+        // The game session hides it: the running card and the upload after the game.
+        assert_eq!(card_line(Phase::Running, version(), true, false), None);
+        for phase in [Phase::Syncing, Phase::Failed, Phase::Conflict] {
+            assert_eq!(card_line(phase, version(), true, true), None, "{phase:?}");
+        }
+        // The button keeps its label, disabled, while the card line narrates.
+        for phase in [
+            Phase::Submitting,
+            Phase::Verifying,
+            Phase::LoggingIn,
+            Phase::Launching,
+        ] {
+            let button = phase.button(true, true);
+            assert_eq!(
+                (button.label, button.enabled),
+                ("啟動遊戲", false),
+                "{phase:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_game_always_gets_a_user_folder() {
+        use std::path::Path;
+        let home = Path::new("/home/u");
+        let data = Path::new("/home/u/.local/share/aetheryte");
+        assert_eq!(
+            user_folder(home, data, Some("main"), ""),
+            home.join(".aetheryte/profiles/main/ffxivConfig")
+        );
+        // No profile: the chosen default folder, else the one in the app data.
+        assert_eq!(user_folder(home, data, None, ""), data.join("ffxivConfig"));
+        assert_eq!(default_user_folder(data), data.join("ffxivConfig"));
+        assert_eq!(
+            user_folder(home, data, None, "/mnt/cfg"),
+            Path::new("/mnt/cfg")
+        );
+        assert_eq!(
+            user_folder(home, data, Some("main"), "/mnt/cfg"),
+            home.join(".aetheryte/profiles/main/ffxivConfig")
+        );
+    }
+
+    #[test]
+    fn a_link_profile_wins_for_the_run_and_default_means_none() {
+        assert_eq!(effective_profile(None, ""), None);
+        assert_eq!(effective_profile(None, "main"), Some("main"));
+        assert_eq!(effective_profile(Some("alt"), "main"), Some("alt"));
+        // "default" is the default folder's sync key, never a profile.
+        assert_eq!(effective_profile(Some("default"), "main"), None);
+        assert_eq!(effective_profile(None, "default"), None);
+    }
+
+    #[test]
+    fn the_default_syncs_under_its_own_key() {
+        assert_eq!(sync_key(None), "default");
+        assert_eq!(sync_key(Some("main")), "main");
+        assert_eq!(sync_caption(None), "在電腦之間同步預設設定。");
+        assert_eq!(sync_caption(Some("main")), "在電腦之間同步設定檔「main」。");
+    }
+
+    #[test]
+    fn the_picker_lists_usable_profile_folders() {
+        let names = ["zeta", "default", "main", "bad name", "a.b", "alt-2"];
+        assert_eq!(
+            listed_profiles(names.map(str::to_owned)),
+            ["alt-2", "main", "zeta"]
+        );
+    }
+
+    #[test]
+    fn a_new_profile_name_is_checked() {
+        let existing = ["main".to_owned()];
+        assert_eq!(check_new_profile("alt_2", &existing), Ok(()));
+        assert_eq!(
+            check_new_profile("default", &existing),
+            Err("default 是保留名稱")
+        );
+        assert_eq!(
+            check_new_profile("main", &existing),
+            Err("已經有同名的設定檔")
+        );
+        for bad in ["a b", "a.b", "主要", "x/y"] {
+            assert_eq!(
+                check_new_profile(bad, &existing),
+                Err("名稱只能使用英數字、- 或 _"),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_profile_info_says_when_a_link_chose_it() {
+        let base = "每個設定檔有自己的按鍵、介面與角色設定。也可以用 --profile main 或 aetheryte://launch?profile=main 指定，這時以指定的為準。";
+        assert_eq!(profile_info(None), base);
+        assert_eq!(
+            profile_info(Some("alt")),
+            format!("{base}\n\n這次由連結或 --profile 指定為「alt」，儲存的選擇不變。")
+        );
+    }
+
+    #[test]
+    fn a_missing_settings_folder_says_why() {
+        let (title, body) = missing_settings_folder("~/.aetheryte/profiles/main/ffxivConfig");
+        assert_eq!(title, "找不到遊戲設定資料夾");
+        assert_eq!(
+            body,
+            "遊戲第一次執行後才會建立這個資料夾。\n~/.aetheryte/profiles/main/ffxivConfig"
+        );
+    }
+
+    #[test]
+    fn only_a_run_under_ten_seconds_is_a_failure() {
+        // The game exits with 1 on a normal quit, so the code alone means nothing.
+        for code in [0, 1, -1, 3] {
+            assert_eq!(game_exit_error(10, code), None, "{code}");
+            assert_eq!(game_exit_error(3600, code), None, "{code}");
+        }
+        assert_eq!(
+            game_exit_error(9, 0).as_deref(),
+            Some("遊戲啟動後立即結束（結束代碼 0），請再試一次。")
+        );
+        assert_eq!(
+            game_exit_error(2, 3).as_deref(),
+            Some("遊戲啟動後立即結束（結束代碼 3），請再試一次。")
+        );
+    }
+
+    #[test]
+    fn quitting_during_a_game_session_asks_first() {
+        for phase in [Phase::Launching, Phase::Running] {
+            assert!(quit_needs_confirm(phase, false), "{phase:?}");
+        }
+        // After the game: the upload, a conflict or a failed upload still has settings to push.
+        for phase in [Phase::Syncing, Phase::Conflict, Phase::Failed] {
+            assert!(quit_needs_confirm(phase, true), "{phase:?}");
+        }
+        for phase in [
+            Phase::Ready,
+            Phase::Failed,
+            Phase::Conflict,
+            Phase::Syncing,
+            Phase::Patching,
+        ] {
+            assert!(!quit_needs_confirm(phase, false), "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn the_tray_menu_follows_the_session_and_the_window() {
+        use TrayEntry::*;
+        assert_eq!(
+            tray_menu(Phase::Ready, false, true),
+            [
+                Toggle {
+                    label: "隱藏 Aetheryte",
+                    show: false
+                },
+                Separator,
+                Quit
+            ]
+        );
+        assert_eq!(
+            tray_menu(Phase::Running, false, false),
+            [
+                Status("遊戲執行中"),
+                Toggle {
+                    label: "顯示 Aetheryte",
+                    show: true
+                },
+                Separator,
+                Quit
+            ]
+        );
+        assert_eq!(
+            tray_menu(Phase::Syncing, true, false)[0],
+            Status("正在同步角色設定…")
+        );
+        // A sync before login is not a game session.
+        assert_eq!(
+            tray_menu(Phase::Syncing, false, true)[0],
+            Toggle {
+                label: "隱藏 Aetheryte",
+                show: false
+            }
+        );
+        assert_eq!(
+            tray_menu(Phase::Failed, true, true)[0],
+            Toggle {
+                label: "隱藏 Aetheryte",
+                show: false
+            }
+        );
+    }
+
+    #[test]
+    fn default_is_reserved_in_any_case() {
+        for name in ["default", "Default", "DEFAULT"] {
+            assert_eq!(effective_profile(Some(name), "main"), None, "{name}");
+            assert_eq!(effective_profile(None, name), None, "{name}");
+            assert_eq!(
+                check_new_profile(name, &[]),
+                Err("default 是保留名稱"),
+                "{name}"
+            );
+        }
+        let names = ["Default", "main", "DEFAULT"].map(str::to_owned);
+        assert_eq!(listed_profiles(names), ["main"]);
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_old_setting() {
+        let mut config = (String::from("/games/a"), 1);
+        assert!(!change_or_restore(
+            &mut config,
+            |c| &mut c.0,
+            "/games/b".into(),
+            |c| {
+                assert_eq!(c.0, "/games/b", "save sees the new value");
+                false
+            }
+        ));
+        assert_eq!(config.0, "/games/a");
+        assert!(change_or_restore(
+            &mut config,
+            |c| &mut c.0,
+            "/games/b".into(),
+            |_| true
+        ));
+        assert_eq!(config.0, "/games/b");
+    }
+
+    #[test]
+    fn a_stuck_verification_times_out() {
+        // Each wait is armed in its phase and expires only if the attempt is still there.
+        assert!(Phase::Submitting.expires(Phase::Submitting));
+        assert!(Phase::Verifying.expires(Phase::Verifying));
+        // The 20 s reply wait must not cut reCAPTCHA short once verifying started.
+        assert!(!Phase::Verifying.expires(Phase::Submitting));
+        for phase in [Phase::LoggingIn, Phase::Ready, Phase::Running] {
+            assert!(!phase.expires(Phase::Verifying), "{phase:?}");
+            assert!(!phase.expires(phase), "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn launch_does_not_lock_the_page() {
+        for phase in [
+            Phase::Ready,
+            Phase::Submitting,
+            Phase::Verifying,
+            Phase::LoggingIn,
+        ] {
+            assert!(!phase.locks_fields(), "{phase:?}");
+        }
+        for phase in [
+            Phase::Runtime,
+            Phase::Checking,
+            Phase::Patching,
+            Phase::Syncing,
+            Phase::Running,
+        ] {
+            assert!(phase.locks_fields(), "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn install_offer_and_conflict_wait_for_the_user() {
+        assert!(!Phase::Offer { resume: false }.busy());
+        assert!(!Phase::Conflict.button(true, false).enabled);
+        assert!(Phase::Conflict.button(true, true).enabled);
+        assert_eq!(
+            Phase::Offer { resume: true }.button(false, false).label,
+            "繼續安裝遊戲"
+        );
+    }
+
+    #[test]
+    fn parses_page_messages() {
+        assert_eq!(
+            parse_page_message(r#"{"type":"ready","origin":"x","recaptchaLoaded":true}"#),
+            Some(PageMessage::Ready { recaptcha: true })
+        );
+        assert_eq!(
+            parse_page_message(r#"{"type":"validity","valid":true,"email":"a@b.c"}"#),
+            Some(PageMessage::Validity {
+                valid: true,
+                email: "a@b.c".into()
+            })
+        );
+        assert_eq!(
+            parse_page_message(r#"{"type":"size","height":212.5}"#),
+            Some(PageMessage::Size(212.5))
+        );
+        assert_eq!(parse_page_message(r#"{"type":"size","height":-1}"#), None);
+        assert_eq!(parse_page_message(r#"{"type":"unknown"}"#), None);
+        assert_eq!(parse_page_message("not json"), None);
+        assert!(matches!(
+            parse_page_message(r#"{"type":"submit_login","attempt":4,"email":"61"}"#),
+            Some(PageMessage::SubmitLogin {
+                attempt: Some(4),
+                ..
+            })
+        ));
+        assert_eq!(
+            parse_page_message(r#"{"type":"submit_error","attempt":5,"reason":"locked"}"#),
+            Some(PageMessage::SubmitError {
+                attempt: Some(5),
+                message: String::new()
+            })
+        );
+        assert_eq!(
+            parse_page_message(r#"{"type":"verifying"}"#),
+            Some(PageMessage::Verifying { attempt: None })
+        );
+    }
+
+    #[test]
+    fn opens_only_https_links() {
+        assert!(is_https("https://policies.google.com/privacy"));
+        assert!(!is_https("http://example.com"));
+        assert!(!is_https("file:///etc/passwd"));
+        assert!(!is_https(
+            "aetheryte-web://aetheryte.ffxiv.com.tw/index.html"
+        ));
+        assert!(!is_https("javascript:alert(1)"));
+        assert!(!is_https(""));
+    }
+
+    #[test]
+    fn theme_carries_every_contract_variable() {
+        let message = theme_message(true, "#81d0ff");
+        assert_eq!(message["platform"], "linux");
+        assert_eq!(message["scheme"], "dark");
+        assert_eq!(message["vars"]["--ae-focus-style"], "ring");
+        assert_eq!(message["vars"]["--ae-focus"], "#81d0ff80");
+        for name in [
+            "--ae-font",
+            "--ae-text",
+            "--ae-text-secondary",
+            "--ae-field-bg",
+            "--ae-field-border",
+            "--ae-field-border-bottom",
+            "--ae-focus",
+            "--ae-focus-style",
+            "--ae-icon-cell",
+            "--ae-warning",
+            "--ae-error",
+            "--ae-success",
+            "--ae-radius",
+            "--ae-field-height",
+        ] {
+            assert!(message["vars"][name].is_string(), "{name}");
+        }
+        assert_ne!(
+            theme_message(false, "#000000")["vars"]["--ae-text"],
+            message["vars"]["--ae-text"]
+        );
+    }
+
+    #[test]
+    fn version_target_ignores_expansions() {
+        let patches = [
+            (Repository::Game, "2026.11.01.0000.0000"),
+            (Repository::Expansion(1), "2026.12.24.0000.0000"),
+            (Repository::Game, "2026.12.01.0000.0000"),
+        ];
+        assert_eq!(
+            patch_target(patches).as_deref(),
+            Some("2026.12.01.0000.0000")
+        );
+        assert_eq!(
+            patch_target([(Repository::Expansion(2), "2027.01.01.0000.0000")]),
+            None
+        );
+    }
+
+    #[test]
+    fn version_line_follows_patching() {
+        assert_eq!(
+            version_line(Some("a"), Some("b"), true).as_deref(),
+            Some("遊戲 a → b")
+        );
+        assert_eq!(
+            version_line(Some("a"), None, false).as_deref(),
+            Some("遊戲 a · 已是最新")
+        );
+        assert_eq!(version_line(Some("a"), Some("b"), false), None);
+        assert_eq!(version_line(None, None, false), None);
+    }
+
+    #[test]
+    fn formats_sizes_and_times() {
+        assert_eq!(size_text(1_572_864), "1.5 MB");
+        assert_eq!(size_text(3 * 1_073_741_824), "3.0 GB");
+        assert_eq!(amount_text(1, 0), "100% · 0.0 MB / 0.0 MB");
+        assert_eq!(remaining_text(59), "剩餘不到 1 分鐘");
+        assert_eq!(remaining_text(61), "剩餘約 2 分鐘");
+        assert_eq!(remaining_text(3_720), "剩餘約 1 小時 2 分");
+        assert_eq!(elapsed_text(2_537), "00:42:17");
+        assert_eq!(updated_text(30), "剛剛更新");
+        assert_eq!(updated_text(150), "2 分鐘前更新");
+        assert_eq!(updated_text(7_300), "2 小時前更新");
+    }
+
+    #[test]
+    fn runtime_versions_come_from_the_pinned_urls() {
+        assert_eq!(release_tag(aetheryte_core::proton::UMU.url), "1.4.4");
+        assert_eq!(
+            release_tag(aetheryte_core::proton::PROTON.url),
+            "GE-Proton11-16"
+        );
+        assert_eq!(release_tag("https://example.com/x"), "");
+    }
+
+    #[test]
+    fn running_hint_matches_what_happens_after_exit() {
+        assert!(running_hint(false).contains("自動關閉"));
+        assert!(running_hint(true).contains("同步"));
+        assert!(!running_hint(true).contains("登入畫面"));
+    }
+
+    #[test]
+    fn news_shows_only_whole_rows() {
+        assert_eq!(rows_that_fit(300, 43), 6);
+        assert_eq!(rows_that_fit(301, 43), 7);
+        assert_eq!(rows_that_fit(42, 43), 0);
+        assert_eq!(rows_that_fit(-5, 43), 0);
+        assert_eq!(rows_that_fit(300, 0), 0);
+        // Rows stretch so the last one ends on the list's bottom edge.
+        for target in 280..330 {
+            let base = [46, 47, 46, 47, 46, 47];
+            let rows = stretch_rows(&base, target);
+            assert_eq!(rows.iter().sum::<i32>(), target);
+            assert!(
+                rows.iter()
+                    .zip(base)
+                    .all(|(row, base)| (0..=9).contains(&(row - base)))
+            );
+        }
+        assert_eq!(stretch_rows(&[46, 46], 80), [46, 46]);
+    }
+
+    #[test]
+    fn worlds_and_news() {
+        let world = |status| World {
+            name: "伊弗利特".into(),
+            status,
+            can_create: true,
+        };
+        let overall = |statuses: &[i64]| {
+            let worlds: Vec<_> = statuses.iter().map(|s| world(*s)).collect();
+            WorldTone::overall(Some(&worlds))
+        };
+        assert_eq!(overall(&[1, 1]), WorldTone::Normal);
+        assert_eq!(overall(&[1, 3, 2, 4]), WorldTone::Normal);
+        assert_eq!(overall(&[4, 0, 2]), WorldTone::Down);
+        assert_eq!(overall(&[]), WorldTone::Unknown);
+        assert_eq!(WorldTone::overall(None), WorldTone::Unknown);
+        assert_eq!(WorldTone::Normal.css_class(), None);
+        assert_eq!(WorldTone::Down.css_class(), Some("world-down"));
+        assert_eq!(WorldTone::Normal.summary(), "伺服器狀態");
+        assert!(WorldTone::Unknown.summary().contains("無法載入"));
+        let texts: Vec<_> = (0..=4).map(world_text_class).collect();
+        assert_eq!(
+            texts,
+            [
+                Some("world-down"),
+                None,
+                Some("world-ok"),
+                Some("world-ok"),
+                None
+            ]
+        );
+        let dots: Vec<_> = (0..=4).map(world_dot_class).collect();
+        assert_eq!(
+            dots,
+            ["world-down", "world-ok", "world-ok", "world-ok", "world-ok"]
+        );
+        assert_eq!(world_status_text(2), "特別優待");
+        assert_eq!(world_status_text(9), "未知");
+        let item = |category| NewsItem {
+            title: String::new(),
+            date: String::new(),
+            category,
+            link: String::new(),
+            pinned: false,
+        };
+        let items = [item(NewsCategory::Event), item(NewsCategory::Maint)];
+        assert_eq!(filter_news(&items, None).len(), 2);
+        assert_eq!(filter_news(&items, Some(NewsCategory::Maint)).len(), 1);
+        assert_eq!(filter_news(&items, Some(NewsCategory::Update)).len(), 0);
+        assert_eq!(category_label(NewsCategory::Other), "其他");
+    }
+}

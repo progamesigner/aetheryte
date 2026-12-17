@@ -1,5 +1,11 @@
 #[cfg(target_os = "linux")]
 mod app;
+#[cfg(target_os = "linux")]
+mod logic;
+#[cfg(target_os = "linux")]
+mod tray;
+#[cfg(target_os = "linux")]
+mod ui;
 
 #[cfg(target_os = "linux")]
 fn main() {

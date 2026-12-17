@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/com/progamesigner/Aetheryte/icons/scalable/actions">
+    <file>aetheryte-world-status-symbolic.svg</file>
+    <file>aetheryte-official-menu-symbolic.svg</file>
+    <file>aetheryte-store-symbolic.svg</file>
+    <file>aetheryte-cart-symbolic.svg</file>
+  </gresource>
+  <!-- The app icon from assets/icon, so About and the window find it before installation. -->
+  <gresource prefix="/com/progamesigner/Aetheryte/icons/scalable/apps">
+    <file alias="com.progamesigner.Aetheryte.svg">aetheryte.svg</file>
+  </gresource>
+  <gresource prefix="/com/progamesigner/Aetheryte/icons/symbolic/apps">
+    <file alias="com.progamesigner.Aetheryte-symbolic.svg">aetheryte-symbolic.svg</file>
+  </gresource>
+</gresources>

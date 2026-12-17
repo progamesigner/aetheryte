@@ -1,0 +1,926 @@
+//! Builds the main window and the preferences dialog; the flow in `app.rs` fills them in.
+
+use relm4::adw::{self, prelude::*};
+use relm4::gtk::{self, gdk, gio, glib};
+
+use crate::app::{Folder, Msg};
+
+const CSS: &str = "
+.hero-frame { border-radius: 12px; }
+.hero { background: color-mix(in srgb, var(--window-fg-color) 7%, transparent); }
+.banner-slide { padding: 0; border-radius: 0; }
+.banner-controls { border-radius: 999px; padding: 2px 4px 2px 10px; background: rgba(0, 0, 0, 0.45); color: white; }
+.login-card { padding: 16px; }
+.news-row { min-height: 42px; padding: 0 14px; }
+.news-tag { font-weight: 700; font-size: 0.87em; }
+.tag-event { color: var(--accent-color); }
+.tag-update { color: var(--success-color); }
+.tag-maint { color: var(--warning-color); }
+.tag-other { color: color-mix(in srgb, var(--window-fg-color) 60%, transparent); }
+.numeric { font-feature-settings: \"tnum\"; }
+.elapsed { font-size: 26px; font-weight: 800; font-feature-settings: \"tnum\"; }
+.running-badge { min-width: 56px; min-height: 56px; border-radius: 28px; margin-bottom: 8px;
+  color: var(--success-color); background: color-mix(in srgb, var(--success-bg-color) 18%, transparent); }
+.world-row { min-height: 36px; }
+.world-down { color: var(--error-color); }
+.world-ok { color: var(--success-color); }
+.site-item { min-height: 32px; padding: 0 12px; font-weight: normal; }
+.region-row { min-height: 34px; padding: 0 6px; }
+";
+
+pub struct Widgets {
+    pub toasts: adw::ToastOverlay,
+    pub banner: adw::Banner,
+    pub worlds: gtk::MenuButton,
+    pub world_list: gtk::Box,
+    pub worlds_updated: gtk::Label,
+    pub hero: gtk::Overlay,
+    pub slides: gtk::Stack,
+    pub carousel: adw::Carousel,
+    /// Arrows, dots and pause; shown only with more than one banner.
+    pub banner_controls: [gtk::Widget; 3],
+    pub categories: adw::ToggleGroup,
+    pub news_frame: gtk::ScrolledWindow,
+    pub news: gtk::ListBox,
+    pub avatar: adw::Avatar,
+    pub account: gtk::Label,
+    pub stack: gtk::Stack,
+    pub web: webkit6::WebView,
+    pub progress_title: gtk::Label,
+    pub spinner: adw::Spinner,
+    pub bar: gtk::ProgressBar,
+    pub progress_left: gtk::Label,
+    pub progress_right: gtk::Label,
+    pub elapsed: gtk::Label,
+    pub pid: gtk::Label,
+    pub running_hint: gtk::Label,
+    pub conflicts: gtk::Box,
+    pub choices: Vec<(String, gtk::CheckButton, gtk::CheckButton)>,
+    pub version: gtk::Label,
+    pub action: adw::SplitButton,
+    pub prefs: Option<Prefs>,
+}
+
+pub struct Prefs {
+    pub dialog: adw::PreferencesDialog,
+    pub game: adw::ActionRow,
+    pub sync: adw::ActionRow,
+    /// When a profile syncs; behind an info button rather than inline.
+    pub sync_hint: gtk::Label,
+    pub buttons: Vec<gtk::Button>,
+    pub clear: gtk::Button,
+    pub user_dir: adw::ActionRow,
+    pub restore_user_dir: gtk::Button,
+    pub profile_button: gtk::MenuButton,
+    pub profile_info: gtk::Label,
+    /// prefs.profile: string state, the current profile ("" is 預設).
+    pub profile_action: gio::SimpleAction,
+}
+
+impl Prefs {
+    /// Rebuilds the picker: 預設, each profile, then 新增設定檔… in its own section.
+    pub fn set_profiles(&self, names: &[String], current: Option<&str>) {
+        let menu = gio::Menu::new();
+        let choices = gio::Menu::new();
+        for (label, value) in
+            std::iter::once(("預設", "")).chain(names.iter().map(|n| (n.as_str(), n.as_str())))
+        {
+            let item = gio::MenuItem::new(Some(label), None);
+            item.set_action_and_target_value(Some("prefs.profile"), Some(&value.to_variant()));
+            choices.append_item(&item);
+        }
+        menu.append_section(None, &choices);
+        let add = gio::Menu::new();
+        add.append(Some("新增設定檔…"), Some("prefs.new-profile"));
+        menu.append_section(None, &add);
+        self.profile_button.set_menu_model(Some(&menu));
+        self.profile_button.set_label(current.unwrap_or("預設"));
+        self.profile_action
+            .set_state(&current.unwrap_or_default().to_variant());
+    }
+}
+
+/// An ⓘ button whose popover explains a row; the label is filled in by the caller.
+fn info_button(tooltip: &str) -> (gtk::MenuButton, gtk::Label) {
+    let text = gtk::Label::builder()
+        .wrap(true)
+        .max_width_chars(36)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .build();
+    let button = gtk::MenuButton::builder()
+        .icon_name("help-about-symbolic")
+        .tooltip_text(tooltip)
+        .valign(gtk::Align::Center)
+        .css_classes(["flat", "circular"])
+        .popover(&gtk::Popover::builder().child(&text).build())
+        .build();
+    (button, text)
+}
+
+fn label(text: &str, classes: &[&str]) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    for class in classes {
+        label.add_css_class(class);
+    }
+    label
+}
+
+fn menu(items: &[(&str, &str)]) -> gio::Menu {
+    let menu = gio::Menu::new();
+    for (title, action) in items {
+        menu.append(Some(title), Some(action));
+    }
+    menu
+}
+
+pub fn install_css() {
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(CSS);
+    if let Some(display) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+}
+
+pub fn build(
+    root: &adw::ApplicationWindow,
+    input: &relm4::Sender<Msg>,
+    web: webkit6::WebView,
+) -> Widgets {
+    install_css();
+    let header = adw::HeaderBar::new();
+
+    let region = gtk::MenuButton::builder()
+        .tooltip_text("區域")
+        .child(&{
+            let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            content.append(&gtk::Image::from_icon_name(
+                "preferences-desktop-locale-symbolic",
+            ));
+            content.append(&label("台灣", &["heading"]));
+            content
+        })
+        .always_show_arrow(true)
+        .build();
+    region.update_property(&[gtk::accessible::Property::Label("區域：台灣")]);
+    let regions = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let mut group: Option<gtk::CheckButton> = None;
+    for (index, name) in ["台灣", "國際版（日本、北美、歐洲、大洋洲）", "韓國", "中國"]
+        .into_iter()
+        .enumerate()
+    {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        row.add_css_class("region-row");
+        let radio = gtk::CheckButton::with_label(name);
+        radio.set_hexpand(true);
+        radio.set_group(group.as_ref());
+        radio.set_active(index == 0);
+        row.append(&radio);
+        if index > 0 {
+            radio.set_sensitive(false);
+            row.append(&label("尚未支援", &["dim-label", "caption"]));
+        }
+        group.get_or_insert(radio);
+        regions.append(&row);
+    }
+    region.set_popover(Some(&gtk::Popover::builder().child(&regions).build()));
+    // Only Taiwan is supported, so the region menu stays hidden until another region is.
+    region.set_visible(false);
+    header.pack_start(&region);
+
+    let main_menu = gtk::MenuButton::builder()
+        .icon_name("emblem-system-symbolic")
+        .tooltip_text("主選單")
+        .primary(true)
+        .menu_model(&menu(&[
+            ("偏好設定", "app.preferences"),
+            ("鍵盤快捷鍵", "app.shortcuts"),
+            ("關於 Aetheryte", "app.about"),
+        ]))
+        .build();
+    header.pack_end(&main_menu);
+
+    // GTK menus draw no per-item icons, so the site menu is a popover of icon rows.
+    let site = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let site_popover = gtk::Popover::builder()
+        .child(&site)
+        .has_arrow(false)
+        .build();
+    site_popover.add_css_class("menu");
+    if let Some(links) = aetheryte_core::feeds::region_links(aetheryte_core::region::Region::Taiwan)
+    {
+        for (title, icon, url) in [
+            ("會員中心", "avatar-default-symbolic", links.member),
+            ("商城", "aetheryte-store-symbolic", links.store),
+            ("購買遊戲", "aetheryte-cart-symbolic", links.upgrade),
+        ] {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            row.append(&gtk::Image::from_icon_name(icon));
+            row.append(&gtk::Label::new(Some(title)));
+            let button = gtk::Button::builder()
+                .child(&row)
+                .css_classes(["flat", "site-item"])
+                .build();
+            button.update_property(&[gtk::accessible::Property::Label(&format!(
+                "{title}（在瀏覽器開啟）"
+            ))]);
+            let sender = input.clone();
+            let popover = site_popover.clone();
+            button.connect_clicked(move |_| {
+                popover.popdown();
+                sender.emit(Msg::OpenUrl(url.to_owned()));
+            });
+            site.append(&button);
+        }
+    }
+    let web_menu = gtk::MenuButton::builder()
+        .icon_name("aetheryte-official-menu-symbolic")
+        .tooltip_text("官方網站：會員中心、商城、購買遊戲")
+        .always_show_arrow(true)
+        .popover(&site_popover)
+        .visible(site.first_child().is_some())
+        .build();
+    header.pack_end(&web_menu);
+
+    let worlds = gtk::MenuButton::builder()
+        .icon_name("aetheryte-world-status-symbolic")
+        .tooltip_text("伺服器狀態")
+        .visible(false)
+        .build();
+    let world_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    world_box.set_size_request(300, -1);
+    let title_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let title = label("伺服器狀態", &["heading"]);
+    title.set_hexpand(true);
+    title.set_xalign(0.0);
+    title_row.append(&title);
+    let worlds_updated = label("", &["dim-label", "caption"]);
+    title_row.append(&worlds_updated);
+    world_box.append(&title_row);
+    let world_list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    world_box.append(&world_list);
+    let legend = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+    legend.set_halign(gtk::Align::Center);
+    legend.add_css_class("caption");
+    for (icon, class, text) in [
+        ("list-add-symbolic", "world-ok", "可建立新角色"),
+        ("window-close-symbolic", "world-down", "不可建立新角色"),
+    ] {
+        let item = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        let image = gtk::Image::from_icon_name(icon);
+        image.add_css_class(class);
+        item.append(&image);
+        item.append(&label(text, &["dim-label"]));
+        legend.append(&item);
+    }
+    world_box.append(&legend);
+    let world_popover = gtk::Popover::builder().child(&world_box).build();
+    let sender = input.clone();
+    world_popover.connect_show(move |_| sender.emit(Msg::WorldsOpened));
+    worlds.set_popover(Some(&world_popover));
+    header.pack_end(&worlds);
+
+    let banner = adw::Banner::builder()
+        .title(crate::logic::RECAPTCHA_UNAVAILABLE)
+        .button_label("重新載入")
+        .build();
+    let sender = input.clone();
+    banner.connect_button_clicked(move |_| sender.emit(Msg::ReloadPage));
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+
+    // 3:1, the official banners' own ratio, so Cover never crops them. The header bar sits
+    // above, so the banner keeps the row's margins and rounded corners instead of bleeding.
+    let carousel = adw::Carousel::builder().allow_scroll_wheel(false).build();
+    let slides = gtk::Stack::new();
+    let placeholder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    placeholder.add_css_class("hero");
+    slides.add_named(&placeholder, Some("placeholder"));
+    slides.add_named(&carousel, Some("banners"));
+    let hero = gtk::Overlay::builder()
+        .child(&slides)
+        .overflow(gtk::Overflow::Hidden)
+        .margin_top(18)
+        .margin_start(18)
+        .margin_end(18)
+        .css_classes(["hero-frame"])
+        .build();
+    hero.add_tick_callback(|hero, _| {
+        let height = hero.width() / 3;
+        if hero.width() > 0 && hero.height_request() != height {
+            hero.set_height_request(height);
+        }
+        glib::ControlFlow::Continue
+    });
+    let arrow = |icon: &str, name: &str, align: gtk::Align, step: i32| {
+        let button = gtk::Button::builder()
+            .icon_name(icon)
+            .tooltip_text(name)
+            .halign(align)
+            .valign(gtk::Align::Center)
+            .margin_start(12)
+            .margin_end(12)
+            .css_classes(["osd", "circular"])
+            .visible(false)
+            .build();
+        let sender = input.clone();
+        button.connect_clicked(move |_| sender.emit(Msg::BannerStep(step)));
+        hero.add_overlay(&button);
+        button
+    };
+    let previous = arrow("go-previous-symbolic", "上一則公告", gtk::Align::Start, -1);
+    let next = arrow("go-next-symbolic", "下一則公告", gtk::Align::End, 1);
+    let controls = gtk::Box::builder()
+        .spacing(4)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::End)
+        .margin_bottom(10)
+        .css_classes(["osd", "banner-controls"])
+        .visible(false)
+        .build();
+    let dots = adw::CarouselIndicatorDots::builder()
+        .carousel(&carousel)
+        .build();
+    controls.append(&dots);
+    let pause = gtk::ToggleButton::builder()
+        .icon_name("media-playback-pause-symbolic")
+        .tooltip_text("暫停輪播")
+        .css_classes(["flat", "circular"])
+        .build();
+    let sender = input.clone();
+    pause.connect_toggled(move |button| {
+        let paused = button.is_active();
+        button.set_icon_name(if paused {
+            "media-playback-start-symbolic"
+        } else {
+            "media-playback-pause-symbolic"
+        });
+        button.set_tooltip_text(Some(if paused {
+            "繼續輪播"
+        } else {
+            "暫停輪播"
+        }));
+        sender.emit(Msg::BannerPaused(paused));
+    });
+    controls.append(&pause);
+    hero.add_overlay(&controls);
+    content.append(&hero);
+
+    let lower = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+    lower.set_vexpand(true);
+    lower.set_margin_top(16);
+    lower.set_margin_bottom(18);
+    lower.set_margin_start(18);
+    lower.set_margin_end(18);
+    let news_side = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    news_side.set_hexpand(true);
+    let news_head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let categories = adw::ToggleGroup::new();
+    for (name, text) in [
+        ("all", "全部"),
+        ("event", "活動"),
+        ("update", "更新"),
+        ("maint", "維護"),
+    ] {
+        categories.add(adw::Toggle::builder().name(name).label(text).build());
+    }
+    categories.set_active_name(Some("all"));
+    categories.set_visible(false);
+    categories.update_property(&[gtk::accessible::Property::Label("消息分類")]);
+    let sender = input.clone();
+    categories.connect_active_name_notify(move |group| {
+        sender.emit(Msg::Category(group.active_name().map(Into::into)))
+    });
+    news_head.append(&categories);
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    news_head.append(&spacer);
+    let more = gtk::Button::builder()
+        .label("更多消息 ↗")
+        .css_classes(["flat", "accent"])
+        .build();
+    more.update_property(&[gtk::accessible::Property::Label("更多消息（在瀏覽器開啟）")]);
+    let sender = input.clone();
+    more.connect_clicked(move |_| sender.emit(Msg::MoreNews));
+    news_head.append(&more);
+    news_side.append(&news_head);
+    let news = gtk::ListBox::new();
+    news.add_css_class("boxed-list");
+    news.set_selection_mode(gtk::SelectionMode::None);
+    news.set_valign(gtk::Align::Start);
+    news.update_property(&[gtk::accessible::Property::Label("最新消息")]);
+    let sender = input.clone();
+    news.connect_row_activated(move |_, row| sender.emit(Msg::NewsActivated(row.index())));
+    // No scrolling: the list shows the whole rows that fit, re-counted as the window resizes.
+    let news_frame = gtk::ScrolledWindow::builder()
+        .child(&news)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::External)
+        .vexpand(true)
+        .visible(false)
+        .build();
+    let sender = input.clone();
+    let fitted = std::cell::Cell::new(usize::MAX);
+    let natural = std::cell::RefCell::new(Vec::new());
+    news_frame.add_tick_callback(move |frame, _| {
+        let list = frame
+            .child()
+            .and_downcast::<gtk::Viewport>()
+            .and_then(|viewport| viewport.child())
+            .and_downcast::<gtk::ListBox>();
+        let Some(list) = list else {
+            return glib::ControlFlow::Continue;
+        };
+        let mut rows = Vec::new();
+        while let Some(row) = list.row_at_index(i32::try_from(rows.len()).unwrap_or(i32::MAX)) {
+            rows.push(row);
+        }
+        // Natural height per row, taken once before it is stretched; rows are rebuilt on refill.
+        let mut known = natural.borrow_mut();
+        known.retain(|(row, _): &(glib::WeakRef<gtk::ListBoxRow>, i32)| row.upgrade().is_some());
+        let base: Vec<i32> = rows
+            .iter()
+            .filter_map(|row| {
+                if let Some((_, height)) = known
+                    .iter()
+                    .find(|(r, _)| r.upgrade().as_ref() == Some(row))
+                {
+                    return Some(*height);
+                }
+                // height() leaves out padding and separator; height_request covers them.
+                let natural = row.measure(gtk::Orientation::Vertical, -1).1;
+                (row.height() > 0 && row.height_request() < 0).then(|| {
+                    known.push((row.downgrade(), natural));
+                    natural
+                })
+            })
+            .collect();
+        drop(known);
+        // Wait until every new row is laid out; until then the list's height is stale.
+        if base.len() != rows.len() {
+            return glib::ControlFlow::Continue;
+        }
+        let size = |widget: &gtk::Widget| widget.measure(gtk::Orientation::Vertical, -1).1;
+        let outside =
+            size(list.upcast_ref()) - rows.iter().map(|row| size(row.upcast_ref())).sum::<i32>();
+        // A row's pitch includes the separator under it, which the last row does not have.
+        let pitch = match base.split_last() {
+            Some((last, [])) => last + 1,
+            Some((_, above)) => above.iter().copied().max().unwrap_or_default(),
+            // About 47 px per row until one is laid out.
+            None => 47,
+        };
+        let fit = crate::logic::rows_that_fit(frame.height() - outside.max(0) + 1, pitch).max(1);
+        if fit != fitted.replace(fit) {
+            sender.emit(Msg::NewsFit(fit));
+        }
+        // Stretch the rows so the last one ends exactly on the login card's bottom edge.
+        if list.height() > 0 && rows.len() == fit && base.len() == fit {
+            let heights = crate::logic::stretch_rows(&base, frame.height() - outside);
+            for (row, height) in rows.iter().zip(heights) {
+                row.set_height_request(height);
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+    news_side.append(&news_frame);
+    lower.append(&news_side);
+
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    card.add_css_class("card");
+    card.add_css_class("login-card");
+    card.set_size_request(360, -1);
+    let account_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let avatar = adw::Avatar::new(36, None, true);
+    account_row.append(&avatar);
+    let account_text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    account_text.set_valign(gtk::Align::Center);
+    let account = label("帳號", &["heading"]);
+    account.set_xalign(0.0);
+    account.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    account_text.append(&account);
+    let region_label = label("台灣", &["dim-label", "caption"]);
+    region_label.set_xalign(0.0);
+    account_text.append(&region_label);
+    account_row.append(&account_text);
+    card.append(&account_row);
+
+    let stack = gtk::Stack::builder()
+        .vexpand(true)
+        .transition_type(gtk::StackTransitionType::Crossfade)
+        .build();
+    let form = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    form.append(&web);
+    stack.add_named(&form, Some("form"));
+
+    let progress = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    progress.set_valign(gtk::Align::Center);
+    let progress_title = label("", &["heading"]);
+    progress_title.set_wrap(true);
+    progress_title.set_xalign(0.0);
+    progress.append(&progress_title);
+    let spinner = adw::Spinner::builder().height_request(32).build();
+    progress.append(&spinner);
+    let bar = gtk::ProgressBar::new();
+    progress.append(&bar);
+    let detail = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let progress_left = label("", &["dim-label", "caption", "numeric"]);
+    progress_left.set_hexpand(true);
+    progress_left.set_xalign(0.0);
+    progress_left.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    let progress_right = label("", &["dim-label", "caption", "numeric"]);
+    detail.append(&progress_left);
+    detail.append(&progress_right);
+    progress.append(&detail);
+    stack.add_named(&progress, Some("progress"));
+
+    let running = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    running.set_valign(gtk::Align::Center);
+    let badge = gtk::Image::from_icon_name("media-playback-start-symbolic");
+    badge.set_pixel_size(24);
+    badge.add_css_class("running-badge");
+    badge.set_halign(gtk::Align::Center);
+    running.append(&badge);
+    running.append(&label("遊戲執行中", &["heading"]));
+    let elapsed = label("00:00:00", &["elapsed"]);
+    elapsed.update_property(&[gtk::accessible::Property::Label("遊玩時間")]);
+    running.append(&elapsed);
+    let pid = label("", &["dim-label", "caption", "numeric"]);
+    running.append(&pid);
+    let running_hint = label("", &["dim-label", "caption"]);
+    running_hint.set_wrap(true);
+    running_hint.set_justify(gtk::Justification::Center);
+    running_hint.set_margin_top(6);
+    running.append(&running_hint);
+    stack.add_named(&running, Some("running"));
+
+    let conflict = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    let conflict_title = label("請逐一選擇要保留的角色設定版本", &["heading"]);
+    conflict_title.set_wrap(true);
+    conflict_title.set_xalign(0.0);
+    conflict.append(&conflict_title);
+    let conflicts = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    conflict.append(
+        &gtk::ScrolledWindow::builder()
+            .child(&conflicts)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build(),
+    );
+    stack.add_named(&conflict, Some("conflict"));
+    card.append(&stack);
+
+    let version = label("", &["dim-label", "caption", "numeric"]);
+    version.set_tooltip_text(Some("啟動器版本在「主選單 › 關於 Aetheryte」"));
+    version.set_visible(false);
+    card.append(&version);
+    let action = adw::SplitButton::builder()
+        .label("準備中…")
+        .height_request(40)
+        .dropdown_tooltip("更多啟動選項")
+        .menu_model(&menu(&[
+            ("打開遊戲資料夾", "app.open-game-dir"),
+            ("打開遊戲設定資料夾", "app.open-game-settings"),
+        ]))
+        .build();
+    let sender = input.clone();
+    action.connect_clicked(move |_| sender.emit(Msg::Action));
+    card.append(&action);
+    // A wrapping label's natural width is its whole line; the clamp keeps the card at 360.
+    lower.append(
+        &adw::Clamp::builder()
+            .maximum_size(360)
+            .tightening_threshold(360)
+            .child(&card)
+            .build(),
+    );
+    content.append(&lower);
+
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&content));
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&header);
+    view.add_top_bar(&banner);
+    view.set_content(Some(&toasts));
+    root.set_content(Some(&view));
+
+    Widgets {
+        toasts,
+        banner,
+        worlds,
+        world_list,
+        worlds_updated,
+        hero,
+        slides,
+        carousel,
+        banner_controls: [previous.upcast(), next.upcast(), controls.upcast()],
+        categories,
+        news_frame,
+        news,
+        avatar,
+        account,
+        stack,
+        web,
+        progress_title,
+        spinner,
+        bar,
+        progress_left,
+        progress_right,
+        elapsed,
+        pid,
+        running_hint,
+        conflicts,
+        choices: Vec::new(),
+        version,
+        action,
+        prefs: None,
+    }
+}
+
+/// One row per world: status in words and colour, and whether it takes new characters.
+pub fn world_row(name: &str, status: i64, can_create: bool) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    row.add_css_class("world-row");
+    let dot = gtk::Image::from_icon_name("media-record-symbolic");
+    dot.add_css_class(crate::logic::world_dot_class(status));
+    row.append(&dot);
+    let title = label(name, &["heading"]);
+    title.set_hexpand(true);
+    title.set_xalign(0.0);
+    row.append(&title);
+    let text = label(crate::logic::world_status_text(status), &[]);
+    if let Some(class) = crate::logic::world_text_class(status) {
+        text.add_css_class(class);
+    }
+    row.append(&text);
+    let can = can_create && status != 4;
+    let (icon, class, words) = if can {
+        ("list-add-symbolic", "world-ok", "可建立新角色")
+    } else {
+        ("window-close-symbolic", "world-down", "不可建立新角色")
+    };
+    let mark = gtk::Image::from_icon_name(icon);
+    mark.add_css_class(class);
+    mark.set_tooltip_text(Some(words));
+    mark.update_property(&[gtk::accessible::Property::Label(words)]);
+    mark.set_accessible_role(gtk::AccessibleRole::Img);
+    row.append(&mark);
+    row
+}
+
+pub fn news_row(tag: &str, category_class: &str, title: &str, date: &str) -> gtk::ListBoxRow {
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    content.add_css_class("news-row");
+    let tag = label(tag, &["news-tag", category_class]);
+    tag.set_width_chars(4);
+    tag.set_xalign(0.0);
+    content.append(&tag);
+    let title = label(title, &[]);
+    title.set_hexpand(true);
+    title.set_xalign(0.0);
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    content.append(&title);
+    content.append(&label(date, &["dim-label", "caption", "numeric"]));
+    let row = gtk::ListBoxRow::builder()
+        .child(&content)
+        .activatable(true)
+        .build();
+    row.set_tooltip_text(Some(title.text().as_str()));
+    row
+}
+
+/// A focusable slide, so keyboard users can open the banner's link too.
+pub fn banner_slide(
+    index: usize,
+    count: usize,
+    input: &relm4::Sender<Msg>,
+) -> (gtk::Button, gtk::Picture) {
+    let picture = gtk::Picture::builder()
+        .content_fit(gtk::ContentFit::Cover)
+        .can_shrink(true)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    picture.add_css_class("hero");
+    let button = gtk::Button::builder()
+        .child(&picture)
+        .css_classes(["flat", "banner-slide"])
+        .hexpand(true)
+        .build();
+    let name = format!("官方公告 {} / {count}（在瀏覽器開啟）", index + 1);
+    button.update_property(&[gtk::accessible::Property::Label(&name)]);
+    let sender = input.clone();
+    button.connect_clicked(move |_| sender.emit(Msg::BannerActivated(index)));
+    (button, picture)
+}
+
+fn folder_button(input: &relm4::Sender<Msg>, label: &str, msg: fn() -> Msg) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .label(label)
+        .valign(gtk::Align::Center)
+        .build();
+    let sender = input.clone();
+    button.connect_clicked(move |_| sender.emit(msg()));
+    button
+}
+
+/// Settings apply as soon as they change; there is no save button.
+pub fn preferences(input: &relm4::Sender<Msg>, prefix: &str, proton: &str, umu: &str) -> Prefs {
+    let dialog = adw::PreferencesDialog::builder()
+        .title("偏好設定")
+        .search_enabled(true)
+        .content_width(640)
+        .content_height(720)
+        .build();
+
+    let game_page = adw::PreferencesPage::builder()
+        .title("遊戲")
+        .icon_name("input-gaming-symbolic")
+        .build();
+    let folders = adw::PreferencesGroup::builder().title("遊戲").build();
+    let game = adw::ActionRow::builder()
+        .title("遊戲資料夾")
+        .subtitle_selectable(true)
+        .build();
+    let browse_game = folder_button(input, "選擇…", || Msg::PickFolder(Folder::Game));
+    game.add_suffix(&browse_game);
+    folders.add(&game);
+    let user_dir = adw::ActionRow::builder()
+        .title("預設設定檔位置")
+        .subtitle_selectable(true)
+        .build();
+    let (user_info, user_text) = info_button("預設設定檔位置說明");
+    user_text.set_label("沒有選設定檔時，遊戲設定（FFXIV.cfg、角色設定、聊天記錄）存放的位置。");
+    let pick_user_dir = folder_button(input, "選擇…", || Msg::PickFolder(Folder::UserDefault));
+    let restore_user_dir = folder_button(input, "還原預設", || Msg::UserDir(None));
+    user_dir.add_suffix(&user_info);
+    user_dir.add_suffix(&pick_user_dir);
+    user_dir.add_suffix(&restore_user_dir);
+    folders.add(&user_dir);
+    let profile = adw::ActionRow::builder().title("設定檔").build();
+    let (profile_help, profile_info) = info_button("設定檔說明");
+    let profile_button = gtk::MenuButton::builder()
+        .always_show_arrow(true)
+        .valign(gtk::Align::Center)
+        .build();
+    profile.add_suffix(&profile_help);
+    profile.add_suffix(&profile_button);
+    profile.set_activatable_widget(Some(&profile_button));
+    folders.add(&profile);
+    let actions = gio::SimpleActionGroup::new();
+    let profile_action =
+        gio::SimpleAction::new_stateful("profile", Some(glib::VariantTy::STRING), &"".to_variant());
+    let sender = input.clone();
+    profile_action.connect_activate(move |_, value| {
+        if let Some(value) = value.and_then(|value| value.get::<String>()) {
+            sender.emit(Msg::Profile(value));
+        }
+    });
+    actions.add_action(&profile_action);
+    let new_profile = gio::SimpleAction::new("new-profile", None);
+    let sender = input.clone();
+    new_profile.connect_activate(move |_, _| sender.emit(Msg::NewProfile));
+    actions.add_action(&new_profile);
+    dialog.insert_action_group("prefs", Some(&actions));
+    game_page.add(&folders);
+    let sync_group = adw::PreferencesGroup::builder()
+        .title("角色設定同步")
+        .build();
+    let sync = adw::ActionRow::builder()
+        .title("同步資料夾")
+        .subtitle_selectable(true)
+        .build();
+    let browse_sync = folder_button(input, "選擇…", || Msg::PickFolder(Folder::Sync));
+    let clear = folder_button(input, "停用", || Msg::SyncDir(None));
+    let (info, sync_hint) = info_button("同步說明");
+    sync.add_suffix(&info);
+    sync.add_suffix(&browse_sync);
+    sync.add_suffix(&clear);
+    sync_group.add(&sync);
+    game_page.add(&sync_group);
+    dialog.add(&game_page);
+
+    let compat = adw::PreferencesPage::builder()
+        .title("相容層")
+        .icon_name("applications-system-symbolic")
+        .build();
+    let runtime = adw::PreferencesGroup::builder()
+        .title("執行環境")
+        .description("內建版本已驗證 SHA-256。")
+        .build();
+    let version = adw::ActionRow::builder()
+        .title("Proton 版本")
+        .subtitle(format!("由 umu-launcher {umu} 啟動"))
+        .build();
+    version.add_suffix(&label(&format!("{proton}（內建）"), &["dim-label"]));
+    runtime.add(&version);
+    let prefix_row = adw::ActionRow::builder()
+        .title("Wine Prefix")
+        .subtitle(prefix)
+        .subtitle_selectable(true)
+        .build();
+    let open = gtk::Button::builder()
+        .icon_name("folder-open-symbolic")
+        .tooltip_text("在「檔案」中打開")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    open.update_property(&[gtk::accessible::Property::Label(
+        "在「檔案」中打開 Wine Prefix",
+    )]);
+    let sender = input.clone();
+    open.connect_clicked(move |_| sender.emit(Msg::OpenPrefix));
+    prefix_row.add_suffix(&open);
+    runtime.add(&prefix_row);
+    compat.add(&runtime);
+    dialog.add(&compat);
+
+    let sender = input.clone();
+    dialog.connect_closed(move |_| sender.emit(Msg::PreferencesClosed));
+    Prefs {
+        dialog,
+        game,
+        sync,
+        sync_hint,
+        buttons: vec![browse_game, browse_sync, pick_user_dir],
+        clear,
+        user_dir,
+        restore_user_dir,
+        profile_button,
+        profile_info,
+        profile_action,
+    }
+}
+
+/// 新增設定檔: the name is checked as it is typed; 建立 sends Msg::CreateProfile.
+pub fn new_profile(input: &relm4::Sender<Msg>, existing: Vec<String>) -> adw::AlertDialog {
+    const HINT: &str = "英數字、- 或 _，最多 32 字";
+    let dialog = adw::AlertDialog::new(Some("新增設定檔"), None);
+    dialog.add_responses(&[("cancel", "取消"), ("create", "建立")]);
+    dialog.set_response_appearance("create", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("create"));
+    dialog.set_close_response("cancel");
+    dialog.set_response_enabled("create", false);
+    let name = adw::EntryRow::builder()
+        .title("名稱")
+        .max_length(32)
+        .activates_default(true)
+        .build();
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    list.append(&name);
+    let hint = label(HINT, &["dim-label", "caption"]);
+    hint.set_xalign(0.0);
+    hint.set_wrap(true);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    content.append(&list);
+    content.append(&hint);
+    dialog.set_extra_child(Some(&content));
+    let alert = dialog.clone();
+    name.connect_changed(move |name| {
+        let text = name.text();
+        let result = crate::logic::check_new_profile(&text, &existing);
+        hint.set_label(result.err().unwrap_or(HINT));
+        if result.is_err() {
+            hint.remove_css_class("dim-label");
+            hint.add_css_class("error");
+        } else {
+            hint.remove_css_class("error");
+            hint.add_css_class("dim-label");
+        }
+        alert.set_response_enabled("create", !text.is_empty() && result.is_ok());
+    });
+    let sender = input.clone();
+    dialog.connect_response(Some("create"), move |_, _| {
+        sender.emit(Msg::CreateProfile(name.text().to_string()))
+    });
+    dialog
+}
+
+pub fn shortcuts() -> adw::ShortcutsDialog {
+    let dialog = adw::ShortcutsDialog::new();
+    let section = adw::ShortcutsSection::new(Some("一般"));
+    section.add(adw::ShortcutsItem::new("偏好設定", "<Control>comma"));
+    section.add(adw::ShortcutsItem::new("鍵盤快捷鍵", "<Control>question"));
+    section.add(adw::ShortcutsItem::new("關閉視窗", "<Control>w"));
+    dialog.add(section);
+    dialog
+}
+
+pub fn about() -> adw::AboutDialog {
+    adw::AboutDialog::builder()
+        .application_name("Aetheryte")
+        .application_icon("com.progamesigner.Aetheryte")
+        .developer_name("progamesigner")
+        .version(env!("CARGO_PKG_VERSION"))
+        .license_type(gtk::License::MitX11)
+        .build()
+}
