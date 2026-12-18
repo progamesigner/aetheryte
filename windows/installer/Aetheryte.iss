@@ -1,10 +1,13 @@
-; Per-user installer for the unpackaged launcher; `cargo xtask windows` defines AppVersion and SourceDir.
+; Per-user installer for the unpackaged launcher; `cargo xtask` defines AppVersion, SourceDir and OutputName.
 
 #ifndef AppVersion
   #error Define AppVersion, for example /DAppVersion=0.1.0
 #endif
 #ifndef SourceDir
   #error Define SourceDir as the dotnet publish output folder
+#endif
+#ifndef OutputName
+  #define OutputName "aetheryte-" + AppVersion + "-windows-x64-setup"
 #endif
 
 [Setup]
@@ -19,7 +22,7 @@ DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
-OutputBaseFilename=Aetheryte-{#AppVersion}-windows-x64-setup
+OutputBaseFilename={#OutputName}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

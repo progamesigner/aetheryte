@@ -22,8 +22,8 @@
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <!-- The xUnit project in Tests/ builds on its own. -->
-    <DefaultItemExcludes>$(DefaultItemExcludes);Tests\**</DefaultItemExcludes>
+    <!-- Tests/ builds on its own; xtask keeps each variant's objects under obj/ and bin/. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);Tests\**;obj\**;bin\**</DefaultItemExcludes>
   </PropertyGroup>
 
   <!-- `-p:WindowsAppSDKSelfContained=false` builds the slim variant that needs the installed runtime. -->

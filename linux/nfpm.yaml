@@ -1,0 +1,45 @@
+# deb and rpm for distributions with libadwaita 1.8 or later; `cargo xtask dist linux` sets VERSION.
+name: aetheryte
+arch: amd64
+platform: linux
+version: ${VERSION}
+release: 1
+section: games
+priority: optional
+maintainer: 0x148
+vendor: 0x148
+homepage: https://github.com/progamesigner/aetheryte
+license: MIT
+description: FINAL FANTASY XIV launcher with settings sync across computers.
+overrides:
+  deb:
+    depends:
+      - libgtk-4-1
+      - libadwaita-1-0 (>= 1.8)
+      - libwebkitgtk-6.0-4
+      - python3
+      - tar
+  rpm:
+    depends:
+      - gtk4
+      - libadwaita >= 1.8
+      - webkitgtk6.0
+      - python3
+      - tar
+contents:
+  # The launcher finds web/ beside its real path, so /usr/bin only holds a link.
+  - src: linux/dist/aetheryte
+    dst: /usr/lib/aetheryte/aetheryte
+    file_info:
+      mode: 0755
+  - src: linux/dist/web
+    dst: /usr/lib/aetheryte/web
+    type: tree
+  - src: /usr/lib/aetheryte/aetheryte
+    dst: /usr/bin/aetheryte
+    type: symlink
+  - src: linux/dist/share/
+    dst: /usr/share
+    type: tree
+  - src: LICENSE
+    dst: /usr/share/licenses/aetheryte/LICENSE

@@ -1,4 +1,4 @@
-//! Build entry point for every platform: `cargo xtask <web|macos|windows|linux>`.
+//! Build entry point for every platform: `cargo xtask <web|macos|windows|linux|dist>`.
 
 use std::env;
 use std::fs;
@@ -13,6 +13,10 @@ tasks:
   macos [--debug]   build macos/dist/Aetheryte.app
   windows           build windows/dist/Aetheryte-<version>-windows-x64-setup.exe
   linux             build linux/dist/aetheryte and stage the login page
+  dist <platform>   build and package a release into dist/:
+                      macos    .dmg (needs dmgbuild) and .zip
+                      windows  setup.exe, setup-slim.exe (needs the Windows App Runtime) and portable .zip
+                      linux    .tar.gz, .deb and .rpm (needs nfpm) and the AUR PKGBUILD
 
 env:
   CODESIGN_IDENTITY  macOS signing identity (default: ad-hoc)
@@ -24,6 +28,8 @@ const MACOS_DEPLOYMENT_TARGET: &str = "15.0";
 
 type Result<T = ()> = std::result::Result<T, String>;
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -33,6 +39,9 @@ fn main() -> ExitCode {
         ["macos", "--debug"] => macos("debug"),
         ["windows"] => windows(),
         ["linux"] => linux(),
+        ["dist", "macos"] => dist_macos(),
+        ["dist", "windows"] => dist_windows(),
+        ["dist", "linux"] => dist_linux(),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -129,15 +138,27 @@ fn macos(config: &str) -> Result {
 }
 
 fn windows() -> Result {
-    let repo = repo();
+    let dist = repo().join("windows/dist");
+    let app = dist.join("app");
     ffi()?;
     web()?;
-    let version = env!("CARGO_PKG_VERSION");
-    let dist = repo.join("windows").join("dist");
-    let app = dist.join("app");
-    if app.exists() {
-        fs::remove_dir_all(&app).map_err(io_err(&app))?;
+    publish_windows(&app, true)?;
+    let setup = format!("aetheryte-{VERSION}-windows-x64-setup");
+    if inno_setup(&app, &dist, &setup)? {
+        println!("{}", dist.join(setup).with_extension("exe").display());
+    } else {
+        println!("{}", app.join("Aetheryte.exe").display());
     }
+    Ok(())
+}
+
+/// The full build carries the Windows App SDK runtime; the slim one loads the installed runtime.
+fn publish_windows(out: &Path, self_contained: bool) -> Result {
+    let repo = repo();
+    if out.exists() {
+        fs::remove_dir_all(out).map_err(io_err(out))?;
+    }
+    let variant = if self_contained { "full" } else { "slim" };
     let dotnet = env::var_os("DOTNET").unwrap_or_else(|| "dotnet".into());
     run(Command::new(dotnet)
         .args([
@@ -147,25 +168,200 @@ fn windows() -> Result {
             "Release",
         ])
         .args(["-r", "win-x64", "-p:Platform=x64"])
-        .arg(format!("-p:Version={version}"))
+        .arg(format!("-p:Version={VERSION}"))
+        .arg(format!("-p:WindowsAppSDKSelfContained={self_contained}"))
+        // Separate folders, so one variant's build never reuses the other's objects.
+        .arg(format!("-p:BaseIntermediateOutputPath=obj/{variant}/"))
+        .arg(format!("-p:BaseOutputPath=bin/{variant}/"))
         .arg("-o")
-        .arg(&app)
+        .arg(out)
         .current_dir(&repo))?;
+    trim_windows(out)
+}
+
+/// Drops debug symbols, WinRT metadata and the Windows App SDK's unused UI languages.
+fn trim_windows(app: &Path) -> Result {
+    for entry in fs::read_dir(app).map_err(io_err(app))? {
+        let path = entry.map_err(io_err(app))?.path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let unused = if path.is_dir() {
+            unused_language(&name, &file_names(&path)?)
+        } else {
+            name.ends_with(".pdb") || name.ends_with(".winmd")
+        };
+        if unused && path.is_dir() {
+            fs::remove_dir_all(&path).map_err(io_err(&path))?;
+        } else if unused {
+            fs::remove_file(&path).map_err(io_err(&path))?;
+        }
+    }
+    Ok(())
+}
+
+/// A folder of only `.mui` resources for a language other than English and Traditional Chinese.
+fn unused_language(folder: &str, files: &[String]) -> bool {
+    const KEEP: [&str; 3] = ["en-us", "zh-tw", "zh-hant"];
+    !files.is_empty()
+        && files.iter().all(|f| f.ends_with(".mui"))
+        && !KEEP.contains(&folder.to_ascii_lowercase().as_str())
+}
+
+fn file_names(dir: &Path) -> Result<Vec<String>> {
+    fs::read_dir(dir)
+        .map_err(io_err(dir))?
+        .map(|e| {
+            Ok(e.map_err(io_err(dir))?
+                .file_name()
+                .to_string_lossy()
+                .into_owned())
+        })
+        .collect()
+}
+
+/// False when Inno Setup is missing, so callers can still use the published app.
+fn inno_setup(app: &Path, out: &Path, name: &str) -> Result<bool> {
     let iscc = env::var_os("ISCC")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"));
     if !iscc.is_file() {
         eprintln!("xtask: Inno Setup not found, so no installer; set ISCC to build one");
-        println!("{}", app.join("Aetheryte.exe").display());
-        return Ok(());
+        return Ok(false);
     }
     run(Command::new(&iscc)
-        .arg(format!("/DAppVersion={version}"))
+        .arg(format!("/DAppVersion={VERSION}"))
         .arg(format!("/DSourceDir={}", app.display()))
-        .arg(format!("/O{}", dist.display()))
-        .arg(repo.join("windows/installer/Aetheryte.iss")))?;
-    let setup = dist.join(format!("Aetheryte-{version}-windows-x64-setup.exe"));
-    println!("{}", setup.display());
+        .arg(format!("/DOutputName={name}"))
+        .arg(format!("/O{}", out.display()))
+        .arg(repo().join("windows/installer/Aetheryte.iss")))?;
+    Ok(true)
+}
+
+fn dist_windows() -> Result {
+    let repo = repo();
+    let dist = dist_dir()?;
+    let stage = repo.join("windows/dist");
+    ffi()?;
+    web()?;
+
+    let full = stage.join("Aetheryte");
+    publish_windows(&full, true)?;
+    if !inno_setup(
+        &full,
+        &dist,
+        &format!("aetheryte-{VERSION}-windows-x64-setup"),
+    )? {
+        return Err("dist windows needs Inno Setup".into());
+    }
+    // The portable copy is the full build with a marker that keeps its data beside it.
+    fs::write(full.join("portable"), "").map_err(io_err(&full))?;
+    let zip = dist.join(format!("aetheryte-{VERSION}-windows-x64-portable.zip"));
+    run(Command::new("tar")
+        .arg("-a")
+        .arg("-cf")
+        .arg(&zip)
+        .arg("-C")
+        .arg(&stage)
+        .arg("Aetheryte"))?;
+
+    let slim = stage.join("slim");
+    publish_windows(&slim, false)?;
+    inno_setup(
+        &slim,
+        &dist,
+        &format!("aetheryte-{VERSION}-windows-x64-setup-slim"),
+    )?;
+    list(&dist)
+}
+
+fn dist_macos() -> Result {
+    let repo = repo();
+    let dist = dist_dir()?;
+    macos("release")?;
+    let app = repo.join("macos/dist/Aetheryte.app");
+    let name = format!("aetheryte-{VERSION}-macos-arm64");
+    run(Command::new("ditto")
+        .args(["-c", "-k", "--sequesterRsrc", "--keepParent"])
+        .arg(&app)
+        .arg(dist.join(format!("{name}.zip"))))?;
+    if !found("dmgbuild") {
+        return Err("dmgbuild not found: pipx install dmgbuild".into());
+    }
+    run(Command::new("dmgbuild")
+        .arg("-s")
+        .arg(repo.join("macos/dmg/settings.py"))
+        .arg("-D")
+        .arg(format!("app={}", app.display()))
+        .arg("-D")
+        .arg(format!(
+            "background={}",
+            repo.join("macos/dmg/background.png").display()
+        ))
+        .arg("Aetheryte")
+        .arg(dist.join(format!("{name}.dmg"))))?;
+    list(&dist)
+}
+
+fn dist_linux() -> Result {
+    let repo = repo();
+    let dist = dist_dir()?;
+    linux()?;
+    let stage = repo.join("linux/dist");
+    copy(&repo.join("LICENSE"), &stage.join("LICENSE"))?;
+    let tarball = format!("aetheryte-{VERSION}-linux-x86_64.tar.gz");
+    run(Command::new("tar")
+        .arg("-czf")
+        .arg(dist.join(&tarball))
+        .arg("-C")
+        .arg(&stage)
+        .arg("."))?;
+
+    if !found("nfpm") {
+        return Err("nfpm not found: see https://nfpm.goreleaser.com/install/".into());
+    }
+    for packager in ["deb", "rpm"] {
+        run(Command::new("nfpm")
+            .args([
+                "package",
+                "--config",
+                "linux/nfpm.yaml",
+                "--packager",
+                packager,
+            ])
+            .arg("--target")
+            .arg(&dist)
+            .env("VERSION", VERSION)
+            .current_dir(&repo))?;
+    }
+
+    // The AUR package repackages the tarball, so it can only be filled in once that exists.
+    let sum = output(Command::new("sha256sum").arg(dist.join(&tarball)))?;
+    let sum = sum.split_whitespace().next().unwrap_or_default();
+    let aur = repo.join("linux/dist-aur");
+    fs::create_dir_all(&aur).map_err(io_err(&aur))?;
+    for file in ["PKGBUILD", ".SRCINFO"] {
+        let from = repo.join("linux/aur").join(file);
+        let text = fs::read_to_string(&from).map_err(io_err(&from))?;
+        let text = text.replace("@VERSION@", VERSION).replace("@SHA256@", sum);
+        fs::write(aur.join(file), text).map_err(io_err(&aur))?;
+    }
+    println!("{}", aur.display());
+    list(&dist)
+}
+
+/// An empty dist/ at the repository root for the release files.
+fn dist_dir() -> Result<PathBuf> {
+    let dist = repo().join("dist");
+    if dist.exists() {
+        fs::remove_dir_all(&dist).map_err(io_err(&dist))?;
+    }
+    fs::create_dir_all(&dist).map_err(io_err(&dist))?;
+    Ok(dist)
+}
+
+fn list(dir: &Path) -> Result {
+    for name in file_names(dir)? {
+        println!("{}", dir.join(name).display());
+    }
     Ok(())
 }
 
@@ -271,4 +467,30 @@ fn copy_dir(from: &Path, to: &Path) -> Result {
 fn io_err(path: &Path) -> impl FnOnce(io::Error) -> String + use<> {
     let path = path.display().to_string();
     move |e| format!("{path}: {e}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unused_language;
+
+    fn mui(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn only_other_languages_resource_folders_are_unused() {
+        let resources = mui(&[
+            "Microsoft.UI.Xaml.dll.mui",
+            "Microsoft.ui.xaml.resources.dll.mui",
+        ]);
+        assert!(unused_language("ja-JP", &resources));
+        assert!(unused_language("de-de", &resources));
+        assert!(!unused_language("en-us", &resources));
+        assert!(!unused_language("zh-TW", &resources));
+        assert!(!unused_language(
+            "Assets",
+            &mui(&["aetheryte.ico", "x.mui"])
+        ));
+        assert!(!unused_language("empty", &[]));
+    }
 }

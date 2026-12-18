@@ -49,11 +49,11 @@ jobs:
     - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       with:
         dotnet-version: 10.0.x
-    - run: cargo xtask windows
+    - run: cargo xtask dist windows
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: windows
-        path: windows/dist/Aetheryte-*-setup.exe
+        name: release-windows
+        path: dist/*
         if-no-files-found: error
 
   macos:
@@ -70,16 +70,12 @@ jobs:
         toolchain: stable
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
     - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-    - run: cargo xtask macos
-    - run: |
-        mkdir dmg
-        cp -R macos/dist/Aetheryte.app dmg/
-        ln -s /Applications dmg/Applications
-        hdiutil create -volname Aetheryte -srcfolder dmg -format UDZO "Aetheryte-$VERSION-macos-arm64.dmg"
+    - run: pipx install dmgbuild==2.0.0
+    - run: cargo xtask dist macos
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: macos
-        path: Aetheryte-*.dmg
+        name: release-macos
+        path: dist/*
         if-no-files-found: error
 
   linux:
@@ -98,24 +94,31 @@ jobs:
       with:
         toolchain: stable
     - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-    - run: cargo xtask linux
-    - run: >-
-        tar -czf "Aetheryte-$VERSION-linux-x86_64.tar.gz" -C linux/dist .
-        -C .. com.progamesigner.Aetheryte.desktop
+    - run: |
+        curl -fsSLo nfpm.tar.gz https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz
+        echo "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15  nfpm.tar.gz" | sha256sum -c -
+        sudo tar -xzf nfpm.tar.gz -C /usr/local/bin nfpm
+        rm nfpm.tar.gz
+    - run: cargo xtask dist linux
     - run: cargo vendor --locked linux/vendor > linux/cargo-vendor.toml
     - run: flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
     - run: >-
         flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse
         --repo=flatpak-repo --force-clean flatpak-build linux/com.progamesigner.Aetheryte.yml
     - run: >-
-        flatpak build-bundle flatpak-repo "Aetheryte-$VERSION-linux-x86_64.flatpak" com.progamesigner.Aetheryte
+        flatpak build-bundle flatpak-repo "dist/aetheryte-$VERSION-linux-x86_64.flatpak" com.progamesigner.Aetheryte
         --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: linux
-        path: |
-          Aetheryte-*.flatpak
-          Aetheryte-*.tar.gz
+        name: release-linux
+        path: dist/*
+        if-no-files-found: error
+    # Not a release file: the PKGBUILD and .SRCINFO to push to the aetheryte-bin AUR repository.
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: aur
+        path: linux/dist-aur/
+        include-hidden-files: true
         if-no-files-found: error
 
   release:
@@ -132,6 +135,7 @@ jobs:
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         path: dist
+        pattern: release-*
         merge-multiple: true
     - run: >-
         gh release create "$GITHUB_REF_NAME" dist/*

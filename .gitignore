@@ -9,5 +9,7 @@
 /linux/vendor
 /linux/cargo-vendor.toml
 /.flatpak-builder
+/dist
+/linux/dist-aur
 /windows/Tests/bin
 /windows/Tests/obj

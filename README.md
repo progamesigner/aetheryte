@@ -4,14 +4,23 @@
 
 Releases are not code-signed yet, so each platform needs one extra step:
 
-- **Windows 10 2004 or later (x64)**: run `Aetheryte-<version>-windows-x64-setup.exe`. It installs
-  for the current user without administrator rights; SmartScreen may ask once (More info, then
-  Run anyway). Remove an earlier 0.1.0 MSIX from Settings first.
-- **macOS 15 or later (Apple silicon)**: open the DMG, drag `Aetheryte.app` to Applications, then
-  run `xattr -dr com.apple.quarantine /Applications/Aetheryte.app` so Gatekeeper lets it open.
-- **Linux (x86_64)**: `flatpak install --user Aetheryte-<version>-linux-x86_64.flatpak`; Flatpak
-  fetches the GNOME 49 runtime from Flathub. The `tar.gz` instead needs GTK 4, libadwaita and
-  WebKitGTK 6 from your distribution.
+- **Windows 10 2004 or later (x64)**: pick one of three files.
+  - `aetheryte-<version>-windows-x64-setup.exe` installs for the current user without
+    administrator rights and carries everything it needs.
+  - `aetheryte-<version>-windows-x64-setup-slim.exe` is smaller but needs the
+    [Windows App Runtime](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads);
+    the launcher says so and links to it when it is missing.
+  - `aetheryte-<version>-windows-x64-portable.zip` needs no install: unzip it anywhere and run
+    `Aetheryte.exe`. It keeps its settings in `data` beside the app.
+
+  SmartScreen may ask once (More info, then Run anyway). Remove an earlier 0.1.0 MSIX from
+  Settings first.
+- **macOS 15 or later (Apple silicon)**: open the DMG and drag Aetheryte to Applications, or unzip
+  the ZIP. Then run `xattr -dr com.apple.quarantine /Applications/Aetheryte.app` so Gatekeeper
+  lets it open.
+- **Linux (x86_64)**: `flatpak install --user aetheryte-<version>-linux-x86_64.flatpak`; Flatpak
+  fetches the GNOME 49 runtime from Flathub. The `.deb`, `.rpm`, the `aetheryte-bin` AUR package
+  and the `tar.gz` instead need GTK 4, libadwaita 1.8 and WebKitGTK 6 from your distribution.
 
 ## Build
 
@@ -21,8 +30,14 @@ Every platform builds through `cargo xtask`:
 |---|---|
 | `cargo xtask web` | `web/dist`, the login page (needs [Bun](https://bun.sh)) |
 | `cargo xtask macos` | `macos/dist/Aetheryte.app`; add `--debug` for a debug Swift build |
-| `cargo xtask windows` | `windows/dist/Aetheryte-<version>-windows-x64-setup.exe` (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php), else only `windows/dist/app`) |
+| `cargo xtask windows` | `windows/dist/aetheryte-<version>-windows-x64-setup.exe` (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php), else only `windows/dist/app`) |
 | `cargo xtask linux` | `linux/dist/aetheryte` with the login page (needs GTK4, libadwaita and WebKitGTK 6 development packages) |
+| `cargo xtask dist <platform>` | every release file for `macos`, `windows` or `linux` in `dist/`, as the release workflow builds them |
+
+`dist macos` needs [dmgbuild](https://dmgbuild.readthedocs.io) for the DMG; its background is
+`macos/dmg/background.svg`, rendered to PNG with `swift macos/dmg/render.swift` on a Mac.
+`dist linux` needs [nfpm](https://nfpm.goreleaser.com) for the `.deb` and `.rpm`, and fills in
+the AUR `PKGBUILD` and `.SRCINFO` in `linux/dist-aur`. The Flatpak is built separately, below.
 
 The macOS and Windows tasks also build the Rust FFI library and the login page. Without Bun they
 reuse an existing `web/dist`, so you can build it on another machine and copy it over.

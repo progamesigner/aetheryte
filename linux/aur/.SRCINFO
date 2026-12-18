@@ -1,0 +1,18 @@
+pkgbase = aetheryte-bin
+	pkgdesc = FINAL FANTASY XIV launcher with settings sync across computers
+	pkgver = @VERSION@
+	pkgrel = 1
+	url = https://github.com/progamesigner/aetheryte
+	arch = x86_64
+	license = MIT
+	depends = gtk4
+	depends = libadwaita>=1:1.8
+	depends = webkitgtk-6.0
+	depends = python
+	depends = tar
+	provides = aetheryte
+	conflicts = aetheryte
+	source = https://github.com/progamesigner/aetheryte/releases/download/v@VERSION@/aetheryte-@VERSION@-linux-x86_64.tar.gz
+	sha256sums = @SHA256@
+
+pkgname = aetheryte-bin

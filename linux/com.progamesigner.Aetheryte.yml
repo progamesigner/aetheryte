@@ -63,4 +63,6 @@ modules:
           - web/node_modules
           - linux/build
           - linux/dist
+          - linux/dist-aur
+          - dist
           - .flatpak-builder

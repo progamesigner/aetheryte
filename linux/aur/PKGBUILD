@@ -1,0 +1,22 @@
+# Template: `cargo xtask dist linux` fills in the version and checksum in linux/dist-aur/.
+pkgname=aetheryte-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='FINAL FANTASY XIV launcher with settings sync across computers'
+arch=('x86_64')
+url='https://github.com/progamesigner/aetheryte'
+license=('MIT')
+depends=('gtk4' 'libadwaita>=1:1.8' 'webkitgtk-6.0' 'python' 'tar')
+provides=('aetheryte')
+conflicts=('aetheryte')
+source=("https://github.com/progamesigner/aetheryte/releases/download/v${pkgver}/aetheryte-${pkgver}-linux-x86_64.tar.gz")
+sha256sums=('@SHA256@')
+
+package() {
+  install -Dm755 aetheryte "$pkgdir/usr/lib/aetheryte/aetheryte"
+  cp -r web "$pkgdir/usr/lib/aetheryte/web"
+  install -d "$pkgdir/usr/bin"
+  ln -s /usr/lib/aetheryte/aetheryte "$pkgdir/usr/bin/aetheryte"
+  cp -r share "$pkgdir/usr/share"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
