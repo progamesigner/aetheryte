@@ -1,5 +1,5 @@
 # Template: `cargo xtask dist linux` fills in the version and checksum in linux/dist-aur/.
-# Maintainer: 0x148 <progamesigner@gmail.com>
+# Maintainer: Yang Sheng Han <progamesigner@gmail.com>
 pkgname=aetheryte-bin
 pkgver=@VERSION@
 pkgrel=1
