@@ -15,7 +15,7 @@ tasks:
   linux             build linux/dist/aetheryte and stage the login page
   dist <platform>   build and package a release into dist/:
                       macos    .dmg (needs dmgbuild) and .zip
-                      windows  setup.exe, setup-slim.exe (needs the Windows App Runtime) and portable .zip
+                      windows  setup.exe and portable .zip, each also -slim (needs the Windows App Runtime)
                       linux    .tar.gz, .deb and .rpm (needs nfpm) and the AUR PKGBUILD
 
 env:
@@ -243,33 +243,24 @@ fn dist_windows() -> Result {
     ffi()?;
     web()?;
 
-    let full = stage.join("Aetheryte");
-    publish_windows(&full, true)?;
-    if !inno_setup(
-        &full,
-        &dist,
-        &format!("aetheryte-{VERSION}-windows-x64-setup"),
-    )? {
-        return Err("dist windows needs Inno Setup".into());
+    // Each build gets an installer, then a marker that turns the same files into a portable zip.
+    for (self_contained, suffix) in [(true, ""), (false, "-slim")] {
+        let folder = stage.join(if self_contained { "full" } else { "slim" });
+        let app = folder.join("Aetheryte");
+        publish_windows(&app, self_contained)?;
+        let setup = format!("aetheryte-{VERSION}-windows-x64-setup{suffix}");
+        if !inno_setup(&app, &dist, &setup)? {
+            return Err("dist windows needs Inno Setup".into());
+        }
+        fs::write(app.join("portable"), "").map_err(io_err(&app))?;
+        let zip = format!("aetheryte-{VERSION}-windows-x64-portable{suffix}.zip");
+        run(Command::new("tar")
+            .args(["-a", "-cf"])
+            .arg(dist.join(zip))
+            .arg("-C")
+            .arg(&folder)
+            .arg("Aetheryte"))?;
     }
-    // The portable copy is the full build with a marker that keeps its data beside it.
-    fs::write(full.join("portable"), "").map_err(io_err(&full))?;
-    let zip = dist.join(format!("aetheryte-{VERSION}-windows-x64-portable.zip"));
-    run(Command::new("tar")
-        .arg("-a")
-        .arg("-cf")
-        .arg(&zip)
-        .arg("-C")
-        .arg(&stage)
-        .arg("Aetheryte"))?;
-
-    let slim = stage.join("slim");
-    publish_windows(&slim, false)?;
-    inno_setup(
-        &slim,
-        &dist,
-        &format!("aetheryte-{VERSION}-windows-x64-setup-slim"),
-    )?;
     list(&dist)
 }
 
