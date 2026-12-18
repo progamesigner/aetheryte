@@ -17,6 +17,9 @@ tasks:
                       macos    .dmg (needs dmgbuild) and .zip
                       windows  setup.exe and portable .zip, each also -slim (needs the Windows App Runtime)
                       linux    .tar.gz, .deb and .rpm (needs nfpm) and the AUR PKGBUILD
+  update-manifest <dir>
+                    write <dir>/update.json for the release files in <dir>, with the
+                    highlights in release-notes/<version>/<language>.md (lines that start with -)
 
 env:
   CODESIGN_IDENTITY  macOS signing identity (default: ad-hoc)
@@ -42,6 +45,7 @@ fn main() -> ExitCode {
         ["dist", "macos"] => dist_macos(),
         ["dist", "windows"] => dist_windows(),
         ["dist", "linux"] => dist_linux(),
+        ["update-manifest", dir] => update_manifest(Path::new(dir)),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -339,6 +343,114 @@ fn dist_linux() -> Result {
     list(&dist)
 }
 
+const RELEASES: &str = "https://github.com/progamesigner/aetheryte/releases";
+
+/// The manifest's name for a release file: the build an installed launcher downloads.
+fn update_key(file: &str) -> Option<&'static str> {
+    let rest = file.strip_prefix(&format!("aetheryte-{VERSION}-"))?;
+    Some(match rest {
+        "macos-arm64.zip" => "macos-arm64",
+        "windows-x64-setup.exe" => "windows-x64",
+        "windows-x64-setup-slim.exe" => "windows-x64-slim",
+        "windows-x64-portable.zip" => "windows-x64-portable",
+        "windows-x64-portable-slim.zip" => "windows-x64-portable-slim",
+        "linux-x86_64.tar.gz" => "linux-x86_64",
+        _ => return None,
+    })
+}
+
+/// update.json for core/src/update.rs: the version, its files on the GitHub release and the
+/// highlights. The release job signs it.
+fn update_manifest(dir: &Path) -> Result {
+    let mut files = Vec::new();
+    for name in file_names(dir)? {
+        let Some(key) = update_key(&name) else {
+            continue;
+        };
+        let path = dir.join(&name);
+        let size = fs::metadata(&path).map_err(io_err(&path))?.len();
+        let sum = output(Command::new("sha256sum").arg(&path))?;
+        let sum = sum.split_whitespace().next().unwrap_or_default().to_owned();
+        let url = format!("{RELEASES}/download/v{VERSION}/{name}");
+        files.push((key, url, size, sum));
+    }
+    if files.is_empty() {
+        return Err(format!(
+            "no release files for {VERSION} in {}",
+            dir.display()
+        ));
+    }
+    let notes_dir = repo().join("release-notes").join(VERSION);
+    let mut notes = Vec::new();
+    if notes_dir.is_dir() {
+        for name in file_names(&notes_dir)? {
+            let Some(language) = name.strip_suffix(".md") else {
+                continue;
+            };
+            let path = notes_dir.join(&name);
+            let text = fs::read_to_string(&path).map_err(io_err(&path))?;
+            notes.push((language.to_owned(), highlights(&text)));
+        }
+    }
+    let out = dir.join("update.json");
+    fs::write(&out, manifest_json(&files, &notes)).map_err(io_err(&out))?;
+    println!("{}", out.display());
+    Ok(())
+}
+
+fn highlights(markdown: &str) -> Vec<String> {
+    markdown
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("- "))
+        .map(|line| line.trim().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+type ManifestFile = (&'static str, String, u64, String);
+
+fn manifest_json(files: &[ManifestFile], notes: &[(String, Vec<String>)]) -> String {
+    let notes = notes
+        .iter()
+        .map(|(language, lines)| {
+            let lines: Vec<String> = lines.iter().map(|l| json_string(l)).collect();
+            format!("{}: [{}]", json_string(language), lines.join(", "))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let files = files
+        .iter()
+        .map(|(key, url, size, sum)| {
+            format!(
+                "    {}: {{\"urls\": [{}], \"size\": {size}, \"sha256\": {}}}",
+                json_string(key),
+                json_string(url),
+                json_string(sum)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",\n");
+    format!(
+        "{{\n  \"version\": {},\n  \"notes_url\": {},\n  \"notes\": {{{notes}}},\n  \"files\": {{\n{files}\n  }}\n}}\n",
+        json_string(VERSION),
+        json_string(&format!("{RELEASES}/tag/v{VERSION}"))
+    )
+}
+
+fn json_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// An empty dist/ at the repository root for the release files.
 fn dist_dir() -> Result<PathBuf> {
     let dist = repo().join("dist");
@@ -462,7 +574,57 @@ fn io_err(path: &Path) -> impl FnOnce(io::Error) -> String + use<> {
 
 #[cfg(test)]
 mod tests {
-    use super::unused_language;
+    use super::*;
+
+    #[test]
+    fn release_files_map_to_the_builds_that_download_them() {
+        let name = |rest: &str| format!("aetheryte-{VERSION}-{rest}");
+        assert_eq!(
+            update_key(&name("windows-x64-setup.exe")),
+            Some("windows-x64")
+        );
+        assert_eq!(
+            update_key(&name("windows-x64-setup-slim.exe")),
+            Some("windows-x64-slim")
+        );
+        assert_eq!(update_key(&name("macos-arm64.zip")), Some("macos-arm64"));
+        assert_eq!(update_key(&name("macos-arm64.dmg")), None);
+        assert_eq!(update_key(&name("linux-x86_64.flatpak")), None);
+        assert_eq!(update_key("aetheryte-0.0.1-macos-arm64.zip"), None);
+    }
+
+    #[test]
+    fn highlights_are_the_list_items() {
+        let text = "# 0.3.0\n\n- 新增自動更新\n  - 縮排也算\nnot a highlight\n-\n";
+        assert_eq!(highlights(text), vec!["新增自動更新", "縮排也算"]);
+    }
+
+    #[test]
+    fn json_strings_escape_quotes_backslashes_and_controls() {
+        assert_eq!(json_string("a\"b\\c\nd"), "\"a\\\"b\\\\c\\u000ad\"");
+        assert_eq!(json_string("中文"), "\"中文\"");
+    }
+
+    #[test]
+    fn manifest_lists_files_and_notes() {
+        let files = [(
+            "windows-x64",
+            "https://x/a.exe".to_owned(),
+            12,
+            "ab".to_owned(),
+        )];
+        let notes = [("zh-TW".to_owned(), vec!["一".to_owned()])];
+        let json = manifest_json(&files, &notes);
+        assert!(json.contains(&format!("\"version\": \"{VERSION}\"")));
+        assert!(json.contains("\"notes\": {\"zh-TW\": [\"一\"]}"));
+        assert!(json.contains(
+            "\"windows-x64\": {\"urls\": [\"https://x/a.exe\"], \"size\": 12, \"sha256\": \"ab\"}"
+        ));
+        // The launcher reads it with the core's own type.
+        let parsed: aetheryte_core::update::Manifest = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.files["windows-x64"].size, 12);
+        assert_eq!(parsed.notes["zh-TW"], vec!["一"]);
+    }
 
     fn mui(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()

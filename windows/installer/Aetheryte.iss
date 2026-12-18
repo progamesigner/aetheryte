@@ -47,3 +47,11 @@ Root: HKCU; Subkey: "Software\Classes\aetheryte\shell\open\command"; ValueType: 
 
 [Run]
 Filename: "{app}\Aetheryte.exe"; Flags: nowait postinstall skipifsilent
+; The launcher updates itself with /VERYSILENT and asks for a restart with /relaunch=1.
+Filename: "{app}\Aetheryte.exe"; Flags: nowait; Check: Relaunch
+
+[Code]
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;
