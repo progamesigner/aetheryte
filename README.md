@@ -24,6 +24,35 @@ Releases are not code-signed yet, so each platform needs one extra step:
   fetches the GNOME 49 runtime from Flathub. The `.deb`, `.rpm`, the `aetheryte-bin` AUR package
   and the `tar.gz` instead need GTK 4, libadwaita 1.8 and WebKitGTK 6 from your distribution.
 
+## Updates
+
+The launcher checks for a newer release at start and every six hours. When it finds one, a pill
+appears in the title bar. On macOS and with the Windows installers, you can download the update
+in the background and restart, or keep playing: a downloaded update installs when you quit. A
+restart waits until patching, login, sync or the game has finished. Portable Windows copies and
+every Linux install only tell you about the release and how to get it.
+
+Each release carries `update.json` and its Ed25519 signature `update.json.sig`. The launcher
+reads them from `releases/latest/download/` on GitHub and ignores a manifest whose signature does
+not match the public key in `core/src/update.rs`. Set `AETHERYTE_UPDATE_URL` to read it from another
+URL instead. Updates stay off while that key is empty.
+
+To set up signing once:
+
+```sh
+openssl genpkey -algorithm ed25519 -out update-key.pem
+gh secret set UPDATE_SIGNING_KEY < update-key.pem
+openssl pkey -in update-key.pem -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n'
+```
+
+Put the last command's hex output in `PUBLIC_KEY`, and keep `update-key.pem` somewhere safe
+outside the repository. The release workflow refuses to sign when the secret and `PUBLIC_KEY`
+disagree. Losing the key means every installed copy has to be updated by hand once.
+
+The popover lists highlights from `release-notes/<version>/<lang>.md`, for example
+`release-notes/0.3.0/zh-TW.md`. Only lines that start with `- ` are used. The notes link points
+to the GitHub release page.
+
 ## Build
 
 Every platform builds through `cargo xtask`:
