@@ -27,9 +27,7 @@ public sealed partial class MainWindow : Window
     private enum MainAction { None, Install, Launch, Hide, Apply, Retry }
 
     private const string ThemeKey = "theme";
-    private static readonly string AppDataDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Aetheryte");
+    private static readonly string AppDataDir = AppPaths.Current.Data;
 
     private string[] _launchArgs;
     private readonly CoreBridge _core = new();
@@ -85,7 +83,7 @@ public sealed partial class MainWindow : Window
             _settings,
             new ProcessGameLauncher(),
             AppDataDir,
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".aetheryte", "profiles"),
+            AppPaths.Current.Profiles,
             Path.Combine(AppDataDir, "ffxivConfig"),
             Environment.MachineName);
         _page = new PageGate(_controller);
