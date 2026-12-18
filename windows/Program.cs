@@ -1,6 +1,10 @@
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+#if WINDOWS_APP_RUNTIME
+using System.Diagnostics;
+using Microsoft.Windows.ApplicationModel.DynamicDependency;
+#endif
 using Microsoft.Windows.AppLifecycle;
 using Windows.ApplicationModel.Activation;
 
@@ -14,6 +18,14 @@ public static partial class Program
     [STAThread]
     private static int Main()
     {
+#if WINDOWS_APP_RUNTIME
+        if (!Bootstrap.TryInitialize(Microsoft.WindowsAppSDK.Release.MajorMinor, Microsoft.WindowsAppSDK.Release.VersionTag,
+                new PackageVersion(Microsoft.WindowsAppSDK.Runtime.Version.UInt64), out var hresult))
+        {
+            MissingRuntime();
+            return hresult;
+        }
+#endif
         WinRT.ComWrappersSupport.InitializeComWrappers();
         var primary = AppInstance.FindOrRegisterForKey("main");
         if (!primary.IsCurrent)
@@ -30,6 +42,28 @@ public static partial class Program
         });
         return 0;
     }
+
+#if WINDOWS_APP_RUNTIME
+    private const string RuntimeDownloads = "https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads";
+
+    /// <summary>Explains the missing Windows App Runtime and offers its download page.</summary>
+    private static void MissingRuntime()
+    {
+        var version = $"{Microsoft.WindowsAppSDK.Release.Major}.{Microsoft.WindowsAppSDK.Release.Minor}";
+        const uint YesNo = 0x4, Warning = 0x30, Yes = 6;
+        var answer = MessageBoxW(0,
+            $"Aetheryte 需要 Windows App Runtime {version}，但這台電腦還沒有安裝。\n\n" +
+            "要開啟 Microsoft 的下載頁面嗎？也可以改用不需要另外安裝的完整版安裝程式。",
+            "Aetheryte", YesNo | Warning);
+        if (answer == Yes)
+        {
+            Process.Start(new ProcessStartInfo(RuntimeDownloads) { UseShellExecute = true });
+        }
+    }
+
+    [LibraryImport("user32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int MessageBoxW(nint owner, string text, string caption, uint type);
+#endif
 
     /// <summary>Blocks without pumping into a XAML loop that this process never starts.</summary>
     private static void Redirect(AppInstance primary)

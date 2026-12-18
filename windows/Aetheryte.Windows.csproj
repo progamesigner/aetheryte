@@ -26,6 +26,13 @@
     <DefaultItemExcludes>$(DefaultItemExcludes);Tests\**</DefaultItemExcludes>
   </PropertyGroup>
 
+  <!-- `-p:WindowsAppSDKSelfContained=false` builds the slim variant that needs the installed runtime. -->
+  <PropertyGroup Condition="'$(WindowsAppSDKSelfContained)'!='true'">
+    <!-- Program.Main loads the runtime itself, so a missing one gets a message in Chinese. -->
+    <WindowsAppSdkBootstrapInitialize>false</WindowsAppSdkBootstrapInitialize>
+    <DefineConstants>$(DefineConstants);WINDOWS_APP_RUNTIME</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <Content Include="..\web\dist\**" Condition="Exists('..\web\dist\index.html')" Link="Assets\web\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\assets\icon\aetheryte.ico" Link="Assets\aetheryte.ico" CopyToOutputDirectory="PreserveNewest" />
