@@ -9,3 +9,5 @@
 /linux/vendor
 /linux/cargo-vendor.toml
 /.flatpak-builder
+/windows/Tests/bin
+/windows/Tests/obj
