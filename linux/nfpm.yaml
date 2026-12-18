@@ -6,7 +6,7 @@ version: ${VERSION}
 release: 1
 section: games
 priority: optional
-maintainer: 0x148
+maintainer: 0x148 <progamesigner@gmail.com>
 vendor: 0x148
 homepage: https://github.com/progamesigner/aetheryte
 license: MIT
