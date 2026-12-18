@@ -10,6 +10,7 @@ use aetheryte_core::patch::{self, PatchRequest};
 use aetheryte_core::protocol::{ErrorKind, Event, Intent};
 use aetheryte_core::region::Region;
 use aetheryte_core::sync::{self, Side, SyncOutcome, SyncSpec};
+use aetheryte_core::update::{self, CheckRequest, DownloadRequest};
 use aetheryte_core::wine::{self, WineRequest};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -389,6 +390,50 @@ pub unsafe extern "C" fn aetheryte_patch_install_json(
 ) -> *mut c_char {
     let payload = match parse_request::<PatchRequest>(request_json) {
         Ok(req) => match patch::install(&req, &mut |p| {
+            emit(
+                on_progress,
+                context,
+                serde_json::to_value(p).unwrap_or_default(),
+            )
+        }) {
+            Ok(()) => json!({ "ok": true }),
+            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+        },
+        Err(err) => json!({ "ok": false, "error": err }),
+    };
+    into_c_string(payload.to_string())
+}
+
+/// Whether a newer launcher exists: `{"ok":true,"result":null|{...}}`; blocks on the network.
+///
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aetheryte_update_check_json(request_json: *const c_char) -> *mut c_char {
+    let payload = match parse_request::<CheckRequest>(request_json) {
+        Ok(req) => match update::check(&req) {
+            Ok(result) => json!({ "ok": true, "result": result }),
+            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+        },
+        Err(err) => json!({ "ok": false, "error": err }),
+    };
+    into_c_string(payload.to_string())
+}
+
+/// Downloads and verifies an update file; blocks until done, emitting progress events.
+///
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aetheryte_update_download_json(
+    request_json: *const c_char,
+    on_progress: AetheryteEventFn,
+    context: *mut c_void,
+) -> *mut c_char {
+    let payload = match parse_request::<DownloadRequest>(request_json) {
+        Ok(req) => match update::download(&req, &mut |p| {
             emit(
                 on_progress,
                 context,

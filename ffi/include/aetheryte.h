@@ -42,6 +42,11 @@ char *aetheryte_worlds_json(const char *request_json);
 char *aetheryte_news_json(const char *request_json);
 /* region links: {"member","store","upgrade","news"}, or a null result for unsupported regions; no network. */
 char *aetheryte_region_links_json(const char *request_json);
+/* Update check takes {"current"?,"file"?} and replies {"ok":true,"result":null|{"version","notes_url",
+   "notes":{"zh-TW":[...]},"file":null|{"urls","size","sha256"}}}; it fails while no signing key is set. */
+char *aetheryte_update_check_json(const char *request_json);
+/* Update download takes {"file":{...},"dest"}; progress events are {"downloaded","total"}. */
+char *aetheryte_update_download_json(const char *request_json, AetheryteEventFn on_progress, void *context);
 void aetheryte_free_string(char *ptr);
 
 #ifdef __cplusplus

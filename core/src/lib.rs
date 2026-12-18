@@ -8,4 +8,5 @@ pub mod proton;
 pub mod region;
 pub mod runtime;
 pub mod sync;
+pub mod update;
 pub mod wine;
