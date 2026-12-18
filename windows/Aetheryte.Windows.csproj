@@ -30,6 +30,8 @@
   <PropertyGroup Condition="'$(WindowsAppSDKSelfContained)'!='true'">
     <!-- Program.Main loads the runtime itself, so a missing one gets a message in Chinese. -->
     <WindowsAppSdkBootstrapInitialize>false</WindowsAppSdkBootstrapInitialize>
+    <!-- The auto-initializer used to pull in the Release and Runtime version constants Main needs. -->
+    <WindowsAppSdkIncludeVersionInfo>true</WindowsAppSdkIncludeVersionInfo>
     <DefineConstants>$(DefineConstants);WINDOWS_APP_RUNTIME</DefineConstants>
   </PropertyGroup>
 
