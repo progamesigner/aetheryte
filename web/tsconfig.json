@@ -19,5 +19,5 @@
     "noUnusedParameters": true,
     "strict": true
   },
-  "include": ["*.config.ts", "src/**/*.ts", "src/**/*.svelte"]
+  "include": ["*.config.ts", "src/**/*.ts", "src/**/*.svelte", "test/**/*.ts"]
 }
