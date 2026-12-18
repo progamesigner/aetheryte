@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace Aetheryte.Windows;
 
-internal sealed partial class CoreBridge : ICore, IDisposable
+internal sealed partial class CoreBridge : ICore, IUpdateCore, IDisposable
 {
     private const string LibraryName = "aetheryte_ffi";
     private nint _handle;
@@ -58,6 +58,22 @@ internal sealed partial class CoreBridge : ICore, IDisposable
         try
         {
             return TakeOwnedString(NativePatchInstallJson(requestJson, &OnEvent, GCHandle.ToIntPtr(context)));
+        }
+        finally
+        {
+            context.Free();
+        }
+    }
+
+    public string UpdateCheckJson(string requestJson) => TakeOwnedString(NativeUpdateCheckJson(requestJson));
+
+    /// <summary>Blocks until the download ends; <paramref name="onProgress"/> runs on the calling thread.</summary>
+    public unsafe string UpdateDownloadJson(string requestJson, Action<string> onProgress)
+    {
+        var context = GCHandle.Alloc(onProgress);
+        try
+        {
+            return TakeOwnedString(NativeUpdateDownloadJson(requestJson, &OnEvent, GCHandle.ToIntPtr(context)));
         }
         finally
         {
@@ -148,6 +164,15 @@ internal sealed partial class CoreBridge : ICore, IDisposable
 
     [LibraryImport(LibraryName, EntryPoint = "aetheryte_patch_install_json", StringMarshalling = StringMarshalling.Utf8)]
     private static unsafe partial nint NativePatchInstallJson(
+        string requestJson,
+        delegate* unmanaged[Cdecl]<nint, nint, void> onProgress,
+        nint context);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_update_check_json", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint NativeUpdateCheckJson(string requestJson);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_update_download_json", StringMarshalling = StringMarshalling.Utf8)]
+    private static unsafe partial nint NativeUpdateDownloadJson(
         string requestJson,
         delegate* unmanaged[Cdecl]<nint, nint, void> onProgress,
         nint context);

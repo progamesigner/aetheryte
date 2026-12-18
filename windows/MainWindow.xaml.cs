@@ -87,6 +87,7 @@ public sealed partial class MainWindow : Window
             Path.Combine(AppDataDir, "ffxivConfig"),
             Environment.MachineName);
         _page = new PageGate(_controller);
+        _updates = CreateUpdates();
         _controller.Changed += Render;
         // The page ends its submitting state on login_result and keeps what the user typed.
         _controller.LoginTimedOut += () => PostToPage(Json.Object(w =>
@@ -103,6 +104,7 @@ public sealed partial class MainWindow : Window
         _controller.Finished += () =>
         {
             _quitting = true;
+            _updates.InstallOnQuit();
             _tray?.Dispose();
             _tray = null;
             Application.Current.Exit();
@@ -145,6 +147,7 @@ public sealed partial class MainWindow : Window
 
         _controller.Start(_launchArgs);
         _ = LoadFeedsAsync();
+        StartUpdateChecks();
 
         // Unpackaged, WebView2 would otherwise keep its profile beside the executable.
         var environment = await CoreWebView2Environment.CreateWithOptionsAsync(
@@ -199,6 +202,7 @@ public sealed partial class MainWindow : Window
         var c = _controller;
         var phase = c.Phase;
         if (phase != _renderedPhase) PhaseChanged(_renderedPhase, phase);
+        RenderUpdate();
 
         ShowSettings(c.SettingsOpen);
         SyncDirBox.Text = c.SyncDir;
@@ -644,6 +648,7 @@ public sealed partial class MainWindow : Window
             if (answer != ContentDialogResult.Primary) return;
         }
         _quitting = true;
+        _updates.InstallOnQuit();
         _tray?.Dispose();
         _tray = null;
         Application.Current.Exit();
