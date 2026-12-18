@@ -243,7 +243,7 @@ fn dist_windows() -> Result {
     ffi()?;
     web()?;
 
-    // Each build gets an installer, then a marker that turns the same files into a portable zip.
+    // Each build gets an installer, then a data folder that turns the same files into a portable zip.
     for (self_contained, suffix) in [(true, ""), (false, "-slim")] {
         let folder = stage.join(if self_contained { "full" } else { "slim" });
         let app = folder.join("Aetheryte");
@@ -252,7 +252,7 @@ fn dist_windows() -> Result {
         if !inno_setup(&app, &dist, &setup)? {
             return Err("dist windows needs Inno Setup".into());
         }
-        fs::write(app.join("portable"), "").map_err(io_err(&app))?;
+        fs::create_dir_all(app.join("data")).map_err(io_err(&app))?;
         let zip = format!("aetheryte-{VERSION}-windows-x64-portable{suffix}.zip");
         run(Command::new("tar")
             .args(["-a", "-cf"])

@@ -11,7 +11,8 @@ Releases are not code-signed yet, so each platform needs one extra step:
     [Windows App Runtime](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads);
     the launcher says so and links to it when it is missing.
   - `aetheryte-<version>-windows-x64-portable.zip` needs no install: unzip it anywhere and run
-    `Aetheryte.exe`. It keeps its settings in `data` beside the app. The `-portable-slim.zip`
+    `Aetheryte.exe`. Its `data` folder marks it portable and holds its settings; without that
+    folder it uses the same places as an installed copy. The `-portable-slim.zip`
     is the same but, like the slim installer, uses the installed Windows App Runtime.
 
   SmartScreen may ask once (More info, then Run anyway). Remove an earlier 0.1.0 MSIX from

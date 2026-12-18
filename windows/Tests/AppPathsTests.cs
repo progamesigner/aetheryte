@@ -19,7 +19,7 @@ public sealed class AppPathsTests : IDisposable
     [Fact]
     public void APortableCopyKeepsEverythingBesideTheApp()
     {
-        File.WriteAllText(Path.Combine(_app, AppPaths.PortableMarker), "");
+        Directory.CreateDirectory(Path.Combine(_app, "data"));
         var paths = AppPaths.For(_app, @"C:\Users\me\AppData\Local", @"C:\Users\me");
         Assert.Equal(Path.Combine(_app, "data"), paths.Data);
         Assert.Equal(Path.Combine(_app, "data", "profiles"), paths.Profiles);
