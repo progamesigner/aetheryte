@@ -12,6 +12,7 @@ use aetheryte_core::proton::{self, ProtonLayout};
 use aetheryte_core::region::Region;
 use aetheryte_core::runtime::Runtime;
 use aetheryte_core::sync::{self, Side, SyncOutcome, SyncSpec};
+use aetheryte_core::update::{self, Available};
 use relm4::MessageBroker;
 use relm4::adw::{self, prelude::*};
 use relm4::gtk::{self, gdk, gio, glib};
@@ -114,6 +115,12 @@ pub enum Msg {
     /// 結束 from the tray; the close button sends Close, which quits the same way.
     Quit,
     WindowVisible(bool),
+    /// A newer release than this build, from the signed update manifest.
+    UpdateFound(Box<Available>),
+    CheckUpdate,
+    UpdateLater,
+    UpdateAction,
+    UpdateNotes,
 }
 
 impl std::fmt::Debug for Msg {
@@ -138,6 +145,11 @@ impl std::fmt::Debug for Msg {
             Self::Theme => "Theme",
             Self::ReloadPage => "ReloadPage",
             Self::PageLoading => "PageLoading",
+            Self::UpdateFound(_) => "UpdateFound",
+            Self::CheckUpdate => "CheckUpdate",
+            Self::UpdateLater => "UpdateLater",
+            Self::UpdateAction => "UpdateAction",
+            Self::UpdateNotes => "UpdateNotes",
             Self::Worlds(_) => "Worlds",
             Self::WorldsOpened => "WorldsOpened",
             Self::News(_) => "News",
@@ -212,6 +224,10 @@ pub struct App {
     /// A panel shows the tray icon, so hiding the window cannot strand the app.
     tray_available: bool,
     window_visible: bool,
+    install: logic::Install,
+    update: Option<Available>,
+    /// 稍後 folds the pill to an icon with a dot until the next launch.
+    update_folded: bool,
 }
 
 impl Component for App {
@@ -263,6 +279,18 @@ impl Component for App {
         root.connect_visible_notify(move |root| input.emit(Msg::WindowVisible(root.is_visible())));
         crate::tray::spawn(sender.input_sender().clone(), root.is_visible());
         fetch_worlds(sender.input_sender().clone());
+        let install = logic::Install::detect(
+            Path::new("/.flatpak-info").exists(),
+            &std::env::current_exe().unwrap_or_default(),
+            &std::fs::read_to_string("/etc/os-release").unwrap_or_default(),
+        );
+        check_update(sender.input_sender().clone(), install);
+        // A launcher left open for days still hears about a release.
+        let input = sender.input_sender().clone();
+        glib::timeout_add_seconds_local(6 * 60 * 60, move || {
+            input.emit(Msg::CheckUpdate);
+            glib::ControlFlow::Continue
+        });
         let input = sender.input_sender().clone();
         std::thread::spawn(move || {
             input.emit(Msg::News(
@@ -301,6 +329,9 @@ impl Component for App {
             tray: None,
             tray_available: false,
             window_visible: false,
+            install,
+            update: None,
+            update_folded: false,
         };
         ComponentParts { model, widgets }
     }
@@ -681,6 +712,41 @@ impl Component for App {
                 self.fill_news(widgets, widgets.categories.active_name().as_deref());
             }
             Msg::OpenUrl(url) => open_url(root, &url),
+            Msg::CheckUpdate => {
+                if self.update.is_none() {
+                    check_update(sender.input_sender().clone(), self.install);
+                }
+            }
+            Msg::UpdateFound(available) => {
+                self.update = Some(*available);
+                self.show_update(widgets);
+            }
+            Msg::UpdateLater => {
+                widgets.update.popover.popdown();
+                self.update_folded = true;
+                self.show_update(widgets);
+            }
+            Msg::UpdateAction => {
+                widgets.update.popover.popdown();
+                if let Some(available) = &self.update {
+                    let file = available.file.as_ref().and_then(|f| f.urls.first());
+                    let target = self
+                        .install
+                        .target(&available.notes_url, file.map(String::as_str));
+                    if logic::is_https(&target) || target.starts_with("appstream://") {
+                        gtk::UriLauncher::new(&target).launch(
+                            Some(root),
+                            None::<&gio::Cancellable>,
+                            |_| {},
+                        );
+                    }
+                }
+            }
+            Msg::UpdateNotes => {
+                if let Some(available) = &self.update {
+                    open_url(root, &available.notes_url);
+                }
+            }
             Msg::OpenGameDir => {
                 self.open_folder(widgets, root, PathBuf::from(&self.config.game_dir))
             }
@@ -1292,6 +1358,44 @@ impl App {
         }
     }
 
+    fn show_update(&self, widgets: &Widgets) {
+        let u = &widgets.update;
+        let Some(available) = &self.update else {
+            u.pill.set_visible(false);
+            return;
+        };
+        let version = &available.version;
+        u.pill.set_visible(true);
+        u.label.set_label(&format!("{version} 可更新"));
+        u.label.set_visible(!self.update_folded);
+        u.dot.set_visible(self.update_folded);
+        if self.update_folded {
+            u.pill.add_css_class("folded");
+        } else {
+            u.pill.remove_css_class("folded");
+        }
+        let name = format!("有新版本 {version}");
+        u.pill.set_tooltip_text(Some(&name));
+        u.pill
+            .update_property(&[gtk::accessible::Property::Label(&name)]);
+        u.title.set_label(&format!("Aetheryte {version} 已推出"));
+        u.subtitle
+            .set_label(&format!("目前 {}", env!("CARGO_PKG_VERSION")));
+        while let Some(child) = u.notes.first_child() {
+            u.notes.remove(&child);
+        }
+        for line in logic::update_highlights(&available.notes) {
+            let row = gtk::Label::builder()
+                .label(format!("• {line}"))
+                .wrap(true)
+                .xalign(0.0)
+                .build();
+            u.notes.append(&row);
+        }
+        u.note.set_label(self.install.note());
+        u.action.set_label(&self.install.action(version));
+    }
+
     /// Closing the window or 結束 quits; during a game session only after the user confirms.
     fn quit(&self, root: &adw::ApplicationWindow) {
         let Some(app) = root.application() else {
@@ -1618,6 +1722,19 @@ fn fetch_worlds(input: relm4::Sender<Msg>) {
         input.emit(Msg::Worlds(
             feeds::fetch_worlds(Region::Taiwan).map_err(|error| error.to_string()),
         ))
+    });
+}
+
+/// Asks the core quietly: no release, no key or no network all leave the pill hidden.
+fn check_update(input: relm4::Sender<Msg>, install: logic::Install) {
+    std::thread::spawn(move || {
+        let request = update::CheckRequest {
+            current: env!("CARGO_PKG_VERSION").to_owned(),
+            file: install.file_key().map(str::to_owned),
+        };
+        if let Ok(Some(available)) = update::check(&request) {
+            input.emit(Msg::UpdateFound(Box::new(available)));
+        }
     });
 }
 

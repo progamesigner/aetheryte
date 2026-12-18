@@ -26,6 +26,12 @@ const CSS: &str = "
 .world-ok { color: var(--success-color); }
 .site-item { min-height: 32px; padding: 0 12px; font-weight: normal; }
 .region-row { min-height: 34px; padding: 0 6px; }
+.update-pill { border-radius: 999px; padding: 0 12px 0 10px; color: var(--accent-color);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-bg-color) 55%, transparent); }
+.update-pill.folded { padding: 0 8px; box-shadow: none; }
+.update-dot { min-width: 6px; min-height: 6px; border-radius: 3px; background: var(--accent-bg-color); }
+.update-badge { min-width: 40px; min-height: 40px; border-radius: 8px;
+  background: var(--accent-bg-color); color: var(--accent-fg-color); }
 ";
 
 pub struct Widgets {
@@ -58,7 +64,21 @@ pub struct Widgets {
     pub choices: Vec<(String, gtk::CheckButton, gtk::CheckButton)>,
     pub version: gtk::Label,
     pub action: adw::SplitButton,
+    pub update: Update,
     pub prefs: Option<Prefs>,
+}
+
+/// The header bar's update pill and its popover; Linux only points the way, it never installs.
+pub struct Update {
+    pub pill: gtk::MenuButton,
+    pub popover: gtk::Popover,
+    pub label: gtk::Label,
+    pub dot: gtk::Box,
+    pub title: gtk::Label,
+    pub subtitle: gtk::Label,
+    pub notes: gtk::Box,
+    pub note: gtk::Label,
+    pub action: gtk::Button,
 }
 
 pub struct Prefs {
@@ -97,6 +117,98 @@ impl Prefs {
         self.profile_button.set_label(current.unwrap_or("預設"));
         self.profile_action
             .set_state(&current.unwrap_or_default().to_variant());
+    }
+}
+
+fn update_pill(input: &relm4::Sender<Msg>) -> Update {
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    content.append(&gtk::Image::from_icon_name(
+        "software-update-available-symbolic",
+    ));
+    let pill_label = label("", &["caption-heading"]);
+    content.append(&pill_label);
+    let dot = gtk::Box::builder()
+        .css_classes(["update-dot"])
+        .valign(gtk::Align::Start)
+        .visible(false)
+        .build();
+    content.append(&dot);
+
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    body.set_size_request(320, -1);
+    body.set_margin_top(6);
+    body.set_margin_bottom(6);
+    body.set_margin_start(6);
+    body.set_margin_end(6);
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let badge = gtk::Image::from_icon_name("software-update-available-symbolic");
+    badge.add_css_class("update-badge");
+    head.append(&badge);
+    let titles = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    titles.set_valign(gtk::Align::Center);
+    let title = label("", &["heading"]);
+    title.set_xalign(0.0);
+    let subtitle = label("", &["dim-label", "caption"]);
+    subtitle.set_xalign(0.0);
+    titles.append(&title);
+    titles.append(&subtitle);
+    head.append(&titles);
+    body.append(&head);
+
+    let notes_head = label("更新內容", &["dim-label", "caption-heading"]);
+    notes_head.set_xalign(0.0);
+    body.append(&notes_head);
+    let notes = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    body.append(&notes);
+    let full = gtk::Button::builder()
+        .label("完整更新說明")
+        .css_classes(["link", "caption"])
+        .halign(gtk::Align::Start)
+        .build();
+    let sender = input.clone();
+    full.connect_clicked(move |_| sender.emit(Msg::UpdateNotes));
+    body.append(&full);
+
+    let note = gtk::Label::builder()
+        .wrap(true)
+        .max_width_chars(40)
+        .xalign(0.0)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    body.append(&note);
+
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    buttons.set_halign(gtk::Align::End);
+    let later = gtk::Button::with_label("稍後");
+    let sender = input.clone();
+    later.connect_clicked(move |_| sender.emit(Msg::UpdateLater));
+    buttons.append(&later);
+    let action = gtk::Button::builder()
+        .css_classes(["suggested-action"])
+        .build();
+    let sender = input.clone();
+    action.connect_clicked(move |_| sender.emit(Msg::UpdateAction));
+    buttons.append(&action);
+    body.append(&buttons);
+
+    let popover = gtk::Popover::builder().child(&body).build();
+    let pill = gtk::MenuButton::builder()
+        .child(&content)
+        .css_classes(["update-pill"])
+        .popover(&popover)
+        .valign(gtk::Align::Center)
+        .visible(false)
+        .build();
+    Update {
+        pill,
+        popover,
+        label: pill_label,
+        dot,
+        title,
+        subtitle,
+        notes,
+        note,
+        action,
     }
 }
 
@@ -285,6 +397,8 @@ pub fn build(
     world_popover.connect_show(move |_| sender.emit(Msg::WorldsOpened));
     worlds.set_popover(Some(&world_popover));
     header.pack_end(&worlds);
+    let update = update_pill(input);
+    header.pack_end(&update.pill);
 
     let banner = adw::Banner::builder()
         .title(crate::logic::RECAPTCHA_UNAVAILABLE)
@@ -639,6 +753,7 @@ pub fn build(
         choices: Vec::new(),
         version,
         action,
+        update,
         prefs: None,
     }
 }

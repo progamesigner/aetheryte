@@ -689,6 +689,77 @@ pub fn release_tag(url: &str) -> &str {
         .unwrap_or_default()
 }
 
+/// How this copy was installed decides who updates it; the launcher only tells the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Install {
+    Flatpak,
+    /// apt or dnf, from the deb or rpm.
+    Deb,
+    Aur,
+    Tarball,
+}
+
+impl Install {
+    /// `os_release` is /etc/os-release; the packages put the binary in /usr/lib/aetheryte.
+    pub fn detect(flatpak: bool, exe: &std::path::Path, os_release: &str) -> Self {
+        if flatpak {
+            return Self::Flatpak;
+        }
+        if !exe.starts_with("/usr/lib/aetheryte") {
+            return Self::Tarball;
+        }
+        let arch = os_release.lines().any(|line| {
+            let (key, value) = line.split_once('=').unwrap_or_default();
+            matches!(key, "ID" | "ID_LIKE")
+                && value
+                    .trim_matches('"')
+                    .split_whitespace()
+                    .any(|id| id == "arch")
+        });
+        if arch { Self::Aur } else { Self::Deb }
+    }
+
+    /// Only the tarball takes the release's file; the others update through their own tools.
+    pub fn file_key(self) -> Option<&'static str> {
+        (self == Self::Tarball).then_some("linux-x86_64")
+    }
+
+    pub fn note(self) -> &'static str {
+        match self {
+            Self::Flatpak => "這份是 Flatpak 版，會由「軟體」或 flatpak update 一起更新。",
+            Self::Deb => "這份是用 apt 或 dnf 安裝的，請用系統的更新工具更新。",
+            Self::Aur => "這份來自 AUR，請用 yay 或 paru 更新。",
+            Self::Tarball => "壓縮檔版本要手動下載新版，解壓縮後覆蓋舊的資料夾。",
+        }
+    }
+
+    pub fn action(self, version: &str) -> String {
+        match self {
+            Self::Flatpak => "打開「軟體」".to_owned(),
+            Self::Deb | Self::Aur => "查看更新說明".to_owned(),
+            Self::Tarball => format!("下載 {version}"),
+        }
+    }
+
+    /// What the action opens: the store page, the tarball itself, or the notes.
+    pub fn target(self, notes_url: &str, file_url: Option<&str>) -> String {
+        match (self, file_url) {
+            (Self::Flatpak, _) => "appstream://com.progamesigner.Aetheryte".to_owned(),
+            (Self::Tarball, Some(url)) if is_https(url) => url.to_owned(),
+            _ => notes_url.to_owned(),
+        }
+    }
+}
+
+/// The release notes in Traditional Chinese, else the first language the manifest has.
+pub fn update_highlights(notes: &std::collections::BTreeMap<String, Vec<String>>) -> &[String] {
+    notes
+        .get("zh-TW")
+        .or_else(|| notes.values().next())
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1550,5 +1621,55 @@ mod tests {
         assert_eq!(filter_news(&items, Some(NewsCategory::Maint)).len(), 1);
         assert_eq!(filter_news(&items, Some(NewsCategory::Update)).len(), 0);
         assert_eq!(category_label(NewsCategory::Other), "其他");
+    }
+
+    #[test]
+    fn install_type_follows_the_sandbox_path_and_distribution() {
+        use std::path::Path;
+        let packaged = Path::new("/usr/lib/aetheryte/aetheryte");
+        let arch = "NAME=\"EndeavourOS\"\nID=endeavouros\nID_LIKE=arch\n";
+        let fedora = "ID=fedora\nID_LIKE=\"rhel centos\"\n";
+        assert_eq!(Install::detect(true, packaged, arch), Install::Flatpak);
+        assert_eq!(Install::detect(false, packaged, arch), Install::Aur);
+        assert_eq!(Install::detect(false, packaged, "ID=arch\n"), Install::Aur);
+        assert_eq!(Install::detect(false, packaged, fedora), Install::Deb);
+        assert_eq!(
+            Install::detect(false, packaged, "ID=archer\n"),
+            Install::Deb
+        );
+        assert_eq!(Install::detect(false, packaged, ""), Install::Deb);
+        let unpacked = Path::new("/home/me/aetheryte/aetheryte");
+        assert_eq!(Install::detect(false, unpacked, arch), Install::Tarball);
+    }
+
+    #[test]
+    fn only_the_tarball_asks_for_a_file_and_opens_it() {
+        let notes = "https://example.com/v0.3.0";
+        let tarball = "https://example.com/aetheryte.tar.gz";
+        let file = Some(tarball);
+        assert_eq!(Install::Tarball.file_key(), Some("linux-x86_64"));
+        assert_eq!(Install::Tarball.target(notes, file), tarball);
+        assert_eq!(Install::Tarball.target(notes, Some("http://x")), notes);
+        assert_eq!(Install::Tarball.target(notes, None), notes);
+        assert_eq!(Install::Tarball.action("0.3.0"), "下載 0.3.0");
+        for install in [Install::Flatpak, Install::Deb, Install::Aur] {
+            assert_eq!(install.file_key(), None);
+        }
+        assert_eq!(Install::Deb.target(notes, file), notes);
+        assert!(
+            Install::Flatpak
+                .target(notes, file)
+                .starts_with("appstream://")
+        );
+    }
+
+    #[test]
+    fn highlights_prefer_traditional_chinese() {
+        let mut notes = std::collections::BTreeMap::new();
+        assert!(update_highlights(&notes).is_empty());
+        notes.insert("en".to_owned(), vec!["New".to_owned()]);
+        assert_eq!(update_highlights(&notes), ["New"]);
+        notes.insert("zh-TW".to_owned(), vec!["新功能".to_owned()]);
+        assert_eq!(update_highlights(&notes), ["新功能"]);
     }
 }
