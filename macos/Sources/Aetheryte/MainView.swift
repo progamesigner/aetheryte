@@ -5,6 +5,7 @@ import SwiftUI
 struct MainView: View {
     @ObservedObject var controller: LaunchController
     @ObservedObject var feeds: FeedsModel
+    @ObservedObject var updates: UpdateModel
     let hideLauncher: () -> Void
     @State private var banner = 0
 
@@ -30,8 +31,17 @@ struct MainView: View {
             .padding([.horizontal, .bottom], 20)
         }
         .modifier(GlassBanner())
-        .toolbar { MainToolbar(feeds: feeds) }
+        .toolbar {
+            MainToolbar(feeds: feeds, updates: updates, updateBlocker: UpdateBlocker(controller.phase))
+        }
         .task { await feeds.load() }
+        .task {
+            // A launcher left open for days still hears about a release.
+            while !Task.isCancelled {
+                await updates.check()
+                try? await Task.sleep(for: .seconds(6 * 60 * 60))
+            }
+        }
     }
 }
 
@@ -56,6 +66,8 @@ private struct GlassBanner: ViewModifier {
 
 private struct MainToolbar: ToolbarContent {
     @ObservedObject var feeds: FeedsModel
+    @ObservedObject var updates: UpdateModel
+    let updateBlocker: UpdateBlocker?
     @State private var showWorlds = false
 
     /// Only Taiwan works today; the region menu returns when another region does.
@@ -76,6 +88,8 @@ private struct MainToolbar: ToolbarContent {
 
     @ViewBuilder
     private var trailingButtons: some View {
+        UpdatePill(updates: updates, blocker: updateBlocker)
+            .padding(.horizontal, 4)
         if feeds.worldsSummary != .loading {
             Button {
                 showWorlds.toggle()

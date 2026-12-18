@@ -129,7 +129,7 @@ public final class CoreBridge: CoreAPI, @unchecked Sendable {
     }
 
     /// Passes a retained Swift closure through the C `void *context` for the call's duration.
-    private static func withSink(
+    fileprivate static func withSink(
         _ handler: @escaping (String) -> Void,
         _ call: (AetheryteEventFn, UnsafeMutableRawPointer) -> UnsafeMutablePointer<CChar>?
     ) -> String {
@@ -142,14 +142,34 @@ public final class CoreBridge: CoreAPI, @unchecked Sendable {
         return take(call(callback, context))
     }
 
-    private static func result(_ text: String) -> CallResult {
+    fileprivate static func result(_ text: String) -> CallResult {
         JSON.decode(CallResult.self, from: text)
             ?? JSON.decode(CallResult.self, from: #"{"ok":false,"error":"無法解析核心回應"}"#)!
     }
 
-    private static func take(_ ptr: UnsafeMutablePointer<CChar>?) -> String {
+    fileprivate static func take(_ ptr: UnsafeMutablePointer<CChar>?) -> String {
         guard let ptr else { return "" }
         defer { aetheryte_free_string(ptr) }
         return String(cString: ptr)
+    }
+}
+
+extension CoreBridge: UpdateAPI {
+    public func updateCheck(file: String) -> UpdateInfo? {
+        struct Reply: Decodable { let ok: Bool; let result: UpdateInfo? }
+        let out = Self.take(aetheryte_update_check_json(JSON.encode(["file": file])))
+        return JSON.decode(Reply.self, from: out)?.result
+    }
+
+    public func updateDownload(
+        _ file: UpdateFile, to dest: URL, progress: @escaping @Sendable (UpdateProgress) -> Void
+    ) -> CallResult {
+        struct Request: Encodable { let file: UpdateFile; let dest: String }
+        let out = Self.withSink({ json in
+            if let event = JSON.decode(UpdateProgress.self, from: json) { progress(event) }
+        }) { callback, context in
+            aetheryte_update_download_json(JSON.encode(Request(file: file, dest: dest.path)), callback, context)
+        }
+        return Self.result(out)
     }
 }

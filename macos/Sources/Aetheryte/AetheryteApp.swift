@@ -7,18 +7,26 @@ import UserNotifications
 struct AetheryteApp: App {
     @StateObject private var controller: LaunchController
     @StateObject private var feeds: FeedsModel
+    @StateObject private var updates: UpdateModel
     @StateObject private var session = SessionWindow()
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let core: CoreAPI
+        let core: CoreBridge
         do {
             core = try CoreBridge()
         } catch {
             fatalError(error.localizedDescription)
         }
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let updates = UpdateModel(
+            core: core, replacer: BundleReplacer(bundleID: Bundle.main.bundleIdentifier ?? "com.progamesigner.Aetheryte"),
+            app: Bundle.main.bundleURL,
+            cache: caches.appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.progamesigner.Aetheryte"),
+            currentVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+        AppDelegate.willTerminate = { updates.installOnQuit() }
         let controller = LaunchController(
             core: core,
             dataDir: support.appendingPathComponent("Aetheryte"),
@@ -35,6 +43,7 @@ struct AetheryteApp: App {
         controller.start(arguments: Array(CommandLine.arguments.dropFirst()))
         _controller = StateObject(wrappedValue: controller)
         _feeds = StateObject(wrappedValue: FeedsModel(core: core))
+        _updates = StateObject(wrappedValue: updates)
         _session = StateObject(wrappedValue: session)
     }
 
@@ -70,7 +79,7 @@ struct AetheryteApp: App {
 
     var body: some Scene {
         Window("Aetheryte", id: "main") {
-            MainView(controller: controller, feeds: feeds) { session.hide() }
+            MainView(controller: controller, feeds: feeds, updates: updates) { session.hide() }
                 .frame(minWidth: 960, minHeight: 760)
                 .background(WindowReader { window in
                     session.window = window
@@ -114,6 +123,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Set by the app: a game runs or its settings still wait for their push.
     @MainActor static var gameSessionActive: () -> Bool = { false }
     @MainActor static var showLauncher: () -> Void = {}
+    /// Hands a downloaded update to the installer helper.
+    @MainActor static var willTerminate: () -> Void = {}
+
+    @MainActor
+    func applicationWillTerminate(_ notification: Notification) {
+        Self.willTerminate()
+    }
 
     /// Opening Aetheryte again (Finder, Dock, Spotlight) brings the launcher window back to the front.
     @MainActor
