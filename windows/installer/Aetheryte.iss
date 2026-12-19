@@ -9,13 +9,16 @@
 #ifndef OutputName
   #define OutputName "aetheryte-" + AppVersion + "-windows-x64-setup"
 #endif
+; Windows version info takes numbers only: 0.3.0-rc.1 becomes 0.3.0.
+#define FileVersion Copy(AppVersion, 1, Pos("-", AppVersion + "-") - 1)
 
 [Setup]
 AppId={{AF45DFA9-E141-4BDB-9915-9F9A4F197FD7}
 AppName=Aetheryte
 AppVersion={#AppVersion}
 AppPublisher=0x148
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#FileVersion}
+VersionInfoProductTextVersion={#AppVersion}
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\Aetheryte
 DisableProgramGroupPage=yes

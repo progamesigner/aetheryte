@@ -8,6 +8,9 @@ internal sealed partial class CoreBridge : ICore, IUpdateCore, IDisposable
     private const string LibraryName = "aetheryte_ffi";
     private nint _handle;
 
+    /// <summary>The full version, prerelease included, from the core this app was built with.</summary>
+    public static string Version { get; } = Marshal.PtrToStringUTF8(NativeVersion()) ?? "未知";
+
     public CoreBridge()
     {
         _handle = NativeCreate();
@@ -116,6 +119,9 @@ internal sealed partial class CoreBridge : ICore, IUpdateCore, IDisposable
             NativeFreeString(ptr);
         }
     }
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_version")]
+    private static partial nint NativeVersion();
 
     [LibraryImport(LibraryName, EntryPoint = "aetheryte_create")]
     private static partial nint NativeCreate();

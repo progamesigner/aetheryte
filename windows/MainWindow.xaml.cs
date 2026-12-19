@@ -932,11 +932,7 @@ public sealed partial class MainWindow : Window
         }));
     }
 
-    private static string LauncherVersion()
-    {
-        var version = typeof(MainWindow).Assembly.GetName().Version;
-        return version is null ? "未知" : $"{version.Major}.{version.Minor}.{version.Build}";
-    }
+    private static string LauncherVersion() => CoreBridge.Version;
 
     /// <summary>
     /// Opens 1200 × 860 effective pixels, centred on the work area of the display under the pointer.

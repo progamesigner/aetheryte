@@ -13,6 +13,9 @@ typedef void (*AetheryteEventFn)(const char *event_json, void *context);
 AetheryteHandle *aetheryte_create(void);
 void aetheryte_destroy(AetheryteHandle *handle);
 
+/* The full version, prerelease included, e.g. "0.3.0-rc.1"; static, never freed. */
+const char *aetheryte_version(void);
+
 /* Caller must release every returned string with aetheryte_free_string. */
 char *aetheryte_state_json(AetheryteHandle *handle);
 char *aetheryte_dispatch_json(AetheryteHandle *handle, const char *intent_json);

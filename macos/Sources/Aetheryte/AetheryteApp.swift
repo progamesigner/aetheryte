@@ -25,7 +25,7 @@ struct AetheryteApp: App {
             core: core, replacer: BundleReplacer(bundleID: Bundle.main.bundleIdentifier ?? "com.progamesigner.Aetheryte"),
             app: Bundle.main.bundleURL,
             cache: caches.appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.progamesigner.Aetheryte"),
-            currentVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+            currentVersion: CoreBridge.version)
         AppDelegate.willTerminate = { updates.installOnQuit() }
         let controller = LaunchController(
             core: core,

@@ -193,12 +193,7 @@ private struct RuntimeSettings: View {
 }
 
 private struct AboutSettings: View {
-    private var version: String {
-        let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "開發版"
-        let build = info?["CFBundleVersion"] as? String
-        return build.map { "\(short)（\($0)）" } ?? short
-    }
+    private var version: String { CoreBridge.version }
 
     var body: some View {
         Form {

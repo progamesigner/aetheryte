@@ -495,6 +495,12 @@ pub unsafe extern "C" fn aetheryte_sync_resolve_json(request_json: *const c_char
     })
 }
 
+/// The full version every app shows, prerelease included; static, so never freed.
+#[unsafe(no_mangle)]
+pub extern "C" fn aetheryte_version() -> *const c_char {
+    concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast()
+}
+
 /// # Safety
 ///
 /// `ptr` must be null or a string this library returned that has not been freed yet.
@@ -510,6 +516,12 @@ pub unsafe extern "C" fn aetheryte_free_string(ptr: *mut c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_is_the_full_crate_version() {
+        let version = unsafe { CStr::from_ptr(aetheryte_version()) };
+        assert_eq!(version.to_str().unwrap(), env!("CARGO_PKG_VERSION"));
+    }
 
     #[test]
     fn dispatches_intent_over_c_abi_and_frees_memory() {

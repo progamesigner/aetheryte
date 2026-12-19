@@ -7,6 +7,9 @@ public struct CoreBridgeError: Error, LocalizedError {
 
 /// Thin wrapper over the C ABI; the Rust side serializes access with its own mutex.
 public final class CoreBridge: CoreAPI, @unchecked Sendable {
+    /// The full version, prerelease included, from the core this app was built with.
+    public static let version = String(cString: aetheryte_version())
+
     private let handle: OpaquePointer
 
     public init() throws {
