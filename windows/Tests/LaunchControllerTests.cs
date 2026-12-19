@@ -1011,9 +1011,10 @@ public sealed class LaunchControllerTests : IDisposable
         Assert.False(controller.CanChangeSettings);
         // A verifying for another attempt does not extend this one.
         controller.Verifying(attempt + 1);
-        await WaitFor(() => controller.Phase == LaunchPhase.Ready);
+        // The expiry sets Ready before it raises the event, on another thread here; wait for the event.
+        await WaitFor(() => Volatile.Read(ref timedOut) == 1);
+        Assert.Equal(LaunchPhase.Ready, controller.Phase);
         Assert.True(controller.CanChangeSettings);
-        Assert.Equal(1, timedOut);
         Assert.False(controller.IsCurrentAttempt(attempt));
 
         var late = await controller.SubmitLoginAsync(attempt, new LoginRequest("65", "70", "1", "t"));
@@ -1041,8 +1042,8 @@ public sealed class LaunchControllerTests : IDisposable
         Assert.True(controller.IsCurrentAttempt(attempt));
         Assert.Equal(0, timedOut);
 
-        await WaitFor(() => controller.Phase == LaunchPhase.Ready);
-        Assert.Equal(1, timedOut);
+        await WaitFor(() => Volatile.Read(ref timedOut) == 1);
+        Assert.Equal(LaunchPhase.Ready, controller.Phase);
         Assert.Equal("安全驗證逾時，請再試一次", LaunchController.LoginTimeoutMessage);
     }
 
