@@ -75,13 +75,14 @@ public sealed class UpdateModelTests
     public async Task AGoodCheckIsRememberedAcrossLaunches()
     {
         var settings = new MemorySettings();
-        var updates = Model(new FakeUpdateCore(), new FakeRunner(), settings: settings);
+        var updates = Model(new FakeUpdateCore(), new FakeRunner(), settings: settings, now: Now.ToOffset(TimeSpan.FromHours(8)));
         var checking = new List<bool>();
         updates.Changed += () => checking.Add(updates.Checking);
         await updates.CheckAsync();
         Assert.Equal([true, false], checking);
         Assert.Equal(Now, updates.LastChecked);
         Assert.Equal("已是最新版本 · 上次檢查：今天 14:32", Status(updates).Line);
+        Assert.Equal("2026-12-20T06:32:00.0000000+00:00", settings.GetString("lastUpdateCheck"));
 
         var relaunched = Model(new FakeUpdateCore(), new FakeRunner(), settings: settings);
         Assert.Equal(Now, relaunched.LastChecked);

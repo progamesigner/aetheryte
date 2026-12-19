@@ -119,7 +119,7 @@ internal sealed class UpdateModel
         if (CheckFailure is null)
         {
             LastChecked = LastAttempt;
-            _settings.SetString(LastCheckKey, LastChecked.Value.ToString("O", CultureInfo.InvariantCulture));
+            _settings.SetString(LastCheckKey, LastChecked.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
         }
         if (Stage == UpdateStage.None && Parse(reply) is { } info)
         {
