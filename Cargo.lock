@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aetheryte-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "crc32fast",
  "fips205",
@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "aetheryte-ffi"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aetheryte-core",
  "serde",
@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "aetheryte-linux"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aetheryte-core",
  "ksni",
@@ -2578,7 +2578,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aetheryte-core",
  "serde_json",
