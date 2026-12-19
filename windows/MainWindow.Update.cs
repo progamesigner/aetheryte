@@ -86,6 +86,7 @@ public sealed partial class MainWindow
         {
             UpdateNotesList.Children.Add(new TextBlock { Text = "• " + line, TextWrapping = TextWrapping.Wrap });
         }
+        UpdateNotesScroll.ChangeView(null, 0, null, disableAnimation: true);
 
         UpdateProgressPanel.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
         UpdateProgressBar.Value = percent;
@@ -150,4 +151,14 @@ public sealed partial class MainWindow
     }
 
     private void UpdateNotes_Click(object sender, RoutedEventArgs e) => OpenWeb(_updates.Info?.NotesUrl);
+
+    private void UpdateNotesList_SizeChanged(object sender, SizeChangedEventArgs e) => RenderNotesFade();
+
+    private void UpdateNotesScroll_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e) => RenderNotesFade();
+
+    /// <summary>The fade says more notes wait below; it goes once the last line is in view.</summary>
+    private void RenderNotesFade() =>
+        UpdateNotesFade.Visibility = UpdateNotesScroll.VerticalOffset < UpdateNotesScroll.ScrollableHeight - 1
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 }

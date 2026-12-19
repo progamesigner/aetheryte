@@ -106,6 +106,45 @@ private struct UpdateGlyph: View {
     }
 }
 
+/// The highlights, scrolling past 200 points so the buttons below always stay in view.
+private struct UpdateNotes: View {
+    let lines: [String]
+    @State private var more = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Circle().fill(Color.accentColor).frame(width: 5, height: 5)
+                        Text(line)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.trailing, 8)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: 200)
+        .fixedSize(horizontal: false, vertical: true)
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentOffset.y + geometry.containerSize.height < geometry.contentSize.height - 1
+        } action: { _, below in
+            more = below
+        }
+        // Fades the last lines while more wait below.
+        .mask {
+            VStack(spacing: 0) {
+                Color.black
+                LinearGradient(colors: [.black, more ? .clear : .black], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 32)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("更新內容")
+    }
+}
+
 private struct UpdatePopover: View {
     @ObservedObject var updates: UpdateModel
     let blocker: UpdateBlocker?
@@ -131,12 +170,7 @@ private struct UpdatePopover: View {
             if case .available(let info) = updates.stage, !info.highlights.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("更新內容").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    ForEach(Array(info.highlights.enumerated()), id: \.offset) { _, line in
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Circle().fill(Color.accentColor).frame(width: 5, height: 5)
-                            Text(line)
-                        }
-                    }
+                    UpdateNotes(lines: info.highlights)
                     notesLink(info)
                 }
             } else if case .available(let info) = updates.stage {

@@ -32,6 +32,7 @@ const CSS: &str = "
 .update-dot { min-width: 6px; min-height: 6px; border-radius: 3px; background: var(--accent-bg-color); }
 .update-badge { min-width: 40px; min-height: 40px; border-radius: 8px;
   background: var(--accent-bg-color); color: var(--accent-fg-color); }
+.update-notes-fade { min-height: 32px; background: linear-gradient(to bottom, transparent, var(--popover-bg-color)); }
 ";
 
 pub struct Widgets {
@@ -77,6 +78,7 @@ pub struct Update {
     pub title: gtk::Label,
     pub subtitle: gtk::Label,
     pub notes: gtk::Box,
+    pub notes_scroll: gtk::ScrolledWindow,
     pub note: gtk::Label,
     pub action: gtk::Button,
 }
@@ -159,7 +161,31 @@ fn update_pill(input: &relm4::Sender<Msg>) -> Update {
     notes_head.set_xalign(0.0);
     body.append(&notes_head);
     let notes = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    body.append(&notes);
+    notes.set_margin_end(12);
+    // Past 200 px the notes scroll, so the buttons below always stay in view.
+    let notes_scroll = gtk::ScrolledWindow::builder()
+        .child(&notes)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .max_content_height(200)
+        .propagate_natural_height(true)
+        .build();
+    notes_scroll.update_property(&[gtk::accessible::Property::Label("更新內容")]);
+    let fade = gtk::Box::builder()
+        .css_classes(["update-notes-fade"])
+        .valign(gtk::Align::End)
+        .margin_end(12)
+        .can_target(false)
+        .visible(false)
+        .build();
+    let notes_view = gtk::Overlay::builder().child(&notes_scroll).build();
+    notes_view.add_overlay(&fade);
+    let adjustment = notes_scroll.vadjustment();
+    let render_fade = move |a: &gtk::Adjustment| {
+        fade.set_visible(a.value() + a.page_size() < a.upper() - 1.0);
+    };
+    adjustment.connect_changed(render_fade.clone());
+    adjustment.connect_value_changed(render_fade);
+    body.append(&notes_view);
     let full = gtk::Button::builder()
         .label("完整更新說明")
         .css_classes(["link", "caption"])
@@ -207,6 +233,7 @@ fn update_pill(input: &relm4::Sender<Msg>) -> Update {
         title,
         subtitle,
         notes,
+        notes_scroll,
         note,
         action,
     }

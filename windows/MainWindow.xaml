@@ -14,10 +14,15 @@
                 <ResourceDictionary x:Key="Light">
                     <SolidColorBrush x:Key="WorldOkBrush" Color="#0E6B0E" />
                     <SolidColorBrush x:Key="WorldDownBrush" Color="#A4262C" />
+                    <Color x:Key="FlyoutFadeColor">#F9F9F9</Color>
+                    <Color x:Key="FlyoutFadeClearColor">#00F9F9F9</Color>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Dark">
                     <SolidColorBrush x:Key="WorldOkBrush" Color="#6CCB5F" />
                     <SolidColorBrush x:Key="WorldDownBrush" Color="#FF99A4" />
+                    <!-- The flyout acrylic's fallback colour; at its high luminosity the acrylic is close. -->
+                    <Color x:Key="FlyoutFadeColor">#2C2C2C</Color>
+                    <Color x:Key="FlyoutFadeClearColor">#002C2C2C</Color>
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
             <!-- ThemeResource setters follow RootGrid.RequestedTheme; code-built rows pick these by key. -->
@@ -201,7 +206,35 @@
                                     </Grid>
                                     <StackPanel x:Name="UpdateNotesPanel" Spacing="6">
                                         <TextBlock FontSize="12" FontWeight="SemiBold" Style="{StaticResource SecondaryTextStyle}" Text="更新內容" />
-                                        <StackPanel x:Name="UpdateNotesList" Spacing="4" />
+                                        <Grid>
+                                            <ScrollViewer
+                                                x:Name="UpdateNotesScroll"
+                                                MaxHeight="200"
+                                                AutomationProperties.Name="更新內容"
+                                                FocusVisualMargin="-4"
+                                                IsTabStop="True"
+                                                ViewChanged="UpdateNotesScroll_ViewChanged">
+                                                <StackPanel
+                                                    x:Name="UpdateNotesList"
+                                                    Padding="0,0,12,0"
+                                                    SizeChanged="UpdateNotesList_SizeChanged"
+                                                    Spacing="4" />
+                                            </ScrollViewer>
+                                            <Rectangle
+                                                x:Name="UpdateNotesFade"
+                                                Height="32"
+                                                Margin="0,0,12,0"
+                                                VerticalAlignment="Bottom"
+                                                IsHitTestVisible="False"
+                                                Visibility="Collapsed">
+                                                <Rectangle.Fill>
+                                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                        <GradientStop Offset="0" Color="{ThemeResource FlyoutFadeClearColor}" />
+                                                        <GradientStop Offset="1" Color="{ThemeResource FlyoutFadeColor}" />
+                                                    </LinearGradientBrush>
+                                                </Rectangle.Fill>
+                                            </Rectangle>
+                                        </Grid>
                                         <HyperlinkButton Padding="0" Click="UpdateNotes_Click" Content="完整更新說明" FontSize="12" />
                                     </StackPanel>
                                     <StackPanel x:Name="UpdateProgressPanel" Spacing="6">

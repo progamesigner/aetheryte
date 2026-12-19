@@ -1392,6 +1392,7 @@ impl App {
                 .build();
             u.notes.append(&row);
         }
+        u.notes_scroll.vadjustment().set_value(0.0);
         u.note.set_label(self.install.note());
         u.action.set_label(&self.install.action(version));
     }
