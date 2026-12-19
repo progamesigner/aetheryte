@@ -177,7 +177,9 @@ public sealed partial class MainWindow
     {
         if (UpdateStatus.Describe(_updates, DateTimeOffset.Now, TimeZoneInfo.Local).OpensUpdate)
         {
-            UpdateFlyout.ShowAt(UpdateButton);
+            // Settings hide the title bar's actions; the flyout opens once they are back in the layout.
+            _controller.SettingsOpen = false;
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => UpdateFlyout.ShowAt(UpdateButton));
             return;
         }
         _ = _updates.CheckAsync();
