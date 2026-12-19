@@ -414,7 +414,7 @@ pub unsafe extern "C" fn aetheryte_update_check_json(request_json: *const c_char
     let payload = match parse_request::<CheckRequest>(request_json) {
         Ok(req) => match update::check(&req) {
             Ok(result) => json!({ "ok": true, "result": result }),
-            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+            Err(err) => json!({ "ok": false, "error": err.to_string(), "kind": err.kind() }),
         },
         Err(err) => json!({ "ok": false, "error": err }),
     };

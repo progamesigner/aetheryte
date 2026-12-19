@@ -122,6 +122,20 @@ pub enum UpdateError {
     Io(#[from] io::Error),
 }
 
+impl UpdateError {
+    /// A stable name for the launchers, which word each failure their own way.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::NotConfigured => "not_configured",
+            Self::Network(_) => "network",
+            Self::BadSignature => "signature",
+            Self::Parse(_) => "format",
+            Self::Mismatch(_) => "mismatch",
+            Self::Io(_) => "io",
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, UpdateError>;
 
 /// A version as releases tag it: `MAJOR.MINOR.PATCH`, optionally `-prerelease`.
@@ -763,9 +777,10 @@ mod tests {
         let body = manifest("9.9.9");
         let foreign = signed(Fake::default(), "https://a/u", &body, &other);
         let unsigned = Fake::default().with("https://a/u", body.clone());
-        for fake in [foreign, unsigned] {
+        // Without a .sig file the fetch itself fails, before any signature is read.
+        for (fake, kind) in [(foreign, "signature"), (unsigned, "network")] {
             let found = check_with(&fake, &["https://a/u"], &trusted(&key), &request("0.2.0"));
-            assert!(found.is_err());
+            assert_eq!(found.unwrap_err().kind(), kind);
         }
     }
 
@@ -817,6 +832,7 @@ mod tests {
             &request("0.2.0"),
         );
         assert!(matches!(found, Err(UpdateError::Network(_))));
+        assert_eq!(found.unwrap_err().kind(), "network");
     }
 
     #[test]
