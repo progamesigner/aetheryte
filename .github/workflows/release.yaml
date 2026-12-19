@@ -10,6 +10,8 @@ permissions: {}
 
 env:
   CARGO_TERM_COLOR: always
+  # Built into every launcher: the keys an update manifest must be signed with.
+  AUTO_UPDATE_SIGNING_PUBLIC_KEYS: ${{ vars.AUTO_UPDATE_SIGNING_PUBLIC_KEYS }}
 
 jobs:
   verify:
@@ -31,6 +33,9 @@ jobs:
       run: test "$GITHUB_REF_NAME" = "v${{ steps.version.outputs.version }}"
     - if: github.ref_type == 'tag'
       run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+    # A release built without valid keys could never be updated by itself.
+    - if: github.ref_type == 'tag'
+      run: sh .github/scripts/sign-update.sh check
 
   windows:
     needs: verify
@@ -101,6 +106,10 @@ jobs:
         rm nfpm.tar.gz
     - run: cargo xtask dist linux
     - run: cargo vendor --locked linux/vendor > linux/cargo-vendor.toml
+    # flatpak-builder passes no environment through; Cargo's [env] carries the keys to rustc.
+    - run: |
+        keys=$(printf '%s' "$AUTO_UPDATE_SIGNING_PUBLIC_KEYS" | tr -s ' \r\n\t,' ' ')
+        printf '\n[env]\nAUTO_UPDATE_SIGNING_PUBLIC_KEYS = "%s"\n' "$keys" >> linux/cargo-vendor.toml
     - run: flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
     - run: >-
         flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse
@@ -124,7 +133,8 @@ jobs:
   release:
     if: github.ref_type == 'tag'
     needs: [windows, macos, linux]
-    runs-on: ubuntu-latest
+    # SLH-DSA signing needs OpenSSL 3.5 or later.
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     env:
@@ -142,23 +152,14 @@ jobs:
         pattern: release-*
         merge-multiple: true
     - run: cargo xtask update-manifest dist
-    # Signs update.json with the key whose public half core/src/update.rs carries, and refuses
-    # to release when the two disagree: launchers would reject every later update.
+    # Signs update.json with every key in the secret, and refuses to release when one is not
+    # among the public keys the launchers were built with: they would reject every later update.
     - name: Sign the update manifest
       env:
-        UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        AUTO_UPDATE_SIGNING_SECRET_KEY: ${{ secrets.AUTO_UPDATE_SIGNING_SECRET_KEY }}
       run: |
-        test -n "$UPDATE_SIGNING_KEY" || { echo "::error::UPDATE_SIGNING_KEY is not set"; exit 1; }
-        key="$RUNNER_TEMP/update-key.pem"
-        trap 'rm -f "$key"' EXIT
-        printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
-        public=$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n')
-        grep -q "pub const PUBLIC_KEY: &str = \"$public\";" core/src/update.rs \
-          || { echo "::error::UPDATE_SIGNING_KEY does not match PUBLIC_KEY in core/src/update.rs"; exit 1; }
-        openssl pkeyutl -sign -rawin -inkey "$key" -in dist/update.json -out dist/update.json.sig
-        openssl pkey -in "$key" -pubout -out "$RUNNER_TEMP/update-key.pub"
-        openssl pkeyutl -verify -rawin -pubin -inkey "$RUNNER_TEMP/update-key.pub" \
-          -in dist/update.json -sigfile dist/update.json.sig
+        openssl version
+        sh .github/scripts/sign-update.sh sign dist/update.json
     - run: >-
         gh release create "$GITHUB_REF_NAME" dist/*
         --verify-tag --title "$GITHUB_REF_NAME" --generate-notes --prerelease="$PRERELEASE"

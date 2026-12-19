@@ -32,22 +32,31 @@ in the background and restart, or keep playing: a downloaded update installs whe
 restart waits until patching, login, sync or the game has finished. Portable Windows copies and
 every Linux install only tell you about the release and how to get it.
 
-Each release carries `update.json` and its Ed25519 signature `update.json.sig`. The launcher
-reads them from `releases/latest/download/` on GitHub and ignores a manifest whose signature does
-not match the public key in `core/src/update.rs`. Set `AETHERYTE_UPDATE_URL` to read it from another
-URL instead. Updates stay off while that key is empty.
+Each release carries `update.json` and `update.json.sig`, which holds one signature per line:
+Ed25519 and SLH-DSA-SHA2-128s (FIPS 205, hash-based). The launcher reads them from
+`releases/latest/download/` on GitHub. It accepts a manifest only when every algorithm it holds a
+key for has a valid signature from one of that algorithm's keys, so an update stays safe while
+either algorithm holds. Set `AETHERYTE_UPDATE_URL` to read the manifest from another URL instead.
 
-To set up signing once:
+The trusted keys come from `AUTO_UPDATE_SIGNING_PUBLIC_KEYS` when the launcher is built: one
+`<algorithm>:<hex>` entry per line or comma. A build without it never offers updates, and a build
+with a malformed entry rejects every manifest. To set up signing once, with OpenSSL 3.5 or later
+(on macOS, Homebrew's `openssl@3`, not the system LibreSSL):
 
 ```sh
-openssl genpkey -algorithm ed25519 -out update-key.pem
-gh secret set UPDATE_SIGNING_KEY < update-key.pem
-openssl pkey -in update-key.pem -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n'
+openssl genpkey -algorithm ed25519 -out ed25519.pem
+openssl genpkey -algorithm SLH-DSA-SHA2-128s -out slh-dsa.pem
+cat ed25519.pem slh-dsa.pem | gh secret set AUTO_UPDATE_SIGNING_SECRET_KEY
+hex() { openssl pkey -in "$1" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n'; }
+printf 'ed25519:%s\nslh-dsa-sha2-128s:%s\n' "$(hex ed25519.pem)" "$(hex slh-dsa.pem)" \
+  | gh variable set AUTO_UPDATE_SIGNING_PUBLIC_KEYS
 ```
 
-Put the last command's hex output in `PUBLIC_KEY`, and keep `update-key.pem` somewhere safe
-outside the repository. The release workflow refuses to sign when the secret and `PUBLIC_KEY`
-disagree. Losing the key means every installed copy has to be updated by hand once.
+Keep both `.pem` files somewhere safe outside the repository. The release workflow signs with
+`.github/scripts/sign-update.sh`. It refuses to release when a secret key is missing from the
+public list, or when an algorithm in the list has no secret key. To replace a key, add the new
+public key to the list and release once with the old key, then switch the secret. Losing every key
+of one algorithm means each installed copy has to be updated by hand once.
 
 The popover lists highlights from `release-notes/<version>/<lang>.md`, for example
 `release-notes/0.3.0/zh-TW.md`. Only lines that start with `- ` are used. The notes link points

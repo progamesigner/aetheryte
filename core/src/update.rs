@@ -1,15 +1,18 @@
 //! Launcher self-update. Each release publishes `update.json`, which names the newest version
-//! and its files with their SHA-256, and `update.json.sig`, its raw Ed25519 signature. A source
-//! that fails in any way (network, signature, format) passes the check on to the next one.
+//! and its files with their SHA-256, and `update.json.sig`, one `<algorithm> <hex>` signature
+//! per line. A source that fails in any way (network, signature, format) passes the check on to
+//! the next one.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use fips205::slh_dsa_sha2_128s;
+use fips205::traits::{SerDes, Verifier};
 use reqwest::blocking::{Client, Response};
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
@@ -24,9 +27,81 @@ pub const SOURCES: &[&str] =
 /// Overrides `SOURCES` with one URL, to try a staged release; its manifest must still be signed.
 pub const SOURCE_ENV: &str = "AETHERYTE_UPDATE_URL";
 
-/// The Ed25519 public key, hex. Empty until the release signing key exists: every check then
-/// fails with `NotConfigured` and the launcher shows nothing.
-pub const PUBLIC_KEY: &str = "";
+/// The trusted keys, `<algorithm>:<hex>` separated by whitespace or commas, from the build's
+/// environment. A build without them fails every check with `NotConfigured` and shows nothing.
+pub const PUBLIC_KEYS: &str = match option_env!("AUTO_UPDATE_SIGNING_PUBLIC_KEYS") {
+    Some(keys) => keys,
+    None => "",
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Algorithm {
+    Ed25519,
+    /// SLH-DSA (FIPS 205), pure mode with an empty context, as `openssl pkeyutl -rawin` signs.
+    SlhDsaSha2_128s,
+}
+
+impl Algorithm {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ed25519 => "ed25519",
+            Self::SlhDsaSha2_128s => "slh-dsa-sha2-128s",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        [Self::Ed25519, Self::SlhDsaSha2_128s]
+            .into_iter()
+            .find(|algorithm| algorithm.name() == name)
+    }
+
+    fn key_len(self) -> usize {
+        match self {
+            Self::Ed25519 => 32,
+            Self::SlhDsaSha2_128s => slh_dsa_sha2_128s::PK_LEN,
+        }
+    }
+
+    fn verify(self, key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+        match self {
+            Self::Ed25519 => UnparsedPublicKey::new(&ED25519, key)
+                .verify(message, signature)
+                .is_ok(),
+            Self::SlhDsaSha2_128s => {
+                let (Ok(key), Ok(signature)) = (key.try_into(), signature.try_into()) else {
+                    return false;
+                };
+                slh_dsa_sha2_128s::PublicKey::try_from_bytes(key)
+                    .is_ok_and(|key| key.verify(message, signature, b""))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicKey {
+    pub algorithm: Algorithm,
+    pub bytes: Vec<u8>,
+}
+
+/// Every entry must parse: a typo must not quietly drop one of the required signatures.
+pub fn parse_keys(text: &str) -> Result<Vec<PublicKey>> {
+    let keys = text
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let (name, hex) = entry.split_once(':')?;
+            let algorithm = Algorithm::parse(name)?;
+            let bytes = from_hex(hex).filter(|bytes| bytes.len() == algorithm.key_len())?;
+            Some(PublicKey { algorithm, bytes })
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or(UpdateError::NotConfigured)?;
+    if keys.is_empty() {
+        return Err(UpdateError::NotConfigured);
+    }
+    Ok(keys)
+}
 
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
 const BUFFER: usize = 256 * 1024;
@@ -231,24 +306,24 @@ fn client() -> Result<Client> {
 
 /// Asks the update sources whether a newer launcher exists; blocks on the network.
 pub fn check(request: &CheckRequest) -> Result<Option<Available>> {
-    let key = from_hex(PUBLIC_KEY).ok_or(UpdateError::NotConfigured)?;
+    let keys = parse_keys(PUBLIC_KEYS)?;
     let override_url = std::env::var(SOURCE_ENV).ok().filter(|url| !url.is_empty());
     let sources: Vec<&str> = match &override_url {
         Some(url) => vec![url.as_str()],
         None => SOURCES.to_vec(),
     };
-    check_with(&client()?, &sources, &key, request)
+    check_with(&client()?, &sources, &keys, request)
 }
 
 pub fn check_with(
     fetch: &dyn Fetch,
     sources: &[&str],
-    key: &[u8],
+    keys: &[PublicKey],
     request: &CheckRequest,
 ) -> Result<Option<Available>> {
     let current = Version::parse(&request.current)
         .ok_or_else(|| UpdateError::Parse(format!("current version {}", request.current)))?;
-    let manifest = fetch_manifest(fetch, sources, key)?;
+    let manifest = fetch_manifest(fetch, sources, keys)?;
     let latest = Version::parse(&manifest.version)
         .ok_or_else(|| UpdateError::Parse(format!("version {}", manifest.version)))?;
     if latest <= current {
@@ -267,10 +342,10 @@ pub fn check_with(
 }
 
 /// The first source whose manifest verifies and parses; otherwise the last source's error.
-fn fetch_manifest(fetch: &dyn Fetch, sources: &[&str], key: &[u8]) -> Result<Manifest> {
+fn fetch_manifest(fetch: &dyn Fetch, sources: &[&str], keys: &[PublicKey]) -> Result<Manifest> {
     let mut last = UpdateError::Network("no update source".into());
     for source in sources {
-        match fetch_one(fetch, source, key) {
+        match fetch_one(fetch, source, keys) {
             Ok(manifest) => return Ok(manifest),
             Err(error) => last = error,
         }
@@ -278,10 +353,10 @@ fn fetch_manifest(fetch: &dyn Fetch, sources: &[&str], key: &[u8]) -> Result<Man
     Err(last)
 }
 
-fn fetch_one(fetch: &dyn Fetch, source: &str, key: &[u8]) -> Result<Manifest> {
+fn fetch_one(fetch: &dyn Fetch, source: &str, keys: &[PublicKey]) -> Result<Manifest> {
     let body = read_limited(fetch, source)?;
-    let signature = read_limited(fetch, &format!("{source}.sig"))?;
-    verify(key, &body, &signature)?;
+    let signatures = read_limited(fetch, &format!("{source}.sig"))?;
+    verify(keys, &body, &signatures)?;
     serde_json::from_slice(&body).map_err(|e| UpdateError::Parse(e.to_string()))
 }
 
@@ -298,10 +373,35 @@ fn read_limited(fetch: &dyn Fetch, url: &str) -> Result<Vec<u8>> {
     Ok(body)
 }
 
-pub fn verify(key: &[u8], message: &[u8], signature: &[u8]) -> Result<()> {
-    UnparsedPublicKey::new(&ED25519, key)
-        .verify(message, signature)
-        .map_err(|_| UpdateError::BadSignature)
+/// Each algorithm among `keys` needs a valid signature from one of its keys, so a manifest stays
+/// safe while any one algorithm holds. Lines in an unknown algorithm are skipped.
+pub fn verify(keys: &[PublicKey], message: &[u8], signatures: &[u8]) -> Result<()> {
+    let text = std::str::from_utf8(signatures).map_err(|_| UpdateError::BadSignature)?;
+    let signatures: Vec<(Algorithm, Vec<u8>)> = text
+        .lines()
+        .filter_map(|line| {
+            let (name, hex) = line.trim().split_once(' ')?;
+            Some((Algorithm::parse(name)?, from_hex(hex.trim())?))
+        })
+        .collect();
+    let required: BTreeSet<Algorithm> = keys.iter().map(|key| key.algorithm).collect();
+    if required.is_empty() {
+        return Err(UpdateError::NotConfigured);
+    }
+    for algorithm in required {
+        let signed = signatures
+            .iter()
+            .filter(|(of, _)| *of == algorithm)
+            .any(|(_, signature)| {
+                keys.iter()
+                    .filter(|key| key.algorithm == algorithm)
+                    .any(|key| algorithm.verify(&key.bytes, message, signature))
+            });
+        if !signed {
+            return Err(UpdateError::BadSignature);
+        }
+    }
+    Ok(())
 }
 
 /// Downloads the file from its first working URL; blocks, emitting progress.
@@ -478,7 +578,132 @@ mod tests {
     /// A source serving `body`, signed by `key`.
     fn signed(fake: Fake, url: &str, body: &[u8], key: &Ed25519KeyPair) -> Fake {
         fake.with(url, body)
-            .with(&format!("{url}.sig"), key.sign(body).as_ref())
+            .with(&format!("{url}.sig"), signature_line(key, body).as_bytes())
+    }
+
+    fn signature_line(key: &Ed25519KeyPair, body: &[u8]) -> String {
+        format!("ed25519 {}\n", crate::auth::to_hex(key.sign(body)))
+    }
+
+    fn trusted(key: &Ed25519KeyPair) -> Vec<PublicKey> {
+        vec![PublicKey {
+            algorithm: Algorithm::Ed25519,
+            bytes: key.public_key().as_ref().to_vec(),
+        }]
+    }
+
+    /// Signed by .github/scripts/sign-update.sh with OpenSSL, as a release is.
+    const OPENSSL_KEYS: &str = include_str!("../testdata/keys.txt");
+    const OPENSSL_MANIFEST: &[u8] = include_bytes!("../testdata/update.json");
+    const OPENSSL_SIGNATURES: &str = include_str!("../testdata/update.json.sig");
+
+    fn without(algorithm: &str) -> String {
+        OPENSSL_SIGNATURES
+            .lines()
+            .filter(|line| !line.starts_with(&format!("{algorithm} ")))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    }
+
+    #[test]
+    fn a_release_signed_by_openssl_verifies() {
+        let keys = parse_keys(OPENSSL_KEYS).unwrap();
+        assert_eq!(keys.len(), 2);
+        assert!(verify(&keys, OPENSSL_MANIFEST, OPENSSL_SIGNATURES.as_bytes()).is_ok());
+        let manifest: Manifest = serde_json::from_slice(OPENSSL_MANIFEST).unwrap();
+        assert_eq!(manifest.version, "0.3.0");
+    }
+
+    #[test]
+    fn every_trusted_algorithm_must_sign() {
+        let keys = parse_keys(OPENSSL_KEYS).unwrap();
+        for algorithm in ["ed25519", "slh-dsa-sha2-128s"] {
+            let partial = without(algorithm);
+            assert!(
+                matches!(
+                    verify(&keys, OPENSSL_MANIFEST, partial.as_bytes()),
+                    Err(UpdateError::BadSignature)
+                ),
+                "{algorithm} left out"
+            );
+        }
+        // A build that trusts only Ed25519 still accepts the release.
+        let ed25519: Vec<PublicKey> = keys
+            .iter()
+            .filter(|key| key.algorithm == Algorithm::Ed25519)
+            .cloned()
+            .collect();
+        let only_ed25519 = without("slh-dsa-sha2-128s");
+        assert!(verify(&ed25519, OPENSSL_MANIFEST, only_ed25519.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn a_changed_manifest_fails_both_algorithms() {
+        let keys = parse_keys(OPENSSL_KEYS).unwrap();
+        let mut changed = OPENSSL_MANIFEST.to_vec();
+        changed[2] ^= 1;
+        for key in &keys {
+            let one = std::slice::from_ref(key);
+            assert!(verify(one, OPENSSL_MANIFEST, OPENSSL_SIGNATURES.as_bytes()).is_ok());
+            assert!(verify(one, &changed, OPENSSL_SIGNATURES.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn any_listed_key_of_an_algorithm_is_accepted() {
+        let (old, new) = (keypair(), keypair());
+        let body = manifest("0.3.0");
+        let keys = [trusted(&old), trusted(&new)].concat();
+        for key in [&old, &new] {
+            assert!(verify(&keys, &body, signature_line(key, &body).as_bytes()).is_ok());
+        }
+        let stranger = signature_line(&keypair(), &body);
+        assert!(verify(&keys, &body, stranger.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn unknown_or_broken_signature_lines_are_skipped() {
+        let key = keypair();
+        let body = manifest("0.3.0");
+        let text = format!(
+            "ml-dsa-65 00ff\ned25519 zz\n\ngarbage\n{}",
+            signature_line(&key, &body)
+        );
+        assert!(verify(&trusted(&key), &body, text.as_bytes()).is_ok());
+        assert!(verify(&trusted(&key), &body, b"\xff\xfe").is_err());
+        assert!(matches!(
+            verify(&[], &body, signature_line(&key, &body).as_bytes()),
+            Err(UpdateError::NotConfigured)
+        ));
+    }
+
+    #[test]
+    fn the_key_list_parses_whole_or_not_at_all() {
+        let ed = "ed25519:".to_owned() + &"ab".repeat(32);
+        let slh = "slh-dsa-sha2-128s:".to_owned() + &"cd".repeat(32);
+        let keys = parse_keys(&format!("{ed},{slh}\n  {ed}\r\n")).unwrap();
+        let algorithms: Vec<Algorithm> = keys.iter().map(|key| key.algorithm).collect();
+        assert_eq!(
+            algorithms,
+            [
+                Algorithm::Ed25519,
+                Algorithm::SlhDsaSha2_128s,
+                Algorithm::Ed25519
+            ]
+        );
+        for broken in [
+            String::new(),
+            " \n ,".to_owned(),
+            format!("{ed} ed25519:abcd"),
+            format!("{ed} rsa:{}", "ab".repeat(32)),
+            format!("{ed} {}", "ab".repeat(32)),
+            format!("{slh}zz"),
+        ] {
+            assert!(
+                matches!(parse_keys(&broken), Err(UpdateError::NotConfigured)),
+                "{broken:?}"
+            );
+        }
     }
 
     fn request(current: &str) -> CheckRequest {
@@ -500,7 +725,7 @@ mod tests {
         let found = check_with(
             &fake,
             &["https://a/update.json"],
-            key.public_key().as_ref(),
+            &trusted(&key),
             &request("0.2.0"),
         )
         .unwrap()
@@ -515,12 +740,7 @@ mod tests {
         let key = keypair();
         for current in ["0.3.0", "0.3.1", "1.0.0"] {
             let fake = signed(Fake::default(), "https://a/u", &manifest("0.3.0"), &key);
-            let found = check_with(
-                &fake,
-                &["https://a/u"],
-                key.public_key().as_ref(),
-                &request(current),
-            );
+            let found = check_with(&fake, &["https://a/u"], &trusted(&key), &request(current));
             assert_eq!(found.unwrap(), None, "current {current}");
         }
     }
@@ -533,7 +753,7 @@ mod tests {
             current: "0.2.0".into(),
             file: Some("windows-x64".into()),
         };
-        let found = check_with(&fake, &["https://a/u"], key.public_key().as_ref(), &req).unwrap();
+        let found = check_with(&fake, &["https://a/u"], &trusted(&key), &req).unwrap();
         assert_eq!(found.unwrap().file, None);
     }
 
@@ -544,12 +764,7 @@ mod tests {
         let foreign = signed(Fake::default(), "https://a/u", &body, &other);
         let unsigned = Fake::default().with("https://a/u", body.clone());
         for fake in [foreign, unsigned] {
-            let found = check_with(
-                &fake,
-                &["https://a/u"],
-                key.public_key().as_ref(),
-                &request("0.2.0"),
-            );
+            let found = check_with(&fake, &["https://a/u"], &trusted(&key), &request("0.2.0"));
             assert!(found.is_err());
         }
     }
@@ -568,12 +783,7 @@ mod tests {
         ];
         for fake in failures {
             let fake = signed(fake, sources[1], &manifest("0.3.0"), &key);
-            let found = check_with(
-                &fake,
-                &sources,
-                key.public_key().as_ref(),
-                &request("0.2.0"),
-            );
+            let found = check_with(&fake, &sources, &trusted(&key), &request("0.2.0"));
             assert_eq!(found.unwrap().unwrap().version, "0.3.0");
         }
     }
@@ -585,7 +795,7 @@ mod tests {
         check_with(
             &fake,
             &["https://site/u", "https://github/u"],
-            key.public_key().as_ref(),
+            &trusted(&key),
             &request("0.2.0"),
         )
         .unwrap();
@@ -603,15 +813,15 @@ mod tests {
         let found = check_with(
             &Fake::default(),
             &["https://a/u", "https://b/u"],
-            key.public_key().as_ref(),
+            &trusted(&key),
             &request("0.2.0"),
         );
         assert!(matches!(found, Err(UpdateError::Network(_))));
     }
 
     #[test]
-    fn the_shipped_key_is_hex_or_empty() {
-        assert!(PUBLIC_KEY.is_empty() || from_hex(PUBLIC_KEY).is_some_and(|k| k.len() == 32));
+    fn the_built_in_keys_parse_or_are_absent() {
+        assert!(PUBLIC_KEYS.is_empty() || parse_keys(PUBLIC_KEYS).is_ok());
     }
 
     fn file_for(body: &[u8], urls: &[&str]) -> UpdateFile {
@@ -723,11 +933,26 @@ mod tests {
         fn any_changed_byte_breaks_the_signature(index in any::<prop::sample::Index>(), flip in 1u8..=255) {
             let key = keypair();
             let body = manifest("0.3.0");
-            let signature = key.sign(&body);
+            let signature = signature_line(&key, &body);
             let mut changed = body.clone();
             changed[index.index(body.len())] ^= flip;
-            prop_assert!(verify(key.public_key().as_ref(), &body, signature.as_ref()).is_ok());
-            prop_assert!(verify(key.public_key().as_ref(), &changed, signature.as_ref()).is_err());
+            prop_assert!(verify(&trusted(&key), &body, signature.as_bytes()).is_ok());
+            prop_assert!(verify(&trusted(&key), &changed, signature.as_bytes()).is_err());
+        }
+
+        #[test]
+        fn any_changed_slh_dsa_signature_byte_fails(index in any::<prop::sample::Index>(), flip in 1u8..=255) {
+            let keys: Vec<PublicKey> = parse_keys(OPENSSL_KEYS)
+                .unwrap()
+                .into_iter()
+                .filter(|key| key.algorithm == Algorithm::SlhDsaSha2_128s)
+                .collect();
+            let line = OPENSSL_SIGNATURES.lines().find(|l| l.starts_with("slh-dsa-sha2-128s ")).unwrap();
+            let mut signature = from_hex(line.split_once(' ').unwrap().1).unwrap();
+            let at = index.index(signature.len());
+            signature[at] ^= flip;
+            let text = format!("slh-dsa-sha2-128s {}\n", crate::auth::to_hex(&signature));
+            prop_assert!(verify(&keys, OPENSSL_MANIFEST, text.as_bytes()).is_err());
         }
     }
 }
