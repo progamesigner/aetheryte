@@ -5,13 +5,15 @@ import XCTest
 
 private final class FakeUpdates: UpdateAPI, @unchecked Sendable {
     var found: UpdateInfo?
+    var failure: String?
     var downloadOK = true
     var checks: [String] = []
     var downloads: [URL] = []
 
-    func updateCheck(file: String) -> UpdateInfo? {
+    func updateCheck(file: String) -> UpdateCheck {
         checks.append(file)
-        return found
+        if let failure { return .failed(failure) }
+        return found.map(UpdateCheck.found) ?? .latest
     }
 
     func updateDownload(
@@ -45,13 +47,86 @@ final class UpdateModelTests: XCTestCase {
         file: UpdateFile(urls: ["https://example.com/a.zip"], size: 3_000_000, sha256: "ab"))
     private let app = URL(fileURLWithPath: "/Applications/Aetheryte.app")
 
+    // 2026-12-20 14:32 in Taipei.
+    private let now = Date(timeIntervalSince1970: 1_797_748_320)
+    private var taipei: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        return calendar
+    }
+
     private func model(
-        _ core: FakeUpdates, _ replacer: FakeReplacer, app: URL? = nil, writable: Bool = true
+        _ core: FakeUpdates, _ replacer: FakeReplacer, app: URL? = nil, writable: Bool = true,
+        settings: SettingsStore = MemorySettings(), at: Date? = nil
     ) -> UpdateModel {
-        UpdateModel(
+        let time = at ?? now
+        return UpdateModel(
             core: core, replacer: replacer, app: app ?? self.app,
             cache: URL(fileURLWithPath: NSTemporaryDirectory()), currentVersion: "0.2.0",
-            writable: { _ in writable })
+            settings: settings, now: { time }, writable: { _ in writable })
+    }
+
+    private func status(_ updates: UpdateModel) -> UpdateStatus {
+        UpdateStatus.describe(updates, now: now, calendar: taipei)
+    }
+
+    func testAGoodCheckIsRememberedAcrossLaunches() async {
+        let settings = MemorySettings()
+        let updates = model(FakeUpdates(), FakeReplacer(), settings: settings)
+        await updates.check()
+        XCTAssertFalse(updates.checking)
+        XCTAssertEqual(updates.lastChecked, now)
+        XCTAssertEqual(status(updates).line, "已是最新版本 · 上次檢查：今天 14:32")
+        let relaunched = model(FakeUpdates(), FakeReplacer(), settings: settings)
+        XCTAssertEqual(relaunched.lastChecked, now)
+    }
+
+    func testAFailedCheckSaysWhyAndKeepsTheLastGoodOne() async {
+        let settings = MemorySettings()
+        await model(FakeUpdates(), FakeReplacer(), settings: settings, at: now.addingTimeInterval(-86_400)).check()
+        let core = FakeUpdates()
+        core.failure = "network"
+        let updates = model(core, FakeReplacer(), settings: settings)
+        await updates.check()
+        XCTAssertEqual(updates.stage, .none)
+        XCTAssertEqual(status(updates).line, "無法連線到更新伺服器 · 上次嘗試：今天 14:32")
+        XCTAssertEqual(status(updates).detail, "上次成功檢查：昨天 14:32")
+        XCTAssertTrue(status(updates).actionEnabled)
+
+        core.failure = nil
+        await updates.check()
+        XCTAssertNil(updates.checkFailure)
+        XCTAssertNil(status(updates).detail)
+    }
+
+    func testABuildWithoutKeysCannotCheck() async {
+        let core = FakeUpdates()
+        core.failure = "not_configured"
+        let updates = model(core, FakeReplacer())
+        await updates.check()
+        XCTAssertEqual(status(updates).line, "這個版本沒有內建更新金鑰，不會檢查更新")
+        XCTAssertFalse(status(updates).actionEnabled)
+    }
+
+    func testAFoundReleaseOpensTheUpdateInsteadOfCheckingAgain() async {
+        let core = FakeUpdates()
+        core.found = release
+        let updates = model(core, FakeReplacer())
+        await updates.check()
+        XCTAssertEqual(status(updates).line, "有新版本 0.3.0 · 上次檢查：今天 14:32")
+        XCTAssertEqual(status(updates).action, "查看更新")
+        XCTAssertTrue(status(updates).opensUpdate)
+        await updates.check()
+        XCTAssertEqual(core.checks.count, 1)
+    }
+
+    func testTimesReadAsTodayYesterdayOrADate() {
+        let minute: TimeInterval = 60
+        // 00:05 today, 23:59 yesterday and 22:05 two days ago, Taipei time.
+        XCTAssertEqual(UpdateStatus.timeLabel(now - (14 * 60 + 27) * minute, now: now, calendar: taipei), "今天 00:05")
+        XCTAssertEqual(UpdateStatus.timeLabel(now - (14 * 60 + 33) * minute, now: now, calendar: taipei), "昨天 23:59")
+        XCTAssertEqual(
+            UpdateStatus.timeLabel(now - (40 * 60 + 27) * minute, now: now, calendar: taipei), "2026/12/18 22:05")
     }
 
     func testNoReleaseKeepsThePillHidden() async {

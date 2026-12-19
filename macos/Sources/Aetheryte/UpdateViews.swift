@@ -18,21 +18,20 @@ enum UpdateBlocker: Equatable {
 struct UpdatePill: View {
     @ObservedObject var updates: UpdateModel
     let blocker: UpdateBlocker?
-    @State private var shown = false
 
     var body: some View {
         if updates.stage != .none {
-            Button { shown.toggle() } label: { label }
+            Button { updates.presented.toggle() } label: { label }
                 .buttonStyle(.plain)
                 .help(accessibility)
                 .accessibilityLabel(accessibility)
-                .popover(isPresented: $shown, arrowEdge: .bottom) {
-                    UpdatePopover(updates: updates, blocker: blocker) { shown = false }
+                .popover(isPresented: $updates.presented, arrowEdge: .bottom) {
+                    UpdatePopover(updates: updates, blocker: blocker) { updates.presented = false }
                 }
         }
     }
 
-    private var collapsed: Bool { updates.collapsed && !shown && !isDownloading }
+    private var collapsed: Bool { updates.collapsed && !updates.presented && !isDownloading }
 
     private var isDownloading: Bool {
         if case .downloading = updates.stage { true } else { false }

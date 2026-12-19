@@ -158,10 +158,14 @@ public final class CoreBridge: CoreAPI, @unchecked Sendable {
 }
 
 extension CoreBridge: UpdateAPI {
-    public func updateCheck(file: String) -> UpdateInfo? {
-        struct Reply: Decodable { let ok: Bool; let result: UpdateInfo? }
+    public func updateCheck(file: String) -> UpdateCheck {
+        struct Head: Decodable { let ok: Bool; let kind: String? }
+        struct Reply: Decodable { let result: UpdateInfo? }
         let out = Self.take(aetheryte_update_check_json(JSON.encode(["file": file])))
-        return JSON.decode(Reply.self, from: out)?.result
+        guard let head = JSON.decode(Head.self, from: out) else { return .failed("format") }
+        guard head.ok else { return .failed(head.kind ?? "unknown") }
+        guard let reply = JSON.decode(Reply.self, from: out) else { return .failed("format") }
+        return reply.result.map(UpdateCheck.found) ?? .latest
     }
 
     public func updateDownload(

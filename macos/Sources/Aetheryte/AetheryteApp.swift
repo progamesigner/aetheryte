@@ -94,7 +94,7 @@ struct AetheryteApp: App {
         .windowResizability(.contentMinSize)
 
         Settings {
-            SettingsView(controller: controller)
+            SettingsView(controller: controller, updates: updates)
         }
 
         // Always inserted: SwiftUI saved an item it removed at launch as hidden by the user.

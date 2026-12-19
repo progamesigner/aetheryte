@@ -45,10 +45,17 @@ public struct UpdateProgress: Decodable, Equatable, Sendable {
     public var fraction: Double { total == 0 ? 0 : min(1, Double(downloaded) / Double(total)) }
 }
 
+/// What one check found.
+public enum UpdateCheck: Equatable, Sendable {
+    case latest
+    case found(UpdateInfo)
+    /// The core's failure kind: network, signature, format or not_configured.
+    case failed(String)
+}
+
 /// The core's update calls; both block on the network.
 public protocol UpdateAPI: Sendable {
-    /// nil when this is the newest launcher, or when the check failed.
-    func updateCheck(file: String) -> UpdateInfo?
+    func updateCheck(file: String) -> UpdateCheck
     func updateDownload(
         _ file: UpdateFile, to dest: URL, progress: @escaping @Sendable (UpdateProgress) -> Void
     ) -> CallResult
@@ -91,6 +98,14 @@ public final class UpdateModel: ObservableObject {
     /// "稍後" folds the pill to an icon until the next launch.
     @Published public var collapsed = false
     @Published public private(set) var failure: String?
+    @Published public private(set) var checking = false
+    /// The last check that read a verified manifest; kept across launches.
+    @Published public private(set) var lastChecked: Date?
+    /// This session's failed check, as the core's kind; cleared by the next good one.
+    @Published public private(set) var checkFailure: String?
+    @Published public private(set) var lastAttempt: Date?
+    /// The title bar popover; About's "查看更新" opens it too.
+    @Published public var presented = false
     public let mode: Mode
     public let currentVersion: String
 
@@ -99,11 +114,16 @@ public final class UpdateModel: ObservableObject {
     private let app: URL
     private let cache: URL
     private let fileKey: String
+    private let settings: SettingsStore
+    private let now: () -> Date
     private var handedOff = false
+    private static let lastCheckKey = "lastUpdateCheck"
 
     public init(
         core: UpdateAPI, replacer: AppReplacer, app: URL, cache: URL, currentVersion: String,
         fileKey: String = "macos-arm64",
+        settings: SettingsStore = UserDefaults.standard,
+        now: @escaping () -> Date = Date.init,
         writable: (String) -> Bool = { FileManager.default.isWritableFile(atPath: $0) }
     ) {
         self.core = core
@@ -112,6 +132,9 @@ public final class UpdateModel: ObservableObject {
         self.cache = cache
         self.currentVersion = currentVersion
         self.fileKey = fileKey
+        self.settings = settings
+        self.now = now
+        lastChecked = settings.string(forKey: Self.lastCheckKey).flatMap { ISO8601DateFormatter().date(from: $0) }
         mode = Self.mode(for: app, writable: writable)
     }
 
@@ -121,14 +144,25 @@ public final class UpdateModel: ObservableObject {
         return writable(folder) && writable(app.path) ? .install : .manual
     }
 
-    /// Asks the core once; a failure stays silent and the next launch tries again.
+    /// Asks the core once; the pill stays hidden on a failure, which About explains.
     public func check() async {
-        guard case .none = stage else { return }
+        guard case .none = stage, !checking else { return }
+        checking = true
         let core = core
         let key = fileKey
-        let found = await Self.background { core.updateCheck(file: key) }
-        guard case .none = stage, let found else { return }
-        stage = .available(found)
+        let result = await Self.background { core.updateCheck(file: key) }
+        checking = false
+        let at = now()
+        lastAttempt = at
+        if case .failed(let kind) = result {
+            checkFailure = kind
+        } else {
+            checkFailure = nil
+            lastChecked = at
+            settings.set(ISO8601DateFormatter().string(from: at), forKey: Self.lastCheckKey)
+        }
+        guard case .none = stage, case .found(let info) = result else { return }
+        stage = .available(info)
     }
 
     /// Downloads, unpacks and checks the update; any failure returns to `.available`.

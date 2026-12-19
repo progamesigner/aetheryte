@@ -5,6 +5,7 @@ import SwiftUI
 /// The Settings scene (⌘,): changes apply at once, with no save button.
 struct SettingsView: View {
     @ObservedObject var controller: LaunchController
+    let updates: UpdateModel
 
     var body: some View {
         TabView {
@@ -12,7 +13,7 @@ struct SettingsView: View {
                 .tabItem { Label("遊戲", systemImage: "gamecontroller") }
             RuntimeSettings(controller: controller)
                 .tabItem { Label("相容層", systemImage: "cube.transparent") }
-            AboutSettings()
+            AboutSettings(updates: updates)
                 .tabItem { Label("關於", systemImage: "info.circle") }
         }
         .frame(width: 560)
@@ -193,6 +194,8 @@ private struct RuntimeSettings: View {
 }
 
 private struct AboutSettings: View {
+    @ObservedObject var updates: UpdateModel
+    @Environment(\.openWindow) private var openWindow
     private var version: String { CoreBridge.version }
 
     var body: some View {
@@ -203,6 +206,38 @@ private struct AboutSettings: View {
                     Text("Aetheryte").font(.title2.bold())
                 }
                 LabeledContent("啟動器版本") { Text(version).textSelection(.enabled) }
+            }
+            Section("更新") {
+                // Redrawn each minute so 今天 and 昨天 stay true while the window is open.
+                TimelineView(.everyMinute) { context in
+                    let status = UpdateStatus.describe(updates, now: context.date)
+                    LabeledContent {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text(status.line)
+                                if let detail = status.detail {
+                                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Button {
+                                if status.opensUpdate {
+                                    openWindow(id: "main")
+                                    updates.presented = true
+                                } else {
+                                    Task { await updates.check() }
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if updates.checking { ProgressView().controlSize(.small) }
+                                    Text(status.action)
+                                }
+                            }
+                            .disabled(!status.actionEnabled)
+                        }
+                    } label: {
+                        Text("啟動器更新")
+                    }
+                }
             }
         }
         .formStyle(.grouped)
