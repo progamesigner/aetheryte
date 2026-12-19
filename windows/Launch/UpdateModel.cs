@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 
 namespace Aetheryte.Windows;
@@ -46,8 +47,12 @@ internal enum UpdateStage
 /// <summary>The title bar's update pill and its flyout: checks, downloads and installs on quit.</summary>
 internal sealed class UpdateModel
 {
+    private const string LastCheckKey = "lastUpdateCheck";
+
     private readonly IUpdateCore _core;
     private readonly IInstallerRunner _runner;
+    private readonly ISettingsStore _settings;
+    private readonly Func<DateTimeOffset> _now;
     private readonly string _fileKey;
     private readonly string _cacheDir;
     private readonly SynchronizationContext? _context;
@@ -55,10 +60,23 @@ internal sealed class UpdateModel
     private bool _handedOff;
 
     public UpdateModel(
-        IUpdateCore core, IInstallerRunner runner, string fileKey, string cacheDir, string currentVersion, bool portable)
+        IUpdateCore core,
+        IInstallerRunner runner,
+        ISettingsStore settings,
+        string fileKey,
+        string cacheDir,
+        string currentVersion,
+        bool portable,
+        Func<DateTimeOffset>? now = null)
     {
         _core = core;
         _runner = runner;
+        _settings = settings;
+        _now = now ?? (() => DateTimeOffset.Now);
+        LastChecked = DateTimeOffset.TryParse(
+            settings.GetString(LastCheckKey), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at)
+            ? at
+            : null;
         _fileKey = fileKey;
         _cacheDir = cacheDir;
         CurrentVersion = currentVersion;
@@ -78,18 +96,54 @@ internal sealed class UpdateModel
     /// <summary>A portable copy has no installer to run: the release page has its zip.</summary>
     public bool Portable { get; }
 
+    public bool Checking { get; private set; }
+    /// <summary>The last check that read a verified manifest; kept across launches.</summary>
+    public DateTimeOffset? LastChecked { get; private set; }
+    /// <summary>This session's failed check, as the core's kind; cleared by the next good one.</summary>
+    public string? CheckFailure { get; private set; }
+    public DateTimeOffset? LastAttempt { get; private set; }
+
     public double Fraction => Info is { Size: > 0 } info ? Math.Min(1, (double)Downloaded / info.Size) : 0;
 
-    /// <summary>Asks the core once; a failure stays silent and the next check tries again.</summary>
+    /// <summary>Asks the core once; the pill stays hidden on a failure, which About explains.</summary>
     public async Task CheckAsync()
     {
-        if (Stage != UpdateStage.None) return;
+        if (Stage != UpdateStage.None || Checking) return;
+        Checking = true;
+        Changed?.Invoke();
         var request = Json.Object(w => w.WriteString("file", _fileKey));
         var reply = await Task.Run(() => _core.UpdateCheckJson(request));
-        if (Stage != UpdateStage.None || Parse(reply) is not { } info) return;
-        Info = info;
-        Stage = UpdateStage.Available;
+        Checking = false;
+        LastAttempt = _now();
+        CheckFailure = FailureKind(reply);
+        if (CheckFailure is null)
+        {
+            LastChecked = LastAttempt;
+            _settings.SetString(LastCheckKey, LastChecked.Value.ToString("O", CultureInfo.InvariantCulture));
+        }
+        if (Stage == UpdateStage.None && Parse(reply) is { } info)
+        {
+            Info = info;
+            Stage = UpdateStage.Available;
+        }
         Changed?.Invoke();
+    }
+
+    /// <summary>Null when the core read a verified manifest, newer or not; else why it could not.</summary>
+    internal static string? FailureKind(string reply)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(reply);
+            var root = doc.RootElement;
+            if (!Json.IsOk(root)) return Json.String(root, "kind") ?? "unknown";
+            if (!root.TryGetProperty("result", out var result) || result.ValueKind == JsonValueKind.Null) return null;
+            return Parse(reply) is null ? "format" : null;
+        }
+        catch (JsonException)
+        {
+            return "format";
+        }
     }
 
     internal static UpdateInfo? Parse(string reply)

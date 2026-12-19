@@ -793,6 +793,28 @@
                                 <TextBlock x:Name="AboutVersion" Style="{StaticResource SettingsDescriptionStyle}" IsTextSelectionEnabled="True" />
                             </StackPanel>
                         </Grid>
+                        <Grid Style="{StaticResource SettingsCardStyle}" ColumnDefinitions="Auto,*,Auto">
+                            <FontIcon x:Name="AboutUpdateIcon" Glyph="&#xE895;" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="啟動器更新" />
+                                <TextBlock
+                                    x:Name="AboutUpdateLine"
+                                    AutomationProperties.LiveSetting="Polite"
+                                    Style="{StaticResource SettingsDescriptionStyle}" />
+                                <TextBlock x:Name="AboutUpdateDetail" Style="{StaticResource SettingsDescriptionStyle}" Visibility="Collapsed" />
+                            </StackPanel>
+                            <Button
+                                x:Name="AboutUpdateButton"
+                                Grid.Column="2"
+                                MinWidth="112"
+                                VerticalAlignment="Center"
+                                Click="AboutUpdate_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <ProgressRing x:Name="AboutUpdateRing" Width="14" Height="14" IsActive="False" Visibility="Collapsed" />
+                                    <TextBlock x:Name="AboutUpdateAction" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
                     </StackPanel>
                 </StackPanel>
             </ScrollViewer>

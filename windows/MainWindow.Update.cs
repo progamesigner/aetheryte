@@ -15,6 +15,8 @@ public sealed partial class MainWindow
 #endif
     private const string UpdateGlyphArrow = "";
     private const string UpdateGlyphCheck = "";
+    private const string UpdateGlyphSync = "\uE895";
+    private const string UpdateGlyphWarning = "\uE7BA";
 
     private UpdateModel _updates;
     private DispatcherQueueTimer? _updateTimer;
@@ -22,7 +24,7 @@ public sealed partial class MainWindow
     private UpdateModel CreateUpdates()
     {
         var updates = new UpdateModel(
-            _core, new InnoSetupRunner(), UpdateFileKey, AppDataDir, LauncherVersion(), AppPaths.Current.Portable);
+            _core, new InnoSetupRunner(), _settings, UpdateFileKey, AppDataDir, LauncherVersion(), AppPaths.Current.Portable);
         updates.Changed += RenderUpdate;
         // An open flyout shows the full pill even after 稍後.
         UpdateFlyout.Opened += (_, _) => RenderUpdate();
@@ -46,6 +48,7 @@ public sealed partial class MainWindow
 
     private void RenderUpdate()
     {
+        RenderAboutUpdate();
         var u = _updates;
         if (u.Stage == UpdateStage.None || u.Info is not { } info)
         {
@@ -151,6 +154,34 @@ public sealed partial class MainWindow
     }
 
     private void UpdateNotes_Click(object sender, RoutedEventArgs e) => OpenWeb(_updates.Info?.NotesUrl);
+
+    /// <summary>About's update card; also run when About opens, so 今天 and 昨天 stay true.</summary>
+    private void RenderAboutUpdate()
+    {
+        var status = UpdateStatus.Describe(_updates, DateTimeOffset.Now, TimeZoneInfo.Local);
+        AboutUpdateLine.Text = status.Line;
+        AboutUpdateDetail.Text = status.Detail ?? "";
+        AboutUpdateDetail.Visibility = status.Detail is null ? Visibility.Collapsed : Visibility.Visible;
+        AboutUpdateAction.Text = status.Action;
+        AboutUpdateButton.IsEnabled = status.ActionEnabled;
+        AboutUpdateButton.Style = status.OpensUpdate ? (Style)Application.Current.Resources["AccentButtonStyle"] : null;
+        AboutUpdateRing.IsActive = _updates.Checking;
+        AboutUpdateRing.Visibility = _updates.Checking ? Visibility.Visible : Visibility.Collapsed;
+        AboutUpdateIcon.Glyph = _updates.Checking ? UpdateGlyphSync
+            : status.OpensUpdate ? UpdateGlyphArrow
+            : _updates.CheckFailure is not null ? UpdateGlyphWarning
+            : UpdateGlyphCheck;
+    }
+
+    private void AboutUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (UpdateStatus.Describe(_updates, DateTimeOffset.Now, TimeZoneInfo.Local).OpensUpdate)
+        {
+            UpdateFlyout.ShowAt(UpdateButton);
+            return;
+        }
+        _ = _updates.CheckAsync();
+    }
 
     private void UpdateNotesList_SizeChanged(object sender, SizeChangedEventArgs e) => RenderNotesFade();
 

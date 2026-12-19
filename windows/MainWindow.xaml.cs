@@ -817,6 +817,7 @@ public sealed partial class MainWindow : Window
         AccountsPage.Visibility = tag == "accounts" ? Visibility.Visible : Visibility.Collapsed;
         GamePage.Visibility = tag == "game" ? Visibility.Visible : Visibility.Collapsed;
         AboutPage.Visibility = tag == "about" ? Visibility.Visible : Visibility.Collapsed;
+        if (tag == "about") RenderAboutUpdate();
     }
 
     private void ThemeBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
