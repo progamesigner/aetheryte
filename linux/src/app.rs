@@ -43,6 +43,9 @@ struct Config {
     default_user_dir: String,
     /// The saved profile; empty is 預設. A link or --profile overrides it for one run.
     profile: String,
+    /// The last update check that read a verified manifest, in ISO 8601 UTC.
+    #[serde(rename = "lastUpdateCheck")]
+    last_update_check: String,
 }
 
 /// The folders the settings pick with a file chooser.
@@ -115,9 +118,11 @@ pub enum Msg {
     /// 結束 from the tray; the close button sends Close, which quits the same way.
     Quit,
     WindowVisible(bool),
-    /// A newer release than this build, from the signed update manifest.
-    UpdateFound(Box<Available>),
+    /// A check's answer: a newer release or none, else the core's failure kind.
+    UpdateChecked(Result<Option<Box<Available>>, &'static str>),
     CheckUpdate,
+    /// Preferences' update button: checks, or shows the release already found.
+    UpdateButton,
     UpdateLater,
     UpdateAction,
     UpdateNotes,
@@ -145,8 +150,9 @@ impl std::fmt::Debug for Msg {
             Self::Theme => "Theme",
             Self::ReloadPage => "ReloadPage",
             Self::PageLoading => "PageLoading",
-            Self::UpdateFound(_) => "UpdateFound",
+            Self::UpdateChecked(_) => "UpdateChecked",
             Self::CheckUpdate => "CheckUpdate",
+            Self::UpdateButton => "UpdateButton",
             Self::UpdateLater => "UpdateLater",
             Self::UpdateAction => "UpdateAction",
             Self::UpdateNotes => "UpdateNotes",
@@ -228,6 +234,11 @@ pub struct App {
     update: Option<Available>,
     /// 稍後 folds the pill to an icon with a dot until the next launch.
     update_folded: bool,
+    update_checking: bool,
+    /// This run's failed check, as the core's kind; cleared by the next good one.
+    update_failure: Option<&'static str>,
+    /// Unix time of this run's last check, good or not.
+    update_attempt: Option<i64>,
 }
 
 impl Component for App {
@@ -284,7 +295,7 @@ impl Component for App {
             &std::env::current_exe().unwrap_or_default(),
             &std::fs::read_to_string("/etc/os-release").unwrap_or_default(),
         );
-        check_update(sender.input_sender().clone(), install);
+        sender.input(Msg::CheckUpdate);
         // A launcher left open for days still hears about a release.
         let input = sender.input_sender().clone();
         glib::timeout_add_seconds_local(6 * 60 * 60, move || {
@@ -332,6 +343,9 @@ impl Component for App {
             install,
             update: None,
             update_folded: false,
+            update_checking: false,
+            update_failure: None,
+            update_attempt: None,
         };
         ComponentParts { model, widgets }
     }
@@ -713,13 +727,43 @@ impl Component for App {
             }
             Msg::OpenUrl(url) => open_url(root, &url),
             Msg::CheckUpdate => {
-                if self.update.is_none() {
+                if self.update.is_none() && !self.update_checking {
+                    self.update_checking = true;
                     check_update(sender.input_sender().clone(), self.install);
+                    self.show_update_checks(widgets);
                 }
             }
-            Msg::UpdateFound(available) => {
-                self.update = Some(*available);
-                self.show_update(widgets);
+            Msg::UpdateChecked(result) => {
+                let now = glib::real_time() / 1_000_000;
+                self.update_checking = false;
+                self.update_attempt = Some(now);
+                match result {
+                    Err(kind) => self.update_failure = Some(kind),
+                    Ok(found) => {
+                        self.update_failure = None;
+                        if let Ok(at) =
+                            glib::DateTime::from_unix_utc(now).and_then(|t| t.format_iso8601())
+                        {
+                            self.config.last_update_check = at.into();
+                            save(&self.data, &self.config, widgets);
+                        }
+                        if let (Some(available), None) = (found, &self.update) {
+                            self.update = Some(*available);
+                            self.show_update(widgets);
+                        }
+                    }
+                }
+                self.show_update_checks(widgets);
+            }
+            Msg::UpdateButton => {
+                if self.update.is_some() {
+                    if let Some(prefs) = &widgets.prefs {
+                        prefs.dialog.close();
+                    }
+                    widgets.update.popover.popup();
+                } else {
+                    sender.input(Msg::CheckUpdate);
+                }
             }
             Msg::UpdateLater => {
                 widgets.update.popover.popdown();
@@ -1493,6 +1537,37 @@ impl App {
         prefs
             .clear
             .set_sensitive(allowed && !self.config.sync_dir.is_empty());
+        self.show_update_checks(widgets);
+    }
+
+    /// Preferences' update row; also drawn when they open, so 今天 and 昨天 stay true.
+    fn show_update_checks(&self, widgets: &Widgets) {
+        let Some(prefs) = &widgets.prefs else {
+            return;
+        };
+        let last_checked = glib::DateTime::from_iso8601(&self.config.last_update_check, None)
+            .ok()
+            .map(|t| local_seconds(t.to_unix()));
+        let checks = logic::UpdateChecks {
+            checking: self.update_checking,
+            found: self.update.as_ref().map(|u| u.version.as_str()),
+            failure: self.update_failure,
+            last_checked,
+            last_attempt: self.update_attempt.map(local_seconds),
+        };
+        let status = logic::update_status(&checks, local_seconds(glib::real_time() / 1_000_000));
+        prefs.update_row.set_title(&status.line);
+        prefs
+            .update_row
+            .set_subtitle(status.detail.as_deref().unwrap_or_default());
+        prefs.update_label.set_label(status.action);
+        prefs.update_button.set_sensitive(status.enabled);
+        prefs.update_spinner.set_visible(self.update_checking);
+        if status.opens_update {
+            prefs.update_button.add_css_class("suggested-action");
+        } else {
+            prefs.update_button.remove_css_class("suggested-action");
+        }
     }
 
     /// Replaces the fields with a centred message; `spinner` shows work without a known size.
@@ -1726,17 +1801,26 @@ fn fetch_worlds(input: relm4::Sender<Msg>) {
     });
 }
 
-/// Asks the core quietly: no release, no key or no network all leave the pill hidden.
+/// Asks the core; a failure leaves the pill hidden, and Preferences says why.
 fn check_update(input: relm4::Sender<Msg>, install: logic::Install) {
     std::thread::spawn(move || {
         let request = update::CheckRequest {
             current: env!("CARGO_PKG_VERSION").to_owned(),
             file: install.file_key().map(str::to_owned),
         };
-        if let Ok(Some(available)) = update::check(&request) {
-            input.emit(Msg::UpdateFound(Box::new(available)));
-        }
+        let result = match update::check(&request) {
+            Ok(found) => Ok(found.map(Box::new)),
+            Err(error) => Err(error.kind()),
+        };
+        input.emit(Msg::UpdateChecked(result));
     });
+}
+
+/// Unix time as local wall-clock seconds, which logic::update_time_label reads.
+fn local_seconds(unix: i64) -> i64 {
+    glib::DateTime::from_unix_utc(unix)
+        .and_then(|t| t.to_local())
+        .map_or(unix, |t| unix + t.utc_offset().as_seconds())
 }
 
 fn fetch_bytes(url: &str) -> Option<Vec<u8>> {

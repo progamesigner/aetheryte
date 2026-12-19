@@ -760,6 +760,100 @@ pub fn update_highlights(notes: &std::collections::BTreeMap<String, Vec<String>>
         .unwrap_or_default()
 }
 
+/// The update checks so far; times are local wall-clock seconds (Unix time plus the UTC offset).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UpdateChecks<'a> {
+    pub checking: bool,
+    /// The newer release's version, once one is found.
+    pub found: Option<&'a str>,
+    /// This run's failed check, as the core's kind; cleared by the next good one.
+    pub failure: Option<&'a str>,
+    /// The last check that read a verified manifest; kept across launches.
+    pub last_checked: Option<i64>,
+    pub last_attempt: Option<i64>,
+}
+
+/// What the preferences' update row says, and what its button does.
+#[derive(Debug, PartialEq, Eq)]
+pub struct UpdateStatus {
+    pub line: String,
+    pub detail: Option<String>,
+    pub action: &'static str,
+    pub enabled: bool,
+    pub opens_update: bool,
+}
+
+pub fn update_status(checks: &UpdateChecks, now: i64) -> UpdateStatus {
+    let when = |at| update_time_label(at, now);
+    let status = |line: String, detail, action, enabled, opens_update| UpdateStatus {
+        line,
+        detail,
+        action,
+        enabled,
+        opens_update,
+    };
+    if checks.checking {
+        return status("正在檢查更新…".into(), None, "檢查中", false, false);
+    }
+    if checks.failure == Some("not_configured") {
+        let line = "這個版本沒有內建更新金鑰，不會檢查更新".into();
+        return status(line, None, "檢查更新", false, false);
+    }
+    if let Some(version) = checks.found {
+        let line = match checks.last_checked {
+            Some(at) => format!("有新版本 {version} · 上次檢查：{}", when(at)),
+            None => format!("有新版本 {version}"),
+        };
+        return status(line, None, "查看更新", true, true);
+    }
+    if let (Some(kind), Some(attempt)) = (checks.failure, checks.last_attempt) {
+        let reason = match kind {
+            "network" => "無法連線到更新伺服器",
+            "signature" => "更新資訊的簽章驗證失敗",
+            "format" => "無法辨識更新資訊",
+            _ => "檢查更新時發生錯誤",
+        };
+        let detail = checks
+            .last_checked
+            .map(|at| format!("上次成功檢查：{}", when(at)));
+        let line = format!("{reason} · 上次嘗試：{}", when(attempt));
+        return status(line, detail, "檢查更新", true, false);
+    }
+    let line = match checks.last_checked {
+        Some(at) => format!("已是最新版本 · 上次檢查：{}", when(at)),
+        None => "尚未檢查更新".into(),
+    };
+    status(line, None, "檢查更新", true, false)
+}
+
+/// 今天 14:32, 昨天 09:10, else the full date; both arguments are local wall-clock seconds.
+pub fn update_time_label(at: i64, now: i64) -> String {
+    const DAY: i64 = 86_400;
+    let (day, second) = (at.div_euclid(DAY), at.rem_euclid(DAY));
+    let time = format!("{:02}:{:02}", second / 3600, second % 3600 / 60);
+    match now.div_euclid(DAY) - day {
+        0 => format!("今天 {time}"),
+        1 => format!("昨天 {time}"),
+        _ => {
+            let (y, m, d) = civil_date(day);
+            format!("{y}/{m:02}/{d:02} {time}")
+        }
+    }
+}
+
+/// The proleptic Gregorian date of a day count since 1970-01-01 (Howard Hinnant's algorithm).
+fn civil_date(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1671,5 +1765,76 @@ mod tests {
         assert_eq!(update_highlights(&notes), ["New"]);
         notes.insert("zh-TW".to_owned(), vec!["新功能".to_owned()]);
         assert_eq!(update_highlights(&notes), ["新功能"]);
+    }
+
+    // 2026-12-20 14:32 as local wall-clock seconds.
+    const NOW: i64 = 1_797_777_120;
+
+    #[test]
+    fn update_times_read_as_today_yesterday_or_a_date() {
+        let minute = 60;
+        assert_eq!(
+            update_time_label(NOW - (14 * 60 + 27) * minute, NOW),
+            "今天 00:05"
+        );
+        assert_eq!(
+            update_time_label(NOW - (14 * 60 + 33) * minute, NOW),
+            "昨天 23:59"
+        );
+        assert_eq!(
+            update_time_label(NOW - (40 * 60 + 27) * minute, NOW),
+            "2026/12/18 22:05"
+        );
+        assert_eq!(update_time_label(951_782_400, NOW), "2000/02/29 00:00");
+    }
+
+    #[test]
+    fn the_update_row_follows_the_checks() {
+        let checked = UpdateChecks {
+            last_checked: Some(NOW),
+            ..Default::default()
+        };
+        let latest = update_status(&checked, NOW);
+        assert_eq!(latest.line, "已是最新版本 · 上次檢查：今天 14:32");
+        assert!(latest.enabled && !latest.opens_update);
+
+        let checking = UpdateChecks {
+            checking: true,
+            ..checked
+        };
+        assert!(!update_status(&checking, NOW).enabled);
+
+        let failed = UpdateChecks {
+            failure: Some("network"),
+            last_attempt: Some(NOW),
+            last_checked: Some(NOW - 86_400),
+            ..Default::default()
+        };
+        let status = update_status(&failed, NOW);
+        assert_eq!(status.line, "無法連線到更新伺服器 · 上次嘗試：今天 14:32");
+        assert_eq!(status.detail.as_deref(), Some("上次成功檢查：昨天 14:32"));
+        assert!(status.enabled);
+
+        let found = UpdateChecks {
+            found: Some("0.3.2"),
+            ..checked
+        };
+        let status = update_status(&found, NOW);
+        assert_eq!(status.line, "有新版本 0.3.2 · 上次檢查：今天 14:32");
+        assert_eq!(status.action, "查看更新");
+        assert!(status.opens_update);
+
+        let keyless = UpdateChecks {
+            failure: Some("not_configured"),
+            last_attempt: Some(NOW),
+            ..Default::default()
+        };
+        let status = update_status(&keyless, NOW);
+        assert_eq!(status.line, "這個版本沒有內建更新金鑰，不會檢查更新");
+        assert!(!status.enabled);
+        assert_eq!(
+            update_status(&UpdateChecks::default(), NOW).line,
+            "尚未檢查更新"
+        );
     }
 }

@@ -97,6 +97,10 @@ pub struct Prefs {
     pub profile_info: gtk::Label,
     /// prefs.profile: string state, the current profile ("" is 預設).
     pub profile_action: gio::SimpleAction,
+    pub update_row: adw::ActionRow,
+    pub update_button: gtk::Button,
+    pub update_label: gtk::Label,
+    pub update_spinner: adw::Spinner,
 }
 
 impl Prefs {
@@ -946,6 +950,23 @@ pub fn preferences(input: &relm4::Sender<Msg>, prefix: &str, proton: &str, umu: 
     sync.add_suffix(&clear);
     sync_group.add(&sync);
     game_page.add(&sync_group);
+    // AboutDialog takes no custom buttons, so the launcher's own update lives here.
+    let updates = adw::PreferencesGroup::builder().title("啟動器更新").build();
+    let update_row = adw::ActionRow::builder().title("尚未檢查更新").build();
+    let update_spinner = adw::Spinner::builder().visible(false).build();
+    let update_label = gtk::Label::new(Some("檢查更新"));
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    content.append(&update_spinner);
+    content.append(&update_label);
+    let update_button = gtk::Button::builder()
+        .child(&content)
+        .valign(gtk::Align::Center)
+        .build();
+    let sender = input.clone();
+    update_button.connect_clicked(move |_| sender.emit(Msg::UpdateButton));
+    update_row.add_suffix(&update_button);
+    updates.add(&update_row);
+    game_page.add(&updates);
     dialog.add(&game_page);
 
     let compat = adw::PreferencesPage::builder()
@@ -997,6 +1018,10 @@ pub fn preferences(input: &relm4::Sender<Msg>, prefix: &str, proton: &str, umu: 
         profile_button,
         profile_info,
         profile_action,
+        update_row,
+        update_button,
+        update_label,
+        update_spinner,
     }
 }
 
