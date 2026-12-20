@@ -10,6 +10,7 @@ use aetheryte_core::machine::StateMachine;
 use aetheryte_core::patch::{self, PatchRequest};
 use aetheryte_core::protocol::{ErrorKind, Event, Intent};
 use aetheryte_core::region::Region;
+use aetheryte_core::secrets::{self, SecretKind};
 use aetheryte_core::sync::{self, Side, SyncOutcome, SyncSpec};
 use aetheryte_core::update::{self, CheckRequest, DownloadRequest};
 use aetheryte_core::wine::{self, WineRequest};
@@ -355,6 +356,56 @@ pub unsafe extern "C" fn aetheryte_region_layout_json(request_json: *const c_cha
             json!({ "ok": true, "result": layout::region_layout(req.region, &req.home, &req.data) })
         }
         Err(err) => json!({ "ok": false, "error": err }),
+    };
+    into_c_string(payload.to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum SecretRequest {
+    Get {
+        account: String,
+        kind: SecretKind,
+    },
+    Set {
+        account: String,
+        kind: SecretKind,
+        value: String,
+    },
+    Delete {
+        account: String,
+        kind: SecretKind,
+    },
+}
+
+/// Reads, stores or deletes an account secret in the system's credential store; may block while
+/// the system asks to unlock it. `get` answers `{"ok":true,"result":"<secret>"|null}`; failures
+/// carry a `kind` of "unavailable" or "failed".
+///
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aetheryte_secret_json(request_json: *const c_char) -> *mut c_char {
+    let reply = match parse_request::<SecretRequest>(request_json) {
+        Ok(SecretRequest::Get { account, kind }) => secrets::get(&account, kind).map(|v| json!(v)),
+        Ok(SecretRequest::Set {
+            account,
+            kind,
+            value,
+        }) => secrets::set(&account, kind, &value).map(|()| json!(null)),
+        Ok(SecretRequest::Delete { account, kind }) => {
+            secrets::delete(&account, kind).map(|()| json!(null))
+        }
+        Err(err) => {
+            return into_c_string(
+                json!({ "ok": false, "error": err, "kind": "failed" }).to_string(),
+            );
+        }
+    };
+    let payload = match reply {
+        Ok(result) => json!({ "ok": true, "result": result }),
+        Err(err) => json!({ "ok": false, "error": err.to_string(), "kind": err.kind() }),
     };
     into_c_string(payload.to_string())
 }
