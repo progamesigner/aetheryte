@@ -29,6 +29,33 @@ final class FakeSecrets: SecretAPI, @unchecked Sendable {
     }
 
     var stored: [String: String] { lock.withLock { passwords } }
+
+    private var keys: [String: String] = [:]
+    var storedKeys: [String: String] { lock.withLock { keys } }
+
+    func totpCode(account: String) -> Result<OneTimeCode?, SecretFailure> {
+        lock.withLock { .success(keys[account].map { _ in OneTimeCode(code: "123456", expiresAt: 0) }) }
+    }
+
+    func previewTotp(_ key: String) -> OneTimeCode? {
+        key.hasPrefix("GOOD") ? OneTimeCode(code: "654321", expiresAt: 0) : nil
+    }
+
+    func setTotp(account: String, _ key: String) -> Result<Void, SecretFailure> {
+        lock.withLock {
+            if let failing { return .failure(SecretFailure(kind: failing)) }
+            keys[account] = key
+            return .success(())
+        }
+    }
+
+    func deleteTotp(account: String) -> Result<Void, SecretFailure> {
+        lock.withLock {
+            if let failing { return .failure(SecretFailure(kind: failing)) }
+            keys[account] = nil
+            return .success(())
+        }
+    }
 }
 
 @MainActor
@@ -136,5 +163,47 @@ final class AccountsTests: XCTestCase {
         await model.save(id: id, name: "主帳號", email: "a@example.com", remember: true, password: "x")
         XCTAssertFalse(model.list.here[0].savedPassword)
         XCTAssertEqual(model.failure, "找不到鑰匙圈，無法讀取或儲存密碼。")
+    }
+
+    func testAOneTimePasswordKeyIsSavedOnlyWhenOnAndGoesWithTheAccount() async {
+        let root = MemorySettings()
+        let secrets = FakeSecrets()
+        let model = AccountsModel(
+            list: AccountList(root: root, region: RegionSettings(root: root, region: "tw"), code: "tw"),
+            secrets: secrets,
+            controller: LaunchController(
+                core: FakeCore(), defaults: MemorySettings(), dataDir: URL(fileURLWithPath: "/tmp/aetheryte-data"),
+                layout: LaunchControllerTests.layout(profiles: URL(fileURLWithPath: "/tmp/profiles"))))
+
+        await model.save(id: nil, name: "", email: "a@example.com", remember: false, password: nil, totp: false, totpKey: "GOOD")
+        let id = model.list.here[0].id
+        XCTAssertEqual(secrets.storedKeys, [:])
+        XCTAssertFalse(model.list.here[0].savedTotp)
+
+        await model.save(id: id, name: "", email: "a@example.com", remember: false, password: nil, totp: true, totpKey: "GOOD")
+        XCTAssertEqual(secrets.storedKeys, [id: "GOOD"])
+        XCTAssertTrue(model.list.here[0].savedTotp)
+        XCTAssertFalse(String(describing: root.object(forKey: "accounts")).contains("GOOD"))
+
+        // No new key keeps the saved one; turning it off forgets it.
+        await model.save(id: id, name: "", email: "a@example.com", remember: false, password: nil, totp: true, totpKey: nil)
+        XCTAssertEqual(secrets.storedKeys, [id: "GOOD"])
+        await model.save(id: id, name: "", email: "a@example.com", remember: false, password: nil, totp: false)
+        XCTAssertEqual(secrets.storedKeys, [:])
+        XCTAssertFalse(model.list.here[0].savedTotp)
+
+        await model.save(id: id, name: "", email: "a@example.com", remember: false, password: nil, totp: true, totpKey: "GOOD")
+        await model.remove(id)
+        XCTAssertEqual(secrets.storedKeys, [:])
+    }
+
+    func testCodesStopOnceALoginIsSent() {
+        XCTAssertTrue(AccountsModel.wantsCode(.ready))
+        XCTAssertTrue(AccountsModel.wantsCode(.patching))
+        XCTAssertTrue(AccountsModel.wantsCode(.failed("x")))
+        XCTAssertFalse(AccountsModel.wantsCode(.loggingIn))
+        XCTAssertFalse(AccountsModel.wantsCode(.gameRunning(pid: nil)))
+        XCTAssertFalse(AccountsModel.wantsCode(.conflict([], afterGame: true)))
+        XCTAssertEqual(OneTimeCode(code: "012345", expiresAt: 0).spaced, "012 345")
     }
 }

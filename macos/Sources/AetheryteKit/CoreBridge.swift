@@ -190,6 +190,30 @@ extension CoreBridge: SecretAPI {
     public func deletePassword(account: String) -> Result<Void, SecretFailure> {
         secret(["op": "delete", "account": account, "kind": "password"]).map { _ in }
     }
+
+    private struct CodeReply: Decodable { let ok: Bool; let result: OneTimeCode?; let kind: String? }
+
+    private func code(_ request: [String: String]) -> Result<OneTimeCode?, SecretFailure> {
+        let out = Self.take(aetheryte_secret_json(JSON.encode(request)))
+        guard let reply = JSON.decode(CodeReply.self, from: out) else { return .failure(SecretFailure(kind: "failed")) }
+        return reply.ok ? .success(reply.result) : .failure(SecretFailure(kind: reply.kind ?? "failed"))
+    }
+
+    public func totpCode(account: String) -> Result<OneTimeCode?, SecretFailure> {
+        code(["op": "code", "account": account])
+    }
+
+    public func previewTotp(_ key: String) -> OneTimeCode? {
+        (try? code(["op": "preview", "value": key]).get()) ?? nil
+    }
+
+    public func setTotp(account: String, _ key: String) -> Result<Void, SecretFailure> {
+        secret(["op": "set", "account": account, "kind": "totp", "value": key]).map { _ in }
+    }
+
+    public func deleteTotp(account: String) -> Result<Void, SecretFailure> {
+        secret(["op": "delete", "account": account, "kind": "totp"]).map { _ in }
+    }
 }
 
 extension CoreBridge: UpdateAPI {

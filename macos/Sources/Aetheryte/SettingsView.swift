@@ -57,7 +57,9 @@ private struct AccountSettings: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(account.label)
-                            Text("\(account.email) · \(account.savedPassword ? "已儲存密碼" : "未儲存密碼")")
+                            Text(
+                                "\(account.email) · \(account.savedPassword ? "已儲存密碼" : "未儲存密碼")"
+                                    + (account.savedTotp ? " · 一次性密碼存在這台 Mac" : ""))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -85,9 +87,13 @@ private struct AccountSettings: View {
         }
         .formStyle(.grouped)
         .sheet(item: $editing) { target in
-            AccountSheet(target: target) { name, email, remember, password in
+            AccountSheet(target: target, preview: accounts.previewTotp) { form in
                 accounts.failure = nil
-                Task { await accounts.save(id: target.id, name: name, email: email, remember: remember, password: password) }
+                Task {
+                    await accounts.save(
+                        id: target.id, name: form.name, email: form.email, remember: form.remember,
+                        password: form.password, totp: form.totp, totpKey: form.totpKey)
+                }
             }
         }
         .confirmationDialog(
@@ -96,7 +102,7 @@ private struct AccountSettings: View {
         ) { account in
             Button("移除", role: .destructive) { Task { await accounts.remove(account.id) } }
         } message: { account in
-            Text("「\(account.label)」和它儲存的密碼都會從這台 Mac 移除。")
+            Text("「\(account.label)」和它儲存的\(account.savedTotp ? "密碼、一次性密碼金鑰" : "密碼")都會從這台 Mac 移除。")
         }
         .onAppear { takeAddRequest() }
         .onChange(of: accounts.request) { takeAddRequest() }
@@ -118,15 +124,46 @@ private struct AccountSheet: View {
         var id: String? { if case .edit(let account) = self { account.id } else { nil } }
     }
 
+    struct Entry {
+        let name, email: String
+        let remember: Bool
+        /// A newly typed password; nil keeps the saved one.
+        let password: String?
+        let totp: Bool
+        /// A newly typed key the core accepted; nil keeps the saved one.
+        let totpKey: String?
+    }
+
     let target: Target
-    let onSave: (String, String, Bool, String?) -> Void
+    let preview: (String) -> OneTimeCode?
+    let onSave: (Entry) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var email = ""
     @State private var remember = true
     @State private var password = ""
+    @State private var totp = false
+    @State private var askingRisk = false
+    @State private var key = ""
 
     private var saved: Bool { if case .edit(let account) = target { account.savedPassword } else { false } }
+    private var totpSaved: Bool { if case .edit(let account) = target { account.savedTotp } else { false } }
+    private var keyTyped: Bool { !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// On needs a key the core accepts, unless one is saved and none typed.
+    private func canSave(usable: Bool) -> Bool {
+        guard email.contains("@") else { return false }
+        return !totp || usable || totpSaved && !keyTyped
+    }
+
+    /// Turning it on asks first; only 開啟 in the risk sheet turns it on.
+    private var totpSwitch: Binding<Bool> {
+        Binding(
+            get: { totp },
+            set: { on in
+                if on, !totpSaved { askingRisk = true } else { totp = on }
+            })
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -142,20 +179,47 @@ private struct AccountSheet: View {
             }
             Text("密碼存在這台 Mac 的鑰匙圈，選這個帳號時自動填入。")
                 .font(.caption).foregroundStyle(.secondary)
+            let usable = keyTyped && preview(key) != nil
+            Toggle("讓 Aetheryte 產生一次性密碼", isOn: totpSwitch)
+            Text("預設關閉。開啟後，密碼和一次性密碼都存在這台 Mac。")
+                .font(.caption).foregroundStyle(.secondary)
+            if totp {
+                SecureField(totpSaved ? "新金鑰（留空表示不變更）" : "金鑰（otpauth:// 連結或 Base32）", text: $key)
+                if usable {
+                    // Only this line redraws every second, so the key field keeps its focus.
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        HStack(alignment: .firstTextBaseline) {
+                            Text("目前的一次性密碼").font(.caption)
+                            Text(preview(key)?.spaced ?? "").font(.title3.monospacedDigit().weight(.semibold))
+                            Text("跟手機上的一樣嗎？").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                } else if keyTyped {
+                    Text("看不懂這個金鑰。請貼上 otpauth:// 連結或 Base32 金鑰。")
+                        .font(.caption).foregroundStyle(.red)
+                }
+            }
             HStack {
                 Spacer()
                 Button("取消", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button(target.id == nil ? "新增" : "儲存") {
-                    onSave(name, email, remember, password.isEmpty ? nil : password)
+                    onSave(
+                        Entry(
+                            name: name, email: email, remember: remember,
+                            password: password.isEmpty ? nil : password, totp: totp,
+                            totpKey: usable ? key : nil))
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(!email.contains("@"))
+                .disabled(!canSave(usable: usable))
             }
         }
         .padding(20)
-        .frame(width: 380)
+        .frame(width: 420)
+        .sheet(isPresented: $askingRisk) {
+            TotpRiskSheet { totp = true }
+        }
         .onAppear {
             switch target {
             case .add(let typed):
@@ -164,8 +228,41 @@ private struct AccountSheet: View {
                 name = account.name
                 email = account.email
                 remember = account.savedPassword
+                totp = account.savedTotp
             }
         }
+    }
+}
+
+/// What keeping the key on this Mac gives up; 開啟 stays disabled until 我了解風險 is checked.
+private struct TotpRiskSheet: View {
+    let onEnable: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var understood = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("讓 Aetheryte 產生一次性密碼？").font(.headline)
+            Text("一次性密碼原本在你的手機上，是登入的第二道關卡。開啟後，密碼和一次性密碼都會存在這台 Mac。能使用這台 Mac 帳號的人，就能直接登入你的遊戲帳號。")
+                .fixedSize(horizontal: false, vertical: true)
+            Text("只在你自己使用、有登入密碼的 Mac 上開啟。手機上的驗證器請保留，換電腦或重灌時還需要它。")
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("我了解風險", isOn: $understood)
+                .toggleStyle(.checkbox)
+            HStack {
+                Spacer()
+                Button("取消", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("開啟") {
+                    onEnable()
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!understood)
+            }
+        }
+        .padding(20)
+        .frame(width: 400)
     }
 }
 

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// One region's settings, kept under `regions.<code>` of the launcher-wide defaults. Before 0.4.0
@@ -46,13 +47,14 @@ public final class RegionSettings: SettingsStore {
     }
 }
 
-/// A saved game account; its password, if saved, is in the Keychain.
+/// A saved game account; its password and one-time password key, if saved, are in the Keychain.
 public struct Account: Equatable, Identifiable, Sendable {
     public let id: String
     public let region: String
     public var name: String
     public var email: String
     public var savedPassword: Bool
+    public var savedTotp = false
 
     /// What the account menu shows: the name, else the email.
     public var label: String { name.trimmingCharacters(in: .whitespaces).isEmpty ? email : name }
@@ -87,14 +89,18 @@ public final class AccountList: ObservableObject {
             guard let id = item["id"] as? String, !id.isEmpty else { return nil }
             return Account(
                 id: id, region: item["region"] as? String ?? "", name: item["name"] as? String ?? "",
-                email: item["email"] as? String ?? "", savedPassword: item["savedPassword"] as? Bool ?? false)
+                email: item["email"] as? String ?? "", savedPassword: item["savedPassword"] as? Bool ?? false,
+                savedTotp: item["savedTotp"] as? Bool ?? false)
         }
     }
 
     private func save(_ accounts: [Account]) {
         root.set(
             accounts.map {
-                ["id": $0.id, "region": $0.region, "name": $0.name, "email": $0.email, "savedPassword": $0.savedPassword]
+                [
+                    "id": $0.id, "region": $0.region, "name": $0.name, "email": $0.email,
+                    "savedPassword": $0.savedPassword, "savedTotp": $0.savedTotp,
+                ]
             }, forKey: Self.accountsKey)
         reload()
     }
@@ -131,6 +137,8 @@ public final class AccountList: ObservableObject {
 
     public func setSavedPassword(_ id: String, _ saved: Bool) { update(id) { $0.savedPassword = saved } }
 
+    public func setSavedTotp(_ id: String, _ saved: Bool) { update(id) { $0.savedTotp = saved } }
+
     private func update(_ id: String, _ change: (inout Account) -> Void) {
         var accounts = all()
         guard let index = accounts.firstIndex(where: { $0.id == id && $0.region == code }) else { return }
@@ -150,10 +158,30 @@ public protocol SecretAPI: Sendable {
     func password(account: String) -> Result<String?, SecretFailure>
     func setPassword(account: String, _ password: String) -> Result<Void, SecretFailure>
     func deletePassword(account: String) -> Result<Void, SecretFailure>
+    /// The account's current code without handing its key out; nil when it keeps none.
+    func totpCode(account: String) -> Result<OneTimeCode?, SecretFailure>
+    /// The code for a key not saved yet; nil when it is no usable key.
+    func previewTotp(_ key: String) -> OneTimeCode?
+    func setTotp(account: String, _ key: String) -> Result<Void, SecretFailure>
+    func deleteTotp(account: String) -> Result<Void, SecretFailure>
+}
+
+/// A one-time password and when it expires, in Unix milliseconds as the login page counts.
+public struct OneTimeCode: Equatable, Sendable, Decodable {
+    public let code: String
+    public let expiresAt: Int64
+
+    public init(code: String, expiresAt: Int64) {
+        self.code = code
+        self.expiresAt = expiresAt
+    }
+
+    /// Spaced as authenticators show it, to compare at a glance.
+    public var spaced: String { code.count == 6 ? "\(code.prefix(3)) \(code.suffix(3))" : code }
 }
 
 public struct SecretFailure: Error, Equatable, Sendable {
-    /// The core's kind: "unavailable" or "failed".
+    /// The core's kind: "unavailable", "failed" or "invalid".
     public let kind: String
 
     public var message: String {
@@ -177,10 +205,29 @@ public final class AccountsModel: ObservableObject {
 
     public enum Request: Equatable, Sendable { case manage, add }
 
+    /// Bumped by every code read, so only the latest refresh fills the page.
+    private var totpGeneration = 0
+    private var phaseWatch: AnyCancellable?
+
     public init(list: AccountList, secrets: SecretAPI, controller: LaunchController) {
         self.list = list
         self.secrets = secrets
         self.controller = controller
+        // After a failed login the code sent is used up; the next try needs the next one.
+        var wanted = true
+        phaseWatch = controller.$phase.sink { [weak self] phase in
+            let now = Self.wantsCode(phase)
+            if now, !wanted { self?.fillTotp() }
+            wanted = now
+        }
+    }
+
+    /// Only before a login is sent may the page want a fresh code.
+    public nonisolated static func wantsCode(_ phase: LaunchController.Phase) -> Bool {
+        switch phase {
+        case .loggingIn, .gameRunning, .conflict: false
+        default: true
+        }
     }
 
     /// Refused while a login may be under way; switching then would change it.
@@ -190,16 +237,17 @@ public final class AccountsModel: ObservableObject {
         refill()
     }
 
-    /// Sends the picked account's email, then its saved password once read.
+    /// Sends the picked account's email and clears the rest, then its saved secrets once read.
     public func refill() {
         guard let account = list.selected, controller.phase == .ready else { return }
-        send(["type": "prefill", "email": account.email, "password": ""])
+        send(["type": "prefill", "email": account.email, "password": "", "otp": "", "otpExpiresAt": NSNull()])
         fillPassword()
     }
 
     /// The Keychain is read off the main actor; the page only gets it while still waiting for a login.
     @discardableResult
     public func fillPassword() -> Task<Void, Never>? {
+        fillTotp()
         guard let account = list.selected, account.savedPassword else { return nil }
         let secrets = secrets
         return Task {
@@ -216,8 +264,43 @@ public final class AccountsModel: ObservableObject {
         }
     }
 
+    /// Fills the picked account's current code, then reads the next one when it expires.
+    @discardableResult
+    public func fillTotp() -> Task<Void, Never>? {
+        totpGeneration += 1
+        let generation = totpGeneration
+        guard let account = list.selected, account.savedTotp else { return nil }
+        let secrets = secrets
+        return Task {
+            let result = await Task.detached { secrets.totpCode(account: account.id) }.value
+            switch result {
+            case .success(let code?):
+                guard generation == totpGeneration, list.selectedID == account.id,
+                    Self.wantsCode(controller.phase)
+                else { return }
+                send(["type": "prefill", "otp": code.code, "otpExpiresAt": code.expiresAt])
+                let now = Int64(Date().timeIntervalSince1970 * 1000)
+                // A little past the end of the step, so the clock has surely moved on.
+                let wait = max(250, code.expiresAt - now + 250)
+                do { try await Task.sleep(for: .milliseconds(wait)) } catch { return }
+                if generation == totpGeneration { fillTotp() }
+            case .success(nil):
+                break
+            case .failure(let failure):
+                self.failure = failure.message
+            }
+        }
+    }
+
+    /// The code for a key typed into the account sheet, to compare with the phone's.
+    public func previewTotp(_ key: String) -> OneTimeCode? { secrets.previewTotp(key) }
+
     /// 新增帳號 (nil id) or 編輯帳號. A nil password keeps the saved one; `remember` off forgets it.
-    public func save(id: String?, name: String, email: String, remember: Bool, password: String?) async {
+    /// Likewise a nil key keeps the saved one-time password key; `totp` off forgets it.
+    public func save(
+        id: String?, name: String, email: String, remember: Bool, password: String?,
+        totp: Bool = false, totpKey: String? = nil
+    ) async {
         let account: Account
         if let id, let existing = list.find(id) {
             list.edit(id, name: name, email: email)
@@ -229,10 +312,17 @@ public final class AccountsModel: ObservableObject {
         let id = account.id
         if remember, let password, !password.isEmpty {
             let result = await Task.detached { secrets.setPassword(account: id, password) }.value
-            record(result, saved: true, id: id)
+            record(result, id: id) { $0.setSavedPassword(id, true) }
         } else if !remember, account.savedPassword {
             let result = await Task.detached { secrets.deletePassword(account: id) }.value
-            record(result, saved: false, id: id)
+            record(result, id: id) { $0.setSavedPassword(id, false) }
+        }
+        if totp, let totpKey, !totpKey.isEmpty {
+            let result = await Task.detached { secrets.setTotp(account: id, totpKey) }.value
+            record(result, id: id) { $0.setSavedTotp(id, true) }
+        } else if !totp, account.savedTotp {
+            let result = await Task.detached { secrets.deleteTotp(account: id) }.value
+            record(result, id: id) { $0.setSavedTotp(id, false) }
         }
         if list.selectedID == id { refill() }
     }
@@ -240,15 +330,20 @@ public final class AccountsModel: ObservableObject {
     public func remove(_ id: String) async {
         guard let account = list.find(id) else { return }
         list.remove(id)
-        guard account.savedPassword else { return }
         let secrets = secrets
-        let result = await Task.detached { secrets.deletePassword(account: id) }.value
-        if case .failure(let failure) = result { self.failure = failure.message }
+        if account.savedPassword {
+            let result = await Task.detached { secrets.deletePassword(account: id) }.value
+            if case .failure(let failure) = result { self.failure = failure.message }
+        }
+        if account.savedTotp {
+            let result = await Task.detached { secrets.deleteTotp(account: id) }.value
+            if case .failure(let failure) = result { self.failure = failure.message }
+        }
     }
 
-    private func record(_ result: Result<Void, SecretFailure>, saved: Bool, id: String) {
+    private func record(_ result: Result<Void, SecretFailure>, id: String, then mark: (AccountList) -> Void) {
         switch result {
-        case .success: list.setSavedPassword(id, saved)
+        case .success: mark(list)
         case .failure(let failure): self.failure = failure.message
         }
     }
