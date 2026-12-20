@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod feeds;
 pub mod launch;
+pub mod layout;
 pub mod machine;
 pub mod patch;
 pub mod protocol;

@@ -33,6 +33,9 @@ char *aetheryte_sync_push_json(const char *request_json);
 char *aetheryte_sync_resolve_json(const char *request_json);
 /* {"region"?} -> {"ok":true,"result":path|null}: the folder to suggest for a new install. */
 char *aetheryte_default_game_dir_json(const char *request_json);
+/* {"region"?,"home","data"} -> {"ok":true,"result":{"profiles","default_user_dir","sync_state"}}. */
+/* Moves Taiwan's pre-0.4.0 folders into the region's first. */
+char *aetheryte_region_layout_json(const char *request_json);
 /* Requests are {"game_dir","region"?,"install_game"?}; install_game permits a full install. */
 /* Check replies {"ok":true,"result":{"state":"installed|empty|installing","needs_patch",...}}. */
 /* Install replies {"ok":true}; its progress events carry "stage": checking|downloading|applying. */

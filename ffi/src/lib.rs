@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use aetheryte_core::auth::{self, LoginCredentials};
 use aetheryte_core::feeds;
 use aetheryte_core::launch::{self, LaunchSpec};
+use aetheryte_core::layout;
 use aetheryte_core::machine::StateMachine;
 use aetheryte_core::patch::{self, PatchRequest};
 use aetheryte_core::protocol::{ErrorKind, Event, Intent};
@@ -328,6 +329,31 @@ pub unsafe extern "C" fn aetheryte_default_game_dir_json(
 ) -> *mut c_char {
     let payload = match parse_request::<RegionRequest>(request_json) {
         Ok(req) => json!({ "ok": true, "result": req.region.default_install_dir() }),
+        Err(err) => json!({ "ok": false, "error": err }),
+    };
+    into_c_string(payload.to_string())
+}
+
+#[derive(Deserialize)]
+struct LayoutRequest {
+    #[serde(default)]
+    region: Region,
+    home: std::path::PathBuf,
+    data: std::path::PathBuf,
+}
+
+/// The region's profile, default settings and sync record folders, moving Taiwan's pre-0.4.0
+/// folders first: `{"ok":true,"result":{"profiles","default_user_dir","sync_state"}}`.
+///
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aetheryte_region_layout_json(request_json: *const c_char) -> *mut c_char {
+    let payload = match parse_request::<LayoutRequest>(request_json) {
+        Ok(req) => {
+            json!({ "ok": true, "result": layout::region_layout(req.region, &req.home, &req.data) })
+        }
         Err(err) => json!({ "ok": false, "error": err }),
     };
     into_c_string(payload.to_string())

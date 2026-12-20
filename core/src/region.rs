@@ -25,6 +25,16 @@ pub enum Region {
 pub struct UnsupportedRegion(pub Region);
 
 impl Region {
+    /// The short name used in folder names and config keys.
+    pub fn code(self) -> &'static str {
+        match self {
+            Region::Taiwan => "tw",
+            Region::Global => "global",
+            Region::China => "cn",
+            Region::Korea => "kr",
+        }
+    }
+
     /// Where the region's official installer puts the game, or this platform's nearest
     /// equivalent; None for regions without patching.
     pub fn default_install_dir(self) -> Option<PathBuf> {
