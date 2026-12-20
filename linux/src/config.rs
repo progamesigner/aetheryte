@@ -50,6 +50,9 @@ pub struct Account {
     /// The password is in the system keyring; the config never holds it.
     #[serde(rename = "savedPassword")]
     pub saved_password: bool,
+    /// The one-time password key is in the keyring too; off unless the user accepted the risk.
+    #[serde(rename = "savedTotp")]
+    pub saved_totp: bool,
 }
 
 impl Account {
@@ -122,6 +125,7 @@ impl Config {
             name: name.trim().to_owned(),
             email: email.trim().to_owned(),
             saved_password: false,
+            saved_totp: false,
         });
         self.here_mut().account = id;
     }

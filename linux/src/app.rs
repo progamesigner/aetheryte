@@ -14,6 +14,7 @@ use aetheryte_core::region::Region;
 use aetheryte_core::runtime::Runtime;
 use aetheryte_core::secrets::{self, SecretKind};
 use aetheryte_core::sync::{self, Side, SyncOutcome, SyncSpec};
+use aetheryte_core::totp::Code;
 use aetheryte_core::update::{self, Available};
 use relm4::MessageBroker;
 use relm4::adw::{self, prelude::*};
@@ -116,8 +117,12 @@ pub enum Msg {
     RemoveAccount(String),
     /// The account and its password as read from the keyring; None when none is saved.
     SecretRead(String, Result<Option<String>, &'static str>),
-    /// The account and whether its password is now saved.
-    SecretStored(String, Result<bool, &'static str>),
+    /// The account, which secret, and whether it is now saved.
+    SecretStored(String, SecretKind, Result<bool, &'static str>),
+    /// The account's current one-time password; None when it keeps no key.
+    TotpRead(String, Result<Option<Code>, &'static str>),
+    /// A code expired; only the latest timer's generation refreshes it.
+    TotpRefresh(u64),
     /// A check's answer: a newer release or none, else the core's failure kind.
     UpdateChecked(Result<Option<Box<Available>>, &'static str>),
     CheckUpdate,
@@ -198,6 +203,8 @@ impl std::fmt::Debug for Msg {
             Self::RemoveAccount(_) => "RemoveAccount",
             Self::SecretRead(..) => "SecretRead",
             Self::SecretStored(..) => "SecretStored",
+            Self::TotpRead(..) => "TotpRead",
+            Self::TotpRefresh(..) => "TotpRefresh",
         })
     }
 }
@@ -212,6 +219,10 @@ pub struct AccountForm {
     pub remember: bool,
     /// A newly typed password; None keeps the saved one.
     pub password: Option<String>,
+    /// 讓 Aetheryte 產生一次性密碼: off forgets a saved key.
+    pub totp: bool,
+    /// A newly typed key, already checked; None keeps the saved one.
+    pub totp_key: Option<String>,
 }
 
 pub struct App {
@@ -235,6 +246,8 @@ pub struct App {
     worlds: Option<Vec<World>>,
     hold: Option<gio::ApplicationHoldGuard>,
     page_ready: bool,
+    /// Bumped by every one-time password read, so an older refresh timer does nothing.
+    totp_generation: std::cell::Cell<u64>,
     /// Bumped by every Launch; a timeout for an older one is ignored.
     submit: u64,
     started: Option<Instant>,
@@ -349,6 +362,7 @@ impl Component for App {
             worlds: None,
             hold: None,
             page_ready: false,
+            totp_generation: std::cell::Cell::new(0),
             submit: 0,
             started: None,
             clock: None,
@@ -478,6 +492,7 @@ impl Component for App {
                     self.set_phase(widgets, Phase::Ready);
                     self.set_status(widgets, None);
                     post(&widgets.web, logic::timeout_result());
+                    self.fill_totp(&sender);
                 }
             }
             Msg::Login(submit, _) if !self.phase.accepts_login_result(self.submit, submit) => {}
@@ -489,6 +504,8 @@ impl Component for App {
                         &widgets.web,
                         json!({ "type": "login_result", "ok": false, "message": error }),
                     );
+                    // The code just sent is used up; the next try needs the next one.
+                    self.fill_totp(&sender);
                 }
                 Ok(session) => {
                     self.machine.dispatch(Intent::SubmitLogin {
@@ -999,14 +1016,31 @@ impl Component for App {
                 save(&self.data, &self.config, widgets);
                 self.show_account(widgets);
                 self.refresh_accounts(widgets, &sender);
-                let saved = self.config.account(&id).is_some_and(|a| a.saved_password);
-                let input = sender.input_sender().clone();
-                match (form.remember, form.password) {
-                    (true, Some(password)) => store_password(input, id, Some(password)),
-                    (false, _) if saved => store_password(input, id, None),
-                    // The keyring is unchanged; a picked account's page still shows the edit.
-                    _ if self.config.here().account == id => self.refill(widgets, &sender),
-                    _ => {}
+                let Some(account) = self.config.account(&id) else {
+                    return;
+                };
+                let (saved, saved_totp) = (account.saved_password, account.saved_totp);
+                let input = sender.input_sender();
+                let password = match (form.remember, form.password) {
+                    (true, Some(password)) => Some(Some(password)),
+                    (false, _) if saved => Some(None),
+                    _ => None,
+                };
+                let key = match (form.totp, form.totp_key) {
+                    (true, Some(key)) => Some(Some(key)),
+                    (false, _) if saved_totp => Some(None),
+                    _ => None,
+                };
+                let unchanged = password.is_none() && key.is_none();
+                if let Some(password) = password {
+                    store_secret(input.clone(), id.clone(), SecretKind::Password, password);
+                }
+                if let Some(key) = key {
+                    store_secret(input.clone(), id.clone(), SecretKind::Totp, key);
+                }
+                // The keyring is unchanged; a picked account's page still shows the edit.
+                if unchanged && self.config.here().account == id {
+                    self.refill(widgets, &sender);
                 }
             }
             Msg::AskRemoveAccount(id) => {
@@ -1016,13 +1050,19 @@ impl Component for App {
                 }
             }
             Msg::RemoveAccount(id) => {
-                let saved = self.config.account(&id).is_some_and(|a| a.saved_password);
+                let Some(account) = self.config.account(&id).cloned() else {
+                    return;
+                };
                 self.config.remove_account(&id);
                 save(&self.data, &self.config, widgets);
                 self.show_account(widgets);
                 self.refresh_accounts(widgets, &sender);
-                if saved {
-                    store_password(sender.input_sender().clone(), id, None);
+                let input = sender.input_sender();
+                if account.saved_password {
+                    store_secret(input.clone(), id.clone(), SecretKind::Password, None);
+                }
+                if account.saved_totp {
+                    store_secret(input.clone(), id, SecretKind::Totp, None);
                 }
             }
             Msg::SecretRead(id, result) => match result {
@@ -1044,11 +1084,41 @@ impl Component for App {
                     .toasts
                     .add_toast(adw::Toast::new(logic::keyring_error(kind))),
             },
-            Msg::SecretStored(id, result) => {
+            Msg::TotpRead(id, result) => match result {
+                // Only the picked account's code, and only until a login is sent.
+                Ok(Some(code)) if self.config.here().account == id && self.phase.wants_otp() => {
+                    if self.page_ready {
+                        post(
+                            &widgets.web,
+                            json!({ "type": "prefill", "otp": code.code, "otpExpiresAt": code.expires_at }),
+                        );
+                    }
+                    let generation = self.totp_generation.get();
+                    let input = sender.input_sender().clone();
+                    let wait = code.expires_at.saturating_sub(unix_ms());
+                    // A little past the end of the step, so the clock has surely moved on.
+                    glib::timeout_add_local_once(Duration::from_millis(wait + 250), move || {
+                        input.emit(Msg::TotpRefresh(generation))
+                    });
+                }
+                Ok(_) => {}
+                Err(kind) => widgets
+                    .toasts
+                    .add_toast(adw::Toast::new(logic::keyring_error(kind))),
+            },
+            Msg::TotpRefresh(generation) => {
+                if generation == self.totp_generation.get() {
+                    self.fill_totp(&sender);
+                }
+            }
+            Msg::SecretStored(id, kind, result) => {
                 match result {
                     Ok(saved) => {
                         if let Some(account) = self.config.account_mut(&id) {
-                            account.saved_password = saved;
+                            match kind {
+                                SecretKind::Password => account.saved_password = saved,
+                                SecretKind::Totp => account.saved_totp = saved,
+                            }
                             save(&self.data, &self.config, widgets);
                         }
                     }
@@ -1665,10 +1735,19 @@ impl App {
         }
     }
 
-    /// Reads the picked account's saved password; SecretRead puts it into the page.
+    /// Reads the picked account's saved password and one-time password into the page.
     fn fill_password(&self, sender: &ComponentSender<Self>) {
         if let Some(account) = self.config.selected().filter(|a| a.saved_password) {
             read_password(sender.input_sender().clone(), account.id.clone());
+        }
+        self.fill_totp(sender);
+    }
+
+    /// Reads the picked account's current code; TotpRead fills it and times the next one.
+    fn fill_totp(&self, sender: &ComponentSender<Self>) {
+        self.totp_generation.set(self.totp_generation.get() + 1);
+        if let Some(account) = self.config.selected().filter(|a| a.saved_totp) {
+            read_totp(sender.input_sender().clone(), account.id.clone());
         }
     }
 
@@ -1681,7 +1760,7 @@ impl App {
         {
             post(
                 &widgets.web,
-                json!({ "type": "prefill", "email": account.email, "password": "" }),
+                json!({ "type": "prefill", "email": account.email, "password": "", "otp": "", "otpExpiresAt": null }),
             );
             self.fill_password(sender);
         }
@@ -2006,15 +2085,32 @@ fn read_password(input: relm4::Sender<Msg>, id: String) {
     });
 }
 
-/// Saves the password, or deletes the saved one for None; answers whether one is now saved.
-fn store_password(input: relm4::Sender<Msg>, id: String, password: Option<String>) {
+fn read_totp(input: relm4::Sender<Msg>, id: String) {
     std::thread::spawn(move || {
-        let result = match &password {
-            Some(password) => secrets::set(&id, SecretKind::Password, password).map(|()| true),
-            None => secrets::delete(&id, SecretKind::Password).map(|()| false),
-        };
-        input.emit(Msg::SecretStored(id, result.map_err(|error| error.kind())));
+        let result = secrets::totp_code(&id).map_err(|error| error.kind());
+        input.emit(Msg::TotpRead(id, result));
     });
+}
+
+/// Saves a secret, or deletes the saved one for None; answers whether one is now saved.
+fn store_secret(input: relm4::Sender<Msg>, id: String, kind: SecretKind, value: Option<String>) {
+    std::thread::spawn(move || {
+        let result = match &value {
+            Some(value) => secrets::set(&id, kind, value).map(|()| true),
+            None => secrets::delete(&id, kind).map(|()| false),
+        };
+        input.emit(Msg::SecretStored(
+            id,
+            kind,
+            result.map_err(|error| error.kind()),
+        ));
+    });
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 fn fetch_worlds(input: relm4::Sender<Msg>) {

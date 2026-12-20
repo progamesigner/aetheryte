@@ -161,10 +161,15 @@ impl Prefs {
             } else {
                 "未儲存密碼"
             };
+            let otp = if account.saved_totp {
+                " · 一次性密碼存在這台電腦"
+            } else {
+                ""
+            };
             let row = adw::ActionRow::builder()
                 .title(glib::markup_escape_text(account.label()))
                 .subtitle(glib::markup_escape_text(&format!(
-                    "{} · {saved}",
+                    "{} · {saved}{otp}",
                     account.email
                 )))
                 .build();
@@ -1220,13 +1225,107 @@ pub fn account_dialog(
         .bind_property("active", &password, "sensitive")
         .sync_create()
         .build();
-    dialog.set_extra_child(Some(&list));
-    let alert = dialog.clone();
-    let check = move |email: &adw::EntryRow| {
-        alert.set_response_enabled("save", email.text().contains('@'));
+    let totp_saved = account.is_some_and(|a| a.saved_totp);
+    let totp = adw::SwitchRow::builder()
+        .title("讓 Aetheryte 產生一次性密碼")
+        .subtitle("預設關閉。開啟後，密碼和一次性密碼都存在這台電腦")
+        .active(totp_saved)
+        .build();
+    let key = adw::PasswordEntryRow::builder()
+        .title(if totp_saved {
+            "新金鑰（留空表示不變更）"
+        } else {
+            "金鑰（otpauth:// 連結或 Base32）"
+        })
+        .activates_default(true)
+        .build();
+    let preview = adw::ActionRow::builder()
+        .title("目前的一次性密碼")
+        .subtitle("跟手機上的一樣嗎？")
+        .visible(false)
+        .build();
+    let code = label("", &["title-3", "numeric"]);
+    preview.add_suffix(&code);
+    let otp_list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    otp_list.append(&totp);
+    otp_list.append(&key);
+    otp_list.append(&preview);
+    totp.bind_property("active", &key, "visible")
+        .sync_create()
+        .build();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.append(&list);
+    content.append(&otp_list);
+    dialog.set_extra_child(Some(&content));
+
+    // Shows the typed key's code, or why it is no key; Some(key) once it is usable.
+    let show_code = {
+        let (totp, key, preview, code) = (totp.clone(), key.clone(), preview.clone(), code.clone());
+        move || -> Option<String> {
+            let typed = key.text();
+            preview.set_visible(totp.is_active() && !typed.trim().is_empty());
+            let normalized = aetheryte_core::totp::normalize(&typed).ok();
+            match normalized.as_deref().map(aetheryte_core::totp::code_now) {
+                Some(Ok(now)) => {
+                    preview.set_title("目前的一次性密碼");
+                    preview.set_subtitle("跟手機上的一樣嗎？");
+                    code.set_label(&format!("{} {}", &now.code[..3], &now.code[3..]));
+                }
+                _ => {
+                    preview.set_title("看不懂這個金鑰");
+                    preview.set_subtitle("請貼上 otpauth:// 連結或 Base32 金鑰");
+                    code.set_label("");
+                }
+            }
+            normalized
+        }
     };
-    check(&email);
-    email.connect_changed(check);
+    let check = {
+        let (alert, email, totp, key, show_code) = (
+            dialog.clone(),
+            email.clone(),
+            totp.clone(),
+            key.clone(),
+            show_code.clone(),
+        );
+        move || {
+            let usable = show_code().is_some();
+            let otp_ok = !totp.is_active() || usable || (totp_saved && key.text().is_empty());
+            alert.set_response_enabled("save", email.text().contains('@') && otp_ok);
+        }
+    };
+    check();
+    email.connect_changed({
+        let check = check.clone();
+        move |_| check()
+    });
+    key.connect_changed({
+        let check = check.clone();
+        move |_| check()
+    });
+    // Turning it on asks first; a key already saved was accepted before.
+    let accepted = std::rc::Rc::new(std::cell::Cell::new(totp_saved));
+    totp.connect_active_notify({
+        let (alert, accepted, check) = (dialog.clone(), accepted.clone(), check.clone());
+        move |totp| {
+            check();
+            if totp.is_active() && !accepted.get() {
+                totp_risk_dialog(totp, &accepted).present(Some(&alert));
+            }
+        }
+    });
+    // The code changes every 30 seconds while the dialog is open.
+    let ticking = key.downgrade();
+    glib::timeout_add_seconds_local(1, move || {
+        if ticking.upgrade().is_none() {
+            return glib::ControlFlow::Break;
+        }
+        show_code();
+        glib::ControlFlow::Continue
+    });
     let id = account.map(|a| a.id.clone());
     let sender = input.clone();
     dialog.connect_response(Some("save"), move |_, _| {
@@ -1237,7 +1336,42 @@ pub fn account_dialog(
             email: email.text().to_string(),
             remember: remember.is_active(),
             password: (!typed.is_empty()).then_some(typed),
+            totp: totp.is_active(),
+            totp_key: aetheryte_core::totp::normalize(&key.text()).ok(),
         }))
+    });
+    dialog
+}
+
+/// Explains what keeping the key here gives up; only 我了解風險 lets 開啟 keep the switch on.
+fn totp_risk_dialog(
+    totp: &adw::SwitchRow,
+    accepted: &std::rc::Rc<std::cell::Cell<bool>>,
+) -> adw::AlertDialog {
+    let dialog = adw::AlertDialog::new(
+        Some("讓 Aetheryte 產生一次性密碼？"),
+        Some(
+            "一次性密碼原本在你的手機上，是登入的第二道關卡。開啟後，密碼和一次性密碼都會存在這台電腦。\
+             能使用這台電腦帳號的人，就能直接登入你的遊戲帳號。\n\n\
+             只在你自己使用、有開機密碼的電腦上開啟。手機上的驗證器請保留，換電腦或重灌時還需要它。",
+        ),
+    );
+    dialog.add_responses(&[("cancel", "取消"), ("enable", "開啟")]);
+    dialog.set_response_appearance("enable", adw::ResponseAppearance::Destructive);
+    dialog.set_close_response("cancel");
+    dialog.set_response_enabled("enable", false);
+    let understood = gtk::CheckButton::with_label("我了解風險");
+    let alert = dialog.clone();
+    understood
+        .connect_toggled(move |check| alert.set_response_enabled("enable", check.is_active()));
+    dialog.set_extra_child(Some(&understood));
+    let (totp, accepted) = (totp.clone(), accepted.clone());
+    dialog.connect_response(None, move |_, response| {
+        if response == "enable" {
+            accepted.set(true);
+        } else {
+            totp.set_active(false);
+        }
     });
     dialog
 }
@@ -1247,8 +1381,13 @@ pub fn remove_account_dialog(input: &relm4::Sender<Msg>, account: &Account) -> a
     let dialog = adw::AlertDialog::new(
         Some("移除帳號？"),
         Some(&format!(
-            "「{}」和它儲存的密碼都會從這台電腦移除。",
-            account.label()
+            "「{}」和它儲存的{}都會從這台電腦移除。",
+            account.label(),
+            if account.saved_totp {
+                "密碼、一次性密碼金鑰"
+            } else {
+                "密碼"
+            }
         )),
     );
     dialog.add_responses(&[("cancel", "取消"), ("remove", "移除")]);

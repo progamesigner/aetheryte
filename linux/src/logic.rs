@@ -66,6 +66,20 @@ impl Phase {
     }
 
     /// Work is in flight: deep links, folder changes and Retry wait until it ends.
+    /// Before a login is sent: the page may still need a fresh one-time password.
+    pub fn wants_otp(self) -> bool {
+        matches!(
+            self,
+            Self::Idle
+                | Self::Runtime
+                | Self::Checking
+                | Self::Patching
+                | Self::Offer { .. }
+                | Self::Ready
+                | Self::Failed
+        )
+    }
+
     pub fn busy(self) -> bool {
         matches!(
             self,
@@ -898,6 +912,23 @@ mod tests {
             }
         }
         assert!(Phase::Running.button(false, false).enabled);
+    }
+
+    #[test]
+    fn one_time_passwords_stop_once_a_login_is_sent() {
+        for phase in ALL {
+            let sent = matches!(
+                phase,
+                Phase::Submitting
+                    | Phase::Verifying
+                    | Phase::LoggingIn
+                    | Phase::Launching
+                    | Phase::Running
+                    | Phase::Syncing
+                    | Phase::Conflict
+            );
+            assert_eq!(phase.wants_otp(), !sent, "{phase:?}");
+        }
     }
 
     fn login(attempt: u64) -> PageMessage {
