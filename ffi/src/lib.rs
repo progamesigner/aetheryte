@@ -10,8 +10,9 @@ use aetheryte_core::machine::StateMachine;
 use aetheryte_core::patch::{self, PatchRequest};
 use aetheryte_core::protocol::{ErrorKind, Event, Intent};
 use aetheryte_core::region::Region;
-use aetheryte_core::secrets::{self, SecretKind};
+use aetheryte_core::secrets::{self, SecretError, SecretKind};
 use aetheryte_core::sync::{self, Side, SyncOutcome, SyncSpec};
+use aetheryte_core::totp;
 use aetheryte_core::update::{self, CheckRequest, DownloadRequest};
 use aetheryte_core::wine::{self, WineRequest};
 use serde::Deserialize;
@@ -376,11 +377,20 @@ enum SecretRequest {
         account: String,
         kind: SecretKind,
     },
+    /// The account's current one-time password.
+    Code {
+        account: String,
+    },
+    /// The current one-time password for a key not stored yet, to compare with the phone's.
+    Preview {
+        value: String,
+    },
 }
 
 /// Reads, stores or deletes an account secret in the system's credential store; may block while
-/// the system asks to unlock it. `get` answers `{"ok":true,"result":"<secret>"|null}`; failures
-/// carry a `kind` of "unavailable" or "failed".
+/// the system asks to unlock it. `get` answers `{"ok":true,"result":"<secret>"|null}`; `code`
+/// and `preview` answer `{"code","expiresAt"}` (`code`: null without a key). Failures carry a
+/// `kind` of "unavailable", "failed" or, for a key that is not a usable TOTP key, "invalid".
 ///
 /// # Safety
 ///
@@ -397,6 +407,10 @@ pub unsafe extern "C" fn aetheryte_secret_json(request_json: *const c_char) -> *
         Ok(SecretRequest::Delete { account, kind }) => {
             secrets::delete(&account, kind).map(|()| json!(null))
         }
+        Ok(SecretRequest::Code { account }) => secrets::totp_code(&account).map(|c| json!(c)),
+        Ok(SecretRequest::Preview { value }) => totp::code_now(&value)
+            .map(|c| json!(c))
+            .map_err(SecretError::from),
         Err(err) => {
             return into_c_string(
                 json!({ "ok": false, "error": err, "kind": "failed" }).to_string(),
@@ -631,6 +645,21 @@ mod tests {
         let text = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap().to_string();
         unsafe { aetheryte_free_string(ptr) };
         serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn previews_a_one_time_password_and_names_a_bad_key() {
+        let req =
+            CString::new(r#"{"op":"preview","value":"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"}"#).unwrap();
+        let out = take(unsafe { aetheryte_secret_json(req.as_ptr()) });
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["result"]["code"].as_str().unwrap().len(), 6);
+        assert!(out["result"]["expiresAt"].as_u64().unwrap() % 30_000 == 0);
+
+        let bad = CString::new(r#"{"op":"preview","value":"123456"}"#).unwrap();
+        let out = take(unsafe { aetheryte_secret_json(bad.as_ptr()) });
+        assert_eq!(out["ok"], false);
+        assert_eq!(out["kind"], "invalid");
     }
 
     #[test]

@@ -36,8 +36,9 @@ char *aetheryte_default_game_dir_json(const char *request_json);
 /* {"region"?,"home","data"} -> {"ok":true,"result":{"profiles","default_user_dir","sync_state"}}. */
 /* Moves Taiwan's pre-0.4.0 folders into the region's first. */
 char *aetheryte_region_layout_json(const char *request_json);
-/* {"op":"get|set|delete","account","kind":"password","value"?} -> {"ok":true,"result":secret|null} */
-/* or {"ok":false,"error","kind":"unavailable|failed"}; may block while the system asks to unlock. */
+/* {"op":"get|set|delete","account","kind":"password|totp","value"?} -> {"ok":true,"result":secret|null} */
+/* {"op":"code","account"} | {"op":"preview","value"} -> {"ok":true,"result":{"code","expiresAt"}|null} */
+/* or {"ok":false,"error","kind":"unavailable|failed|invalid"}; may block while the system asks to unlock. */
 char *aetheryte_secret_json(const char *request_json);
 /* Requests are {"game_dir","region"?,"install_game"?}; install_game permits a full install. */
 /* Check replies {"ok":true,"result":{"state":"installed|empty|installing","needs_patch",...}}. */

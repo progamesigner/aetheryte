@@ -10,5 +10,6 @@ pub mod region;
 pub mod runtime;
 pub mod secrets;
 pub mod sync;
+pub mod totp;
 pub mod update;
 pub mod wine;

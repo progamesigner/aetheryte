@@ -4,18 +4,23 @@
 use keyring_core::{Entry, Error};
 use serde::{Deserialize, Serialize};
 
+use crate::totp::{self, Code, TotpError};
+
 const SERVICE: &str = "Aetheryte";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SecretKind {
     Password,
+    /// A one-time password key, kept as unpadded Base32.
+    Totp,
 }
 
 impl SecretKind {
     fn name(self) -> &'static str {
         match self {
             SecretKind::Password => "password",
+            SecretKind::Totp => "totp",
         }
     }
 }
@@ -28,6 +33,8 @@ pub enum SecretError {
     Failed(String),
     #[error("not an account id: {0:?}")]
     BadAccount(String),
+    #[error(transparent)]
+    Invalid(#[from] TotpError),
 }
 
 impl SecretError {
@@ -36,6 +43,7 @@ impl SecretError {
         match self {
             SecretError::Unavailable(_) => "unavailable",
             SecretError::Failed(_) | SecretError::BadAccount(_) => "failed",
+            SecretError::Invalid(_) => "invalid",
         }
     }
 }
@@ -51,8 +59,20 @@ impl From<Error> for SecretError {
     }
 }
 
+/// A one-time password key is checked and normalized first, so a stored key always works.
 pub fn set(account: &str, kind: SecretKind, value: &str) -> Result<(), SecretError> {
-    Ok(entry(account, kind)?.set_password(value)?)
+    let value = match kind {
+        SecretKind::Password => value.to_owned(),
+        SecretKind::Totp => totp::normalize(value)?,
+    };
+    Ok(entry(account, kind)?.set_password(&value)?)
+}
+
+/// The account's current one-time password, without handing its key out; None when it has none.
+pub fn totp_code(account: &str) -> Result<Option<Code>, SecretError> {
+    get(account, SecretKind::Totp)?
+        .map(|key| totp::code_now(&key).map_err(SecretError::from))
+        .transpose()
 }
 
 /// None when the account has no such secret.
@@ -123,6 +143,28 @@ mod tests {
         delete(id, SecretKind::Password).unwrap();
         assert_eq!(get(id, SecretKind::Password).unwrap(), None);
         delete(id, SecretKind::Password).unwrap();
+    }
+
+    #[test]
+    fn keeps_a_one_time_password_key_normalized_and_gives_codes() {
+        let id = "8d9a0c1e-0000-4000-8000-000000000002";
+        assert_eq!(totp_code(id).unwrap(), None);
+        let err = set(id, SecretKind::Totp, "123456").unwrap_err();
+        assert_eq!(err.kind(), "invalid");
+        assert_eq!(get(id, SecretKind::Totp).unwrap(), None);
+        set(
+            id,
+            SecretKind::Totp,
+            "gezd gnbv gy3t qojq gezd gnbv gy3t qojq",
+        )
+        .unwrap();
+        assert_eq!(
+            get(id, SecretKind::Totp).unwrap().as_deref(),
+            Some("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+        );
+        assert_eq!(totp_code(id).unwrap().unwrap().code.len(), 6);
+        delete(id, SecretKind::Totp).unwrap();
+        assert_eq!(totp_code(id).unwrap(), None);
     }
 
     #[test]
