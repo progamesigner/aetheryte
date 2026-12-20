@@ -89,6 +89,19 @@ public final class CoreBridge: CoreAPI, @unchecked Sendable {
         return JSON.decode(Reply.self, from: out)?.result
     }
 
+    /// The region's folders, after the core moved Taiwan's pre-0.4.0 ones; nil if it could not answer.
+    public static func regionLayout(home: URL, data: URL) -> RegionLayout? {
+        struct Folders: Decodable { let profiles: String; let defaultUserDir: String; let syncState: String }
+        struct Reply: Decodable { let result: Folders }
+        let request = JSON.encode(["region": "taiwan", "home": home.path, "data": data.path])
+        guard let folders = JSON.decode(Reply.self, from: take(aetheryte_region_layout_json(request)))?.result
+        else { return nil }
+        return RegionLayout(
+            profiles: URL(fileURLWithPath: folders.profiles),
+            defaultUserDir: URL(fileURLWithPath: folders.defaultUserDir),
+            syncState: URL(fileURLWithPath: folders.syncState))
+    }
+
     public func installPatch(
         _ request: PatchRequest,
         progress: @escaping @Sendable (PatchProgress) -> Void
@@ -154,6 +167,28 @@ public final class CoreBridge: CoreAPI, @unchecked Sendable {
         guard let ptr else { return "" }
         defer { aetheryte_free_string(ptr) }
         return String(cString: ptr)
+    }
+}
+
+extension CoreBridge: SecretAPI {
+    private struct SecretReply: Decodable { let ok: Bool; let result: String?; let kind: String? }
+
+    private func secret(_ request: [String: String]) -> Result<String?, SecretFailure> {
+        let out = Self.take(aetheryte_secret_json(JSON.encode(request)))
+        guard let reply = JSON.decode(SecretReply.self, from: out) else { return .failure(SecretFailure(kind: "failed")) }
+        return reply.ok ? .success(reply.result) : .failure(SecretFailure(kind: reply.kind ?? "failed"))
+    }
+
+    public func password(account: String) -> Result<String?, SecretFailure> {
+        secret(["op": "get", "account": account, "kind": "password"])
+    }
+
+    public func setPassword(account: String, _ password: String) -> Result<Void, SecretFailure> {
+        secret(["op": "set", "account": account, "kind": "password", "value": password]).map { _ in }
+    }
+
+    public func deletePassword(account: String) -> Result<Void, SecretFailure> {
+        secret(["op": "delete", "account": account, "kind": "password"]).map { _ in }
     }
 }
 

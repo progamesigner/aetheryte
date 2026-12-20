@@ -12,6 +12,10 @@ public final class LoginBridge {
     public var onSize: (Double) -> Void = { _ in }
     public var onOpenURL: (URL) -> Void = { _ in }
     public var onSubmitIntent: () -> Void = {}
+    /// Saved accounts: their email and password fill the page, and they post through this bridge.
+    public var accounts: AccountsModel? {
+        didSet { accounts?.send = { [weak self] in self?.send($0) } }
+    }
     private var pageReady = false
     public var isPageReady: Bool { pageReady }
     /// What the host wants the page's fields locked to, and what the page was last told.
@@ -43,11 +47,13 @@ public final class LoginBridge {
             pageLocked = nil
             onReady()
             syncLock()
-            // A fresh page starts empty: give it back the account it last showed.
-            if !controller.accountEmail.isEmpty {
-                send(["type": "prefill", "email": controller.accountEmail])
+            // A fresh page starts empty: give it the picked account, else the one it last showed.
+            let email = accounts?.list.selected?.email ?? controller.accountEmail
+            if !email.isEmpty {
+                send(["type": "prefill", "email": email])
             }
             controller.pageReady(recaptchaLoaded: object["recaptchaLoaded"] as? Bool ?? false)
+            accounts?.fillPassword()
         case "validity":
             controller.formChanged(email: object["email"] as? String ?? "")
         case "open_url":
@@ -106,6 +112,8 @@ public final class LoginBridge {
         send(["type": "reset"])
         pageLocked = false
         syncLock()
+        // The reset clears the password; a saved one goes back in for the next launch.
+        accounts?.fillPassword()
     }
 
     private func syncLock() {

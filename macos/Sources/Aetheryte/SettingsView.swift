@@ -6,17 +6,166 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var controller: LaunchController
     let updates: UpdateModel
+    @EnvironmentObject private var accounts: AccountsModel
+    @State private var tab = "game"
 
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
+            AccountSettings(accounts: accounts, list: accounts.list, email: controller.accountEmail)
+                .tabItem { Label("帳號", systemImage: "person.2") }
+                .tag("accounts")
             GameSettings(controller: controller)
+                .tag("game")
                 .tabItem { Label("遊戲", systemImage: "gamecontroller") }
             RuntimeSettings(controller: controller)
                 .tabItem { Label("相容層", systemImage: "cube.transparent") }
+                .tag("runtime")
             AboutSettings(updates: updates)
                 .tabItem { Label("關於", systemImage: "info.circle") }
+                .tag("about")
         }
         .frame(width: 560)
+        .onAppear { followRequest() }
+        .onChange(of: accounts.request) { followRequest() }
+    }
+
+    /// The account menu's 新增帳號… and 管理帳號… open Settings here; the add sheet takes the request.
+    private func followRequest() {
+        guard let request = accounts.request else { return }
+        tab = "accounts"
+        if request == .manage { accounts.request = nil }
+    }
+}
+
+private struct AccountSettings: View {
+    let accounts: AccountsModel
+    @ObservedObject var list: AccountList
+    /// The email typed into the login page, offered for a new account.
+    let email: String
+    @State private var editing: AccountSheet.Target?
+    @State private var removing: Account?
+
+    var body: some View {
+        Form {
+            Section {
+                if list.here.isEmpty {
+                    Text("還沒有帳號。新增帳號後，就能在登入區切換，也能儲存密碼。")
+                        .foregroundStyle(.secondary)
+                }
+                // A plain row: inside LabeledContent both buttons act as one, and 移除 ran 編輯.
+                ForEach(list.here) { account in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(account.label)
+                            Text("\(account.email) · \(account.savedPassword ? "已儲存密碼" : "未儲存密碼")")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("編輯…") { editing = .edit(account) }
+                            .accessibilityLabel("編輯 \(account.label)")
+                        Button("移除…") { removing = account }
+                            .accessibilityLabel("移除 \(account.label)")
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("台灣")
+                    Spacer()
+                    Button("新增帳號…") { editing = .add(email: list.selected == nil ? email : "") }
+                }
+            } footer: {
+                Footnote(text: "密碼存在這台 Mac 的鑰匙圈，Aetheryte 的設定裡只有名稱和電子郵件。")
+            }
+            if let failure = accounts.failure {
+                Section {
+                    Label(failure, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .sheet(item: $editing) { target in
+            AccountSheet(target: target) { name, email, remember, password in
+                accounts.failure = nil
+                Task { await accounts.save(id: target.id, name: name, email: email, remember: remember, password: password) }
+            }
+        }
+        .confirmationDialog(
+            "移除帳號？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            presenting: removing
+        ) { account in
+            Button("移除", role: .destructive) { Task { await accounts.remove(account.id) } }
+        } message: { account in
+            Text("「\(account.label)」和它儲存的密碼都會從這台 Mac 移除。")
+        }
+        .onAppear { takeAddRequest() }
+        .onChange(of: accounts.request) { takeAddRequest() }
+    }
+
+    private func takeAddRequest() {
+        guard accounts.request == .add else { return }
+        accounts.request = nil
+        editing = .add(email: list.selected == nil ? email : "")
+    }
+}
+
+/// 新增帳號 or 編輯帳號. An empty password keeps the saved one; 儲存密碼 off forgets it.
+private struct AccountSheet: View {
+    enum Target: Identifiable {
+        case add(email: String)
+        case edit(Account)
+
+        var id: String? { if case .edit(let account) = self { account.id } else { nil } }
+    }
+
+    let target: Target
+    let onSave: (String, String, Bool, String?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var email = ""
+    @State private var remember = true
+    @State private var password = ""
+
+    private var saved: Bool { if case .edit(let account) = target { account.savedPassword } else { false } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(target.id == nil ? "新增帳號" : "編輯帳號").font(.headline)
+            Form {
+                TextField("名稱（選填）", text: $name)
+                TextField("電子郵件", text: $email)
+                    .textContentType(.username)
+                Toggle("儲存密碼", isOn: $remember)
+                SecureField(saved ? "新密碼（留空表示不變更）" : "密碼", text: $password)
+                    .textContentType(.password)
+                    .disabled(!remember)
+            }
+            Text("密碼存在這台 Mac 的鑰匙圈，選這個帳號時自動填入。")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("取消", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button(target.id == nil ? "新增" : "儲存") {
+                    onSave(name, email, remember, password.isEmpty ? nil : password)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!email.contains("@"))
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+        .onAppear {
+            switch target {
+            case .add(let typed):
+                email = typed
+            case .edit(let account):
+                name = account.name
+                email = account.email
+                remember = account.savedPassword
+            }
+        }
     }
 }
 

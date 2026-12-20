@@ -370,3 +370,16 @@ enum JSON {
         return try? decoder.decode(type, from: Data(text.utf8))
     }
 }
+
+/// One region's profile, default settings and sync record folders, as the core places them.
+public struct RegionLayout: Equatable, Sendable {
+    public let profiles: URL
+    public let defaultUserDir: URL
+    public let syncState: URL
+
+    public init(profiles: URL, defaultUserDir: URL, syncState: URL) {
+        self.profiles = profiles
+        self.defaultUserDir = defaultUserDir
+        self.syncState = syncState
+    }
+}

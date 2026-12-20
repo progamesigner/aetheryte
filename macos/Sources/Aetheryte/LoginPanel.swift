@@ -5,6 +5,7 @@ import SwiftUI
 /// Account menu, login fields or progress, version line, then Launch and its ⋯ menu.
 struct LoginPanel: View {
     @ObservedObject var controller: LaunchController
+    @EnvironmentObject private var accounts: AccountsModel
     let hideLauncher: () -> Void
     @State private var webHeight: CGFloat = 118
     @State private var submitAttempt: Int?
@@ -12,7 +13,9 @@ struct LoginPanel: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            AccountMenu(email: controller.accountEmail)
+            AccountMenu(
+                email: controller.accountEmail, accounts: accounts, list: accounts.list,
+                enabled: controller.canChangeSettings)
             if case .conflict(let files, _) = controller.phase {
                 ConflictView(files: files) { controller.resolve($0) }
             } else {
@@ -69,7 +72,7 @@ struct LoginPanel: View {
             || controller.phase == .gameRunning(pid: nil)
         if let webRoot = Bundle.main.resourceURL?.appendingPathComponent("web") {
             LoginWebView(
-                controller: controller, webRoot: webRoot, locked: controller.fieldsLocked,
+                controller: controller, accounts: accounts, webRoot: webRoot, locked: controller.fieldsLocked,
                 submitAttempt: submitAttempt, height: $webHeight, onSubmitIntent: launch)
                 .frame(height: visible ? webHeight : 0)
                 // The page pads 3 px for the focus ring; this lines its fields up with the panel.
@@ -184,20 +187,37 @@ private struct PanelButton: ViewModifier {
     }
 }
 
-/// A single account for now; managing several arrives with saved accounts.
+/// The picked account, else the email typed into the page; the menu switches and manages them.
 private struct AccountMenu: View {
     let email: String
+    let accounts: AccountsModel
+    @ObservedObject var list: AccountList
+    let enabled: Bool
+    @Environment(\.openSettings) private var openSettings
+
+    private var label: String { list.selected?.label ?? email }
 
     var body: some View {
         Menu {
-            Toggle(email.isEmpty ? "目前的帳號" : email, isOn: .constant(true))
-            Divider()
-            Button("管理帳號…") {}.disabled(true)
+            ForEach(list.here) { account in
+                Toggle(account.label, isOn: Binding(
+                    get: { list.selectedID == account.id },
+                    set: { if $0 { accounts.pick(account.id) } }))
+            }
+            if !list.here.isEmpty { Divider() }
+            Button("新增帳號…") {
+                accounts.request = .add
+                openSettings()
+            }
+            Button("管理帳號…") {
+                accounts.request = .manage
+                openSettings()
+            }
         } label: {
             HStack(spacing: 10) {
                 ZStack {
                     Circle().fill(Theme.avatar)
-                    if let initial = email.first {
+                    if let initial = label.first {
                         Text(String(initial).uppercased()).font(.system(size: 13, weight: .semibold))
                     } else {
                         Image(systemName: "person.fill").font(.system(size: 14))
@@ -206,7 +226,7 @@ private struct AccountMenu: View {
                 .foregroundStyle(.white)
                 .frame(width: 34, height: 34)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(email.isEmpty ? "尚未輸入帳號" : email)
+                    Text(label.isEmpty ? "尚未輸入帳號" : label)
                         .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -216,11 +236,15 @@ private struct AccountMenu: View {
                 Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
             }
             .contentShape(Rectangle())
+            // One element: otherwise each part of the card becomes its own unnamed menu button.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("帳號")
+            .accessibilityValue(label.isEmpty ? "尚未輸入帳號" : label)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .accessibilityLabel("帳號")
+        .disabled(!enabled)
     }
 }
 

@@ -2,6 +2,7 @@ import Foundation
 
 /// Where the launcher keeps its settings; tests pass one that never touches the disk.
 public protocol SettingsStore {
+    func object(forKey key: String) -> Any?
     func string(forKey key: String) -> String?
     func set(_ value: Any?, forKey key: String)
 }
@@ -96,7 +97,7 @@ public final class LaunchController: ObservableObject {
             if isPreLaunchSyncState { syncFolderChanged() }
         }
     }
-    /// Where the game keeps its settings when no profile is selected; empty is `dataDir/ffxivConfig`.
+    /// Where the game keeps its settings when no profile is selected; empty is the region's folder.
     /// Changing it moves nothing.
     @Published private var storedDefaultUserDir: String
     public var defaultUserDir: String {
@@ -114,7 +115,7 @@ public final class LaunchController: ObservableObject {
         set {
             guard newValue != storedArch, settingsWritable else { return }
             storedArch = newValue
-            defaults.set(newValue.rawValue, forKey: Self.archKey)
+            appDefaults.set(newValue.rawValue, forKey: Self.archKey)
             if started { restart() }
         }
     }
@@ -136,8 +137,10 @@ public final class LaunchController: ObservableObject {
 
     private let core: CoreAPI
     private let defaults: SettingsStore
+    /// Launcher-wide settings: the Wine runtime is shared by every region.
+    private let appDefaults: SettingsStore
     private let dataDir: URL
-    private let profilesDir: URL
+    private let layout: RegionLayout
     private let machine: String
     private var arguments: [String] = []
     /// Set when a push after the game failed, so retrying pushes instead of preparing again.
@@ -149,19 +152,20 @@ public final class LaunchController: ObservableObject {
     private static let defaultUserDirKey = "defaultUserDir"
 
     public init(
-        core: CoreAPI, defaults: SettingsStore = UserDefaults.standard, dataDir: URL, profilesDir: URL,
-        machine: String = "Mac"
+        core: CoreAPI, defaults: SettingsStore = UserDefaults.standard, appDefaults: SettingsStore? = nil,
+        dataDir: URL, layout: RegionLayout, machine: String = "Mac"
     ) {
         self.core = core
         self.defaults = defaults
+        self.appDefaults = appDefaults ?? defaults
         self.dataDir = dataDir
-        self.profilesDir = profilesDir
+        self.layout = layout
         self.machine = machine
         storedGameDir = defaults.string(forKey: Self.gameDirKey) ?? core.defaultGameDir() ?? ""
         storedSyncDir = defaults.string(forKey: Self.syncDirKey) ?? ""
         storedProfile = defaults.string(forKey: Self.profileKey) ?? ""
         storedDefaultUserDir = defaults.string(forKey: Self.defaultUserDirKey) ?? ""
-        storedArch = defaults.string(forKey: Self.archKey).flatMap(MacArch.init(rawValue:)) ?? .x86_64Rosetta
+        storedArch = self.appDefaults.string(forKey: Self.archKey).flatMap(MacArch.init(rawValue:)) ?? .x86_64Rosetta
     }
 
     public var gameExecutable: URL {
@@ -175,7 +179,7 @@ public final class LaunchController: ObservableObject {
     }
 
     /// The default settings folder when `defaultUserDir` is empty.
-    public var standardUserFolder: URL { dataDir.appendingPathComponent("ffxivConfig") }
+    public var standardUserFolder: URL { layout.defaultUserDir }
 
     public var defaultUserFolder: URL {
         storedDefaultUserDir.isEmpty ? standardUserFolder : URL(fileURLWithPath: storedDefaultUserDir)
@@ -185,13 +189,13 @@ public final class LaunchController: ObservableObject {
     /// the profile's folder, else the default folder. The core creates it when the game starts.
     public var gameSettingsFolder: URL {
         guard let profile else { return defaultUserFolder }
-        return profilesDir.appendingPathComponent(profile).appendingPathComponent("ffxivConfig")
+        return layout.profiles.appendingPathComponent(profile).appendingPathComponent("ffxivConfig")
     }
 
     /// The folders under the profiles folder, sorted; `default` is the sync name of 預設, not a profile.
     public func profiles() -> [String] {
         let entries = (try? FileManager.default.contentsOfDirectory(
-            at: profilesDir, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? []
+            at: layout.profiles, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? []
         return entries
             .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
             .map(\.lastPathComponent)
@@ -212,7 +216,7 @@ public final class LaunchController: ObservableObject {
         }
         do {
             try FileManager.default.createDirectory(
-                at: profilesDir.appendingPathComponent(name).appendingPathComponent("ffxivConfig"),
+                at: layout.profiles.appendingPathComponent(name).appendingPathComponent("ffxivConfig"),
                 withIntermediateDirectories: true)
         } catch {
             return "無法建立設定檔：\(error.localizedDescription)"
@@ -394,7 +398,7 @@ public final class LaunchController: ObservableObject {
             userPath: gameSettingsFolder.path,
             store: syncDir,
             profile: name,
-            stateFile: dataDir.appendingPathComponent("sync/\(name).json").path,
+            stateFile: layout.syncState.appendingPathComponent("\(name).json").path,
             machine: machine)
     }
 

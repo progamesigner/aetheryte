@@ -203,6 +203,7 @@ extension CallResult {
 /// Keeps settings in memory so test runs leave no preference files behind.
 final class MemorySettings: SettingsStore {
     private var values: [String: Any] = [:]
+    func object(forKey key: String) -> Any? { values[key] }
     func string(forKey key: String) -> String? { values[key] as? String }
     func set(_ value: Any?, forKey key: String) { values[key] = value }
 }
@@ -212,6 +213,14 @@ final class LaunchControllerTests: XCTestCase {
     private var finished = 0
     private var attention: [String] = []
 
+    /// The folders tests expect: the profiles folder they choose, the rest under the data folder.
+    static func layout(profiles: URL) -> RegionLayout {
+        RegionLayout(
+            profiles: profiles,
+            defaultUserDir: URL(fileURLWithPath: "/tmp/aetheryte-data/ffxivConfig"),
+            syncState: URL(fileURLWithPath: "/tmp/aetheryte-data/sync"))
+    }
+
     private func makeController(
         _ core: FakeCore, gameDir: String, syncDir: String = "", defaults: MemorySettings = MemorySettings(),
         profilesDir: URL = URL(fileURLWithPath: "/tmp/profiles")
@@ -220,7 +229,7 @@ final class LaunchControllerTests: XCTestCase {
         let controller = LaunchController(
             core: core, defaults: defaults,
             dataDir: URL(fileURLWithPath: "/tmp/aetheryte-data"),
-            profilesDir: profilesDir)
+            layout: Self.layout(profiles: profilesDir))
         controller.gameDir = gameDir
         // The fake game exits at once; tests of that check set the real minimum themselves.
         controller.minimumGameRun = 0
@@ -364,7 +373,7 @@ final class LaunchControllerTests: XCTestCase {
             LaunchController(
                 core: core, defaults: defaults,
                 dataDir: URL(fileURLWithPath: "/tmp/aetheryte-data"),
-                profilesDir: URL(fileURLWithPath: "/tmp/profiles"))
+                layout: Self.layout(profiles: URL(fileURLWithPath: "/tmp/profiles")))
         }
         XCTAssertEqual(make().gameDir, core.defaultDir)
         defaults.set("/Games/FFXIV", forKey: "gameDir")

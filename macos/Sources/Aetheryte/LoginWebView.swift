@@ -14,6 +14,7 @@ enum LoginPage {
 /// The three login fields; the native panel owns the button, status line and account menu.
 struct LoginWebView: NSViewRepresentable {
     let controller: LaunchController
+    let accounts: AccountsModel
     let webRoot: URL
     /// Locks the fields while logging in, playing or preparing.
     let locked: Bool
@@ -23,7 +24,7 @@ struct LoginWebView: NSViewRepresentable {
     /// Enter in a field: the page asks the host to press Launch.
     let onSubmitIntent: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(controller: controller) }
+    func makeCoordinator() -> Coordinator { Coordinator(controller: controller, accounts: accounts) }
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -71,10 +72,11 @@ struct LoginWebView: NSViewRepresentable {
         private let bridge: LoginBridge
         private var finishedRuns: AnyCancellable?
 
-        init(controller: LaunchController) {
+        init(controller: LaunchController, accounts: AccountsModel) {
             self.controller = controller
             bridge = LoginBridge(controller: controller)
             super.init()
+            bridge.accounts = accounts
             bridge.send = { [weak self] in self?.send($0) }
             bridge.onReady = { [weak self] in
                 guard let self else { return }

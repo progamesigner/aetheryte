@@ -1,0 +1,140 @@
+import XCTest
+
+@testable import AetheryteKit
+
+/// Remembers passwords in memory; `failing` makes every call fail with that kind.
+final class FakeSecrets: SecretAPI, @unchecked Sendable {
+    private let lock = NSLock()
+    private var passwords: [String: String] = [:]
+    var failing: String?
+
+    func password(account: String) -> Result<String?, SecretFailure> {
+        lock.withLock { failing.map { .failure(SecretFailure(kind: $0)) } ?? .success(passwords[account]) }
+    }
+
+    func setPassword(account: String, _ password: String) -> Result<Void, SecretFailure> {
+        lock.withLock {
+            if let failing { return .failure(SecretFailure(kind: failing)) }
+            passwords[account] = password
+            return .success(())
+        }
+    }
+
+    func deletePassword(account: String) -> Result<Void, SecretFailure> {
+        lock.withLock {
+            if let failing { return .failure(SecretFailure(kind: failing)) }
+            passwords[account] = nil
+            return .success(())
+        }
+    }
+
+    var stored: [String: String] { lock.withLock { passwords } }
+}
+
+@MainActor
+final class AccountsTests: XCTestCase {
+    func testMovesPre040SettingsUnderTaiwanOnce() {
+        let root = MemorySettings()
+        root.set("/Game", forKey: "gameDir")
+        root.set("main", forKey: "profile")
+        root.set("dark", forKey: "theme")
+        RegionSettings.moveLegacy(root)
+
+        let taiwan = RegionSettings(root: root, region: RegionSettings.taiwan)
+        XCTAssertEqual(taiwan.string(forKey: "gameDir"), "/Game")
+        XCTAssertEqual(taiwan.string(forKey: "profile"), "main")
+        XCTAssertNil(root.string(forKey: "gameDir"))
+        XCTAssertEqual(root.string(forKey: "theme"), "dark")
+
+        // Something written at the top again later never overrides Taiwan's own settings.
+        root.set("/Other", forKey: "gameDir")
+        RegionSettings.moveLegacy(root)
+        XCTAssertEqual(taiwan.string(forKey: "gameDir"), "/Game")
+    }
+
+    func testTheWineArchitectureStaysLauncherWide() {
+        let root = MemorySettings()
+        root.set("arm64_fex", forKey: "wineArch")
+        root.set("/Game", forKey: "gameDir")
+        RegionSettings.moveLegacy(root)
+        let controller = LaunchController(
+            core: FakeCore(), defaults: RegionSettings(root: root, region: "tw"), appDefaults: root,
+            dataDir: URL(fileURLWithPath: "/tmp/aetheryte-data"),
+            layout: LaunchControllerTests.layout(profiles: URL(fileURLWithPath: "/tmp/profiles")))
+        XCTAssertEqual(controller.arch, .arm64Fex)
+        XCTAssertEqual(controller.gameDir, "/Game")
+        controller.arch = .x86_64Rosetta
+        XCTAssertEqual(root.string(forKey: "wineArch"), MacArch.x86_64Rosetta.rawValue)
+    }
+
+    func testRegionsKeepTheirOwnSettings() {
+        let root = MemorySettings()
+        let taiwan = RegionSettings(root: root, region: "tw")
+        let global = RegionSettings(root: root, region: "global")
+        taiwan.set("a", forKey: "gameDir")
+        global.set("b", forKey: "gameDir")
+        taiwan.set(nil, forKey: "gameDir")
+        XCTAssertNil(taiwan.string(forKey: "gameDir"))
+        XCTAssertEqual(global.string(forKey: "gameDir"), "b")
+    }
+
+    func testAddsEditsPicksAndRemovesAccountsWithinTheRegion() {
+        let root = MemorySettings()
+        let list = AccountList(root: root, region: RegionSettings(root: root, region: "tw"), code: "tw")
+        let main = list.add(name: " 主帳號 ", email: "a@example.com ")
+        let alt = list.add(name: "", email: "b@example.com")
+        XCTAssertEqual(main.label, "主帳號")
+        XCTAssertEqual(list.selected?.label, "b@example.com")
+
+        list.edit(main.id, name: "", email: "new@example.com")
+        list.setSavedPassword(main.id, true)
+        XCTAssertEqual(
+            list.find(main.id),
+            Account(id: main.id, region: "tw", name: "", email: "new@example.com", savedPassword: true))
+        list.select(main.id)
+        XCTAssertEqual(list.selectedID, main.id)
+        list.select("missing")
+        XCTAssertEqual(list.selectedID, main.id)
+
+        var stored = root.object(forKey: "accounts") as! [[String: Any]]
+        stored.append(["id": "g", "region": "global", "email": "g@example.com"])
+        root.set(stored, forKey: "accounts")
+        let reloaded = AccountList(root: root, region: RegionSettings(root: root, region: "tw"), code: "tw")
+        XCTAssertEqual(reloaded.here.count, 2)
+
+        reloaded.remove(main.id)
+        XCTAssertNil(reloaded.selected)
+        XCTAssertEqual(reloaded.here.map(\.id), [alt.id])
+        XCTAssertEqual((root.object(forKey: "accounts") as! [[String: Any]]).count, 2)
+    }
+
+    func testSavingKeepsThePasswordInTheKeychainAndForgettingRemovesIt() async {
+        let root = MemorySettings()
+        let secrets = FakeSecrets()
+        let model = AccountsModel(
+            list: AccountList(root: root, region: RegionSettings(root: root, region: "tw"), code: "tw"),
+            secrets: secrets,
+            controller: LaunchController(
+                core: FakeCore(), defaults: MemorySettings(), dataDir: URL(fileURLWithPath: "/tmp/aetheryte-data"),
+                layout: LaunchControllerTests.layout(profiles: URL(fileURLWithPath: "/tmp/profiles"))))
+
+        await model.save(id: nil, name: "", email: "a@example.com", remember: true, password: "hunter2")
+        let id = model.list.here[0].id
+        XCTAssertEqual(secrets.stored, [id: "hunter2"])
+        XCTAssertTrue(model.list.here[0].savedPassword)
+        XCTAssertFalse(String(describing: root.object(forKey: "accounts")).contains("hunter2"))
+
+        // No new password keeps the saved one.
+        await model.save(id: id, name: "主帳號", email: "a@example.com", remember: true, password: nil)
+        XCTAssertEqual(secrets.stored, [id: "hunter2"])
+
+        await model.save(id: id, name: "主帳號", email: "a@example.com", remember: false, password: nil)
+        XCTAssertEqual(secrets.stored, [:])
+        XCTAssertFalse(model.list.here[0].savedPassword)
+
+        secrets.failing = "unavailable"
+        await model.save(id: id, name: "主帳號", email: "a@example.com", remember: true, password: "x")
+        XCTAssertFalse(model.list.here[0].savedPassword)
+        XCTAssertEqual(model.failure, "找不到鑰匙圈，無法讀取或儲存密碼。")
+    }
+}

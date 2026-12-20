@@ -8,6 +8,7 @@ struct AetheryteApp: App {
     @StateObject private var controller: LaunchController
     @StateObject private var feeds: FeedsModel
     @StateObject private var updates: UpdateModel
+    @StateObject private var accounts: AccountsModel
     @StateObject private var session = SessionWindow()
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
@@ -27,11 +28,22 @@ struct AetheryteApp: App {
             cache: caches.appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.progamesigner.Aetheryte"),
             currentVersion: CoreBridge.version)
         AppDelegate.willTerminate = { updates.installOnQuit() }
+        let dataDir = support.appendingPathComponent("Aetheryte")
+        let defaults = UserDefaults.standard
+        RegionSettings.moveLegacy(defaults)
+        let region = RegionSettings(root: defaults, region: RegionSettings.taiwan)
+        guard let layout = CoreBridge.regionLayout(home: home.appendingPathComponent(".aetheryte"), data: dataDir)
+        else { fatalError("the core did not place the region folders") }
         let controller = LaunchController(
             core: core,
-            dataDir: support.appendingPathComponent("Aetheryte"),
-            profilesDir: home.appendingPathComponent(".aetheryte/profiles"),
+            defaults: region,
+            appDefaults: defaults,
+            dataDir: dataDir,
+            layout: layout,
             machine: Host.current().localizedName ?? ProcessInfo.processInfo.hostName)
+        let accounts = AccountsModel(
+            list: AccountList(root: defaults, region: region, code: RegionSettings.taiwan),
+            secrets: core, controller: controller)
         let session = SessionWindow()
         controller.onFinished = { NSApp.terminate(nil) }
         AppDelegate.gameSessionActive = { controller.gameSessionActive }
@@ -44,6 +56,7 @@ struct AetheryteApp: App {
         _controller = StateObject(wrappedValue: controller)
         _feeds = StateObject(wrappedValue: FeedsModel(core: core))
         _updates = StateObject(wrappedValue: updates)
+        _accounts = StateObject(wrappedValue: accounts)
         _session = StateObject(wrappedValue: session)
     }
 
@@ -80,6 +93,7 @@ struct AetheryteApp: App {
     var body: some Scene {
         Window("Aetheryte", id: "main") {
             MainView(controller: controller, feeds: feeds, updates: updates) { session.hide() }
+                .environmentObject(accounts)
                 .frame(minWidth: 960, minHeight: 760)
                 .background(WindowReader { window in
                     session.window = window
@@ -95,6 +109,7 @@ struct AetheryteApp: App {
 
         Settings {
             SettingsView(controller: controller, updates: updates)
+                .environmentObject(accounts)
         }
 
         // Always inserted: SwiftUI saved an item it removed at launch as hidden by the user.
