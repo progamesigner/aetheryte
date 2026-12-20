@@ -1,9 +1,10 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace Aetheryte.Windows;
 
-/// <summary>A saved game account; its password, if saved, is in the Credential Manager.</summary>
-internal sealed record Account(string Id, string Region, string Name, string Email, bool SavedPassword)
+/// <summary>A saved game account; its password and one-time password key, if saved, are in the Credential Manager.</summary>
+internal sealed record Account(string Id, string Region, string Name, string Email, bool SavedPassword, bool SavedTotp = false)
 {
     /// <summary>What the account menu shows: the name, else the email.</summary>
     public string Label => string.IsNullOrWhiteSpace(Name) ? Email : Name;
@@ -22,9 +23,12 @@ internal sealed class AccountList(ISettingsStore root, ISettingsStore region, st
         .OfType<JsonObject>()
         .Select(o => new Account(
             Text(o, "id"), Text(o, "region"), Text(o, "name"), Text(o, "email"),
-            o["savedPassword"] is JsonValue v && v.TryGetValue<bool>(out var saved) && saved))
+            Flag(o, "savedPassword"), Flag(o, "savedTotp")))
         .Where(a => a.Id.Length > 0)
         .ToList();
+
+    private static bool Flag(JsonObject o, string key) =>
+        o[key] is JsonValue v && v.TryGetValue<bool>(out var on) && on;
 
     private static string Text(JsonObject o, string key) =>
         o[key] is JsonValue v && v.TryGetValue<string>(out var text) ? text : "";
@@ -36,6 +40,7 @@ internal sealed class AccountList(ISettingsStore root, ISettingsStore region, st
         ["name"] = a.Name,
         ["email"] = a.Email,
         ["savedPassword"] = a.SavedPassword,
+        ["savedTotp"] = a.SavedTotp,
     })]));
 
     /// <summary>This region's accounts, in the order they were added.</summary>
@@ -64,6 +69,8 @@ internal sealed class AccountList(ISettingsStore root, ISettingsStore region, st
 
     public bool SetSavedPassword(string id, bool saved) => Update(id, a => a with { SavedPassword = saved });
 
+    public bool SetSavedTotp(string id, bool saved) => Update(id, a => a with { SavedTotp = saved });
+
     private bool Update(string id, Func<Account, Account> change)
     {
         var all = All();
@@ -80,5 +87,29 @@ internal sealed class AccountList(ISettingsStore root, ISettingsStore region, st
         if (all.RemoveAll(a => a.Id == id && a.Region == regionCode) == 0 || !Save(all)) return false;
         if (region.GetString(SelectedKey) == id) region.SetString(SelectedKey, null);
         return true;
+    }
+}
+
+/// <summary>A one-time password from the core and when it expires, in Unix milliseconds.</summary>
+internal sealed record OneTimeCode(string Code, long ExpiresAt)
+{
+    /// <summary>Spaced as authenticators show it, to compare at a glance.</summary>
+    public string Spaced => Code.Length == 6 ? $"{Code[..3]} {Code[3..]}" : Code;
+
+    /// <summary>Only before a login is sent may the page want a fresh code.</summary>
+    public static bool Wanted(LaunchPhase phase) =>
+        phase is not (LaunchPhase.LoggingIn or LaunchPhase.GameRunning or LaunchPhase.Conflict);
+
+    /// <summary>A <c>code</c> or <c>preview</c> reply: (ok, the code or null, the failure kind).</summary>
+    public static (bool Ok, OneTimeCode? Code, string? Kind) Parse(string replyJson)
+    {
+        using var doc = JsonDocument.Parse(replyJson);
+        var root = doc.RootElement;
+        if (!Json.IsOk(root)) return (false, null, Json.String(root, "kind"));
+        if (!root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object)
+            return (true, null, null);
+        return Json.String(result, "code") is { } code
+            ? (true, new OneTimeCode(code, Json.Long(result, "expiresAt")), null)
+            : (false, null, "failed");
     }
 }

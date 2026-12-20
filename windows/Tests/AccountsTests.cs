@@ -70,6 +70,40 @@ public sealed class AccountsTests
     }
 
     [Fact]
+    public void KeepsWhetherAOneTimePasswordKeyIsSaved()
+    {
+        var root = new MemorySettings();
+        var list = new AccountList(root, new RegionSettings(root, "tw"), "tw");
+        var main = list.Add("", "a@example.com")!;
+        Assert.False(main.SavedTotp);
+        Assert.True(list.SetSavedTotp(main.Id, true));
+        Assert.True(list.Find(main.Id)!.SavedTotp);
+        Assert.False(list.Find(main.Id)!.SavedPassword);
+        Assert.Contains("\"savedTotp\":true", root.GetNode("accounts")!.ToJsonString());
+    }
+
+    [Fact]
+    public void ReadsCodesAndFailuresFromTheCore()
+    {
+        Assert.Equal((true, new OneTimeCode("012345", 90000), (string?)null),
+            OneTimeCode.Parse("""{"ok":true,"result":{"code":"012345","expiresAt":90000}}"""));
+        Assert.Equal((true, (OneTimeCode?)null, (string?)null), OneTimeCode.Parse("""{"ok":true,"result":null}"""));
+        Assert.Equal((false, (OneTimeCode?)null, "invalid"),
+            OneTimeCode.Parse("""{"ok":false,"error":"x","kind":"invalid"}"""));
+        Assert.Equal("012 345", new OneTimeCode("012345", 0).Spaced);
+    }
+
+    [Fact]
+    public void CodesStopOnceALoginIsSent()
+    {
+        foreach (var phase in Enum.GetValues<LaunchPhase>())
+        {
+            var sent = phase is LaunchPhase.LoggingIn or LaunchPhase.GameRunning or LaunchPhase.Conflict;
+            Assert.Equal(!sent, OneTimeCode.Wanted(phase));
+        }
+    }
+
+    [Fact]
     public void AFailedSaveAddsNothing()
     {
         var root = new MemorySettings { FailWrites = true };

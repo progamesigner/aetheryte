@@ -318,6 +318,8 @@ public sealed partial class MainWindow : Window
             StopPlayTimer();
             ResetPage();
         }
+        // After a failed login the code sent is used up; the next try needs the next one.
+        if (!OneTimeCode.Wanted(from) && OneTimeCode.Wanted(to)) FillTotp();
     }
 
     private void ShowProgress(string message, bool spinner)
