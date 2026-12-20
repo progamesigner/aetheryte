@@ -514,27 +514,26 @@ pub fn tray_menu(phase: Phase, after_game: bool, window_visible: bool) -> Vec<Tr
         .collect()
 }
 
+/// What a toast says when the keyring failed, by the core's error kind.
+pub fn keyring_error(kind: &str) -> &'static str {
+    match kind {
+        "unavailable" => "找不到系統的鑰匙圈，無法讀取或儲存密碼",
+        _ => "無法存取系統鑰匙圈裡的密碼",
+    }
+}
+
 /// The default folder's sync key, and a name no profile may take.
 pub const DEFAULT_KEY: &str = "default";
 
-/// Where the default settings live when the user has not chosen a folder.
-pub fn default_user_folder(data: &std::path::Path) -> std::path::PathBuf {
-    data.join("ffxivConfig")
-}
-
 /// The game's UserPath: the profile's ffxivConfig, else the default settings folder.
 pub fn user_folder(
-    home: &std::path::Path,
-    data: &std::path::Path,
+    layout: &aetheryte_core::layout::RegionLayout,
     profile: Option<&str>,
     default_dir: &str,
 ) -> std::path::PathBuf {
     match profile {
-        Some(profile) => home
-            .join(".aetheryte/profiles")
-            .join(profile)
-            .join("ffxivConfig"),
-        None if default_dir.is_empty() => default_user_folder(data),
+        Some(profile) => layout.profiles.join(profile).join("ffxivConfig"),
+        None if default_dir.is_empty() => layout.default_user_dir.clone(),
         None => default_dir.into(),
     }
 }
@@ -550,7 +549,7 @@ pub fn sync_caption(profile: Option<&str>) -> String {
     }
 }
 
-/// Folder names under ~/.aetheryte/profiles that work as profiles, sorted; "default" is reserved.
+/// Folder names under the region's profiles folder that work as profiles, sorted; "default" is reserved.
 pub fn listed_profiles(names: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut names: Vec<String> = names
         .into_iter()
@@ -1246,23 +1245,20 @@ mod tests {
     #[test]
     fn the_game_always_gets_a_user_folder() {
         use std::path::Path;
-        let home = Path::new("/home/u");
-        let data = Path::new("/home/u/.local/share/aetheryte");
+        let layout = aetheryte_core::layout::RegionLayout {
+            profiles: "/home/u/.aetheryte/tw/profiles".into(),
+            default_user_dir: "/data/tw/ffxivConfig".into(),
+            sync_state: "/data/tw/sync".into(),
+        };
+        let main = Path::new("/home/u/.aetheryte/tw/profiles/main/ffxivConfig");
+        assert_eq!(user_folder(&layout, Some("main"), ""), main);
+        // No profile: the chosen default folder, else the region's.
+        assert_eq!(user_folder(&layout, None, ""), layout.default_user_dir);
         assert_eq!(
-            user_folder(home, data, Some("main"), ""),
-            home.join(".aetheryte/profiles/main/ffxivConfig")
-        );
-        // No profile: the chosen default folder, else the one in the app data.
-        assert_eq!(user_folder(home, data, None, ""), data.join("ffxivConfig"));
-        assert_eq!(default_user_folder(data), data.join("ffxivConfig"));
-        assert_eq!(
-            user_folder(home, data, None, "/mnt/cfg"),
+            user_folder(&layout, None, "/mnt/cfg"),
             Path::new("/mnt/cfg")
         );
-        assert_eq!(
-            user_folder(home, data, Some("main"), "/mnt/cfg"),
-            home.join(".aetheryte/profiles/main/ffxivConfig")
-        );
+        assert_eq!(user_folder(&layout, Some("main"), "/mnt/cfg"), main);
     }
 
     #[test]

@@ -5,22 +5,24 @@ use std::time::{Duration, Instant};
 use aetheryte_core::auth::{self, LoginCredentials, LoginSession};
 use aetheryte_core::feeds::{self, News, NewsCategory, World};
 use aetheryte_core::launch::{self, LaunchSpec};
+use aetheryte_core::layout::{self, RegionLayout};
 use aetheryte_core::machine::StateMachine;
 use aetheryte_core::patch::{self, CheckResult, InstallState, PatchProgress, PatchRequest};
 use aetheryte_core::protocol::{ErrorKind, Intent};
 use aetheryte_core::proton::{self, ProtonLayout};
 use aetheryte_core::region::Region;
 use aetheryte_core::runtime::Runtime;
+use aetheryte_core::secrets::{self, SecretKind};
 use aetheryte_core::sync::{self, Side, SyncOutcome, SyncSpec};
 use aetheryte_core::update::{self, Available};
 use relm4::MessageBroker;
 use relm4::adw::{self, prelude::*};
 use relm4::gtk::{self, gdk, gio, glib};
 use relm4::prelude::*;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use webkit6::prelude::*;
 
+use crate::config::{Account, Config};
 use crate::logic::{self, PageMessage, Phase, Retry};
 use crate::ui::{self, Widgets};
 
@@ -32,21 +34,6 @@ const SUBMIT_TIMEOUT: Duration = Duration::from_secs(20);
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(120);
 const BANNER_INTERVAL: u32 = 6;
 static BROKER: MessageBroker<Msg> = MessageBroker::new();
-
-#[derive(Default, Deserialize, Serialize)]
-#[serde(default)]
-struct Config {
-    game_dir: String,
-    sync_dir: String,
-    /// The settings folder used without a profile; empty is logic::default_user_folder.
-    #[serde(rename = "defaultUserDir")]
-    default_user_dir: String,
-    /// The saved profile; empty is 預設. A link or --profile overrides it for one run.
-    profile: String,
-    /// The last update check that read a verified manifest, in ISO 8601 UTC.
-    #[serde(rename = "lastUpdateCheck")]
-    last_update_check: String,
-}
 
 /// The folders the settings pick with a file chooser.
 #[derive(Clone, Copy)]
@@ -118,6 +105,19 @@ pub enum Msg {
     /// 結束 from the tray; the close button sends Close, which quits the same way.
     Quit,
     WindowVisible(bool),
+    /// An account id from the account menu.
+    PickAccount(String),
+    NewAccount,
+    ManageAccounts,
+    ShowAccountsPage,
+    EditAccount(String),
+    SaveAccount(AccountForm),
+    AskRemoveAccount(String),
+    RemoveAccount(String),
+    /// The account and its password as read from the keyring; None when none is saved.
+    SecretRead(String, Result<Option<String>, &'static str>),
+    /// The account and whether its password is now saved.
+    SecretStored(String, Result<bool, &'static str>),
     /// A check's answer: a newer release or none, else the core's failure kind.
     UpdateChecked(Result<Option<Box<Available>>, &'static str>),
     CheckUpdate,
@@ -188,14 +188,38 @@ impl std::fmt::Debug for Msg {
             Self::TrayToggle => "TrayToggle",
             Self::Quit => "Quit",
             Self::WindowVisible(_) => "WindowVisible",
+            Self::PickAccount(_) => "PickAccount",
+            Self::NewAccount => "NewAccount",
+            Self::ManageAccounts => "ManageAccounts",
+            Self::ShowAccountsPage => "ShowAccountsPage",
+            Self::EditAccount(_) => "EditAccount",
+            Self::SaveAccount(_) => "SaveAccount",
+            Self::AskRemoveAccount(_) => "AskRemoveAccount",
+            Self::RemoveAccount(_) => "RemoveAccount",
+            Self::SecretRead(..) => "SecretRead",
+            Self::SecretStored(..) => "SecretStored",
         })
     }
+}
+
+/// What the account dialog submits; the password is only ever held in memory.
+pub struct AccountForm {
+    /// None adds a new account.
+    pub id: Option<String>,
+    pub name: String,
+    pub email: String,
+    /// 儲存密碼: off forgets a saved password.
+    pub remember: bool,
+    /// A newly typed password; None keeps the saved one.
+    pub password: Option<String>,
 }
 
 pub struct App {
     machine: StateMachine,
     config: Config,
     data: PathBuf,
+    /// This region's profile, default settings and sync record folders.
+    layout: RegionLayout,
     phase: Phase,
     after_game: bool,
     game_error: Option<String>,
@@ -262,13 +286,12 @@ impl Component for App {
 
     fn init(_: (), root: Self::Root, sender: ComponentSender<Self>) -> ComponentParts<Self> {
         let data = glib::user_data_dir().join("aetheryte");
-        let mut config: Config = std::fs::read(data.join("config.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        if config.game_dir.is_empty() {
+        let mut config = Config::load(std::fs::read(data.join("config.json")).ok().as_deref());
+        let layout =
+            layout::region_layout(Region::Taiwan, &glib::home_dir().join(".aetheryte"), &data);
+        if config.here().game_dir.is_empty() {
             // Suggested only; it is saved once the user picks a folder.
-            config.game_dir = Region::Taiwan
+            config.here_mut().game_dir = Region::Taiwan
                 .default_install_dir()
                 .map(|dir| dir.to_string_lossy().into_owned())
                 .unwrap_or_default();
@@ -312,6 +335,7 @@ impl Component for App {
             machine: StateMachine::new(),
             config,
             data,
+            layout,
             phase: Phase::Idle,
             after_game: false,
             game_error: None,
@@ -347,6 +371,7 @@ impl Component for App {
             update_failure: None,
             update_attempt: None,
         };
+        model.show_account(&widgets);
         ComponentParts { model, widgets }
     }
 
@@ -426,11 +451,12 @@ impl Component for App {
             Msg::Patched(result) => match result {
                 Ok(()) => {
                     self.machine.dispatch(Intent::PatchFinished);
-                    self.game_version =
-                        patch::version::InstalledVersions::read(Path::new(&self.config.game_dir))
-                            .ok()
-                            .and_then(|installed| installed.game)
-                            .map(|v| v.to_string());
+                    self.game_version = patch::version::InstalledVersions::read(Path::new(
+                        &self.config.here().game_dir,
+                    ))
+                    .ok()
+                    .and_then(|installed| installed.game)
+                    .map(|v| v.to_string());
                     self.patch_target = None;
                     let toast = match (&self.game_version, self.installing) {
                         (_, true) => "遊戲已安裝完成".to_owned(),
@@ -478,7 +504,7 @@ impl Component for App {
                     });
                     let spec = LaunchSpec {
                         region: Region::Taiwan,
-                        game_dir: self.config.game_dir.clone().into(),
+                        game_dir: self.config.here().game_dir.clone().into(),
                         user_path: Some(self.user_path()),
                         session_id: session.session_id,
                         runtime: Runtime::Proton,
@@ -531,6 +557,8 @@ impl Component for App {
                 }
                 let seconds = self.started.take().map_or(0, |at| at.elapsed().as_secs());
                 post(&widgets.web, json!({ "type": "reset" }));
+                // The reset clears the password; a saved one goes back in for the next launch.
+                self.fill_password(&sender);
                 self.page_lock.page_unlocked();
                 self.after_game = true;
                 match result {
@@ -792,7 +820,7 @@ impl Component for App {
                 }
             }
             Msg::OpenGameDir => {
-                self.open_folder(widgets, root, PathBuf::from(&self.config.game_dir))
+                self.open_folder(widgets, root, PathBuf::from(&self.config.here().game_dir))
             }
             Msg::OpenGameSettings => {
                 let folder = self.user_path();
@@ -820,14 +848,15 @@ impl Component for App {
                 prefs.dialog.present(Some(root));
                 widgets.prefs = Some(prefs);
                 self.refresh_prefs(widgets);
+                self.refresh_accounts(widgets, &sender);
             }
             Msg::PreferencesClosed => widgets.prefs = None,
             Msg::Shortcuts => ui::shortcuts().present(Some(root)),
             Msg::About => ui::about().present(Some(root)),
             Msg::PickFolder(folder) => {
                 let (title, current) = match folder {
-                    Folder::Game => ("選擇遊戲資料夾", self.config.game_dir.clone()),
-                    Folder::Sync => ("選擇同步資料夾", self.config.sync_dir.clone()),
+                    Folder::Game => ("選擇遊戲資料夾", self.config.here().game_dir.clone()),
+                    Folder::Sync => ("選擇同步資料夾", self.config.here().sync_dir.clone()),
                     Folder::UserDefault => (
                         "選擇預設設定檔位置",
                         self.default_user_dir().to_string_lossy().into_owned(),
@@ -856,7 +885,7 @@ impl Component for App {
                 let data = &self.data;
                 if logic::change_or_restore(
                     &mut self.config,
-                    |c| &mut c.game_dir,
+                    |c| &mut c.here_mut().game_dir,
                     path,
                     |c| save(data, c, widgets),
                 ) {
@@ -873,7 +902,7 @@ impl Component for App {
                 let path = path.unwrap_or_default();
                 if logic::change_or_restore(
                     &mut self.config,
-                    |c| &mut c.sync_dir,
+                    |c| &mut c.here_mut().sync_dir,
                     path,
                     |c| save(data, c, widgets),
                 ) {
@@ -889,7 +918,7 @@ impl Component for App {
                 let data = &self.data;
                 if logic::change_or_restore(
                     &mut self.config,
-                    |c| &mut c.default_user_dir,
+                    |c| &mut c.here_mut().default_user_dir,
                     path.unwrap_or_default(),
                     |c| save(data, c, widgets),
                 ) {
@@ -901,12 +930,12 @@ impl Component for App {
                 // A link's profile rules this run; the picker is disabled then.
                 let allowed = self.can_change_settings()
                     && self.machine.active_profile().is_none()
-                    && profile != self.config.profile;
+                    && profile != self.config.here().profile;
                 let data = &self.data;
                 if allowed
                     && logic::change_or_restore(
                         &mut self.config,
-                        |c| &mut c.profile,
+                        |c| &mut c.here_mut().profile,
                         profile,
                         |c| save(data, c, widgets),
                     )
@@ -916,20 +945,137 @@ impl Component for App {
                 // Also puts the picker back when the change was refused.
                 self.refresh_prefs(widgets);
             }
+            Msg::PickAccount(id) => {
+                // The page may hold a login in progress; switching then would change it.
+                if self.can_change_settings()
+                    && self.config.here().account != id
+                    && self.config.account(&id).is_some()
+                {
+                    self.config.here_mut().account = id;
+                    save(&self.data, &self.config, widgets);
+                    self.refill(widgets, &sender);
+                }
+                self.show_account(widgets);
+            }
+            Msg::NewAccount => {
+                let email = if self.config.selected().is_some() {
+                    ""
+                } else {
+                    self.email.as_str()
+                };
+                let dialog = ui::account_dialog(sender.input_sender(), None, email);
+                match &widgets.prefs {
+                    Some(prefs) => dialog.present(Some(&prefs.dialog)),
+                    None => dialog.present(Some(root)),
+                }
+            }
+            Msg::ManageAccounts => {
+                if widgets.prefs.is_none() {
+                    sender.input(Msg::Preferences);
+                }
+                sender.input(Msg::ShowAccountsPage);
+            }
+            Msg::ShowAccountsPage => {
+                if let Some(prefs) = &widgets.prefs {
+                    prefs.dialog.set_visible_page(&prefs.accounts_page);
+                }
+            }
+            Msg::EditAccount(id) => {
+                if let (Some(account), Some(prefs)) = (self.config.account(&id), &widgets.prefs) {
+                    ui::account_dialog(sender.input_sender(), Some(account), "")
+                        .present(Some(&prefs.dialog));
+                }
+            }
+            Msg::SaveAccount(form) => {
+                let id = match &form.id {
+                    Some(id) if self.config.edit_account(id, &form.name, &form.email) => id.clone(),
+                    Some(_) => return,
+                    None => {
+                        let id = glib::uuid_string_random().to_string();
+                        self.config.add_account(id.clone(), &form.name, &form.email);
+                        id
+                    }
+                };
+                save(&self.data, &self.config, widgets);
+                self.show_account(widgets);
+                self.refresh_accounts(widgets, &sender);
+                let saved = self.config.account(&id).is_some_and(|a| a.saved_password);
+                let input = sender.input_sender().clone();
+                match (form.remember, form.password) {
+                    (true, Some(password)) => store_password(input, id, Some(password)),
+                    (false, _) if saved => store_password(input, id, None),
+                    // The keyring is unchanged; a picked account's page still shows the edit.
+                    _ if self.config.here().account == id => self.refill(widgets, &sender),
+                    _ => {}
+                }
+            }
+            Msg::AskRemoveAccount(id) => {
+                if let (Some(account), Some(prefs)) = (self.config.account(&id), &widgets.prefs) {
+                    ui::remove_account_dialog(sender.input_sender(), account)
+                        .present(Some(&prefs.dialog));
+                }
+            }
+            Msg::RemoveAccount(id) => {
+                let saved = self.config.account(&id).is_some_and(|a| a.saved_password);
+                self.config.remove_account(&id);
+                save(&self.data, &self.config, widgets);
+                self.show_account(widgets);
+                self.refresh_accounts(widgets, &sender);
+                if saved {
+                    store_password(sender.input_sender().clone(), id, None);
+                }
+            }
+            Msg::SecretRead(id, result) => match result {
+                // Only the picked account's password, and only into a page waiting for a login.
+                Ok(Some(password))
+                    if self.config.here().account == id
+                        && self.page_ready
+                        && self.phase == Phase::Ready =>
+                {
+                    if let Some(account) = self.config.selected() {
+                        post(
+                            &widgets.web,
+                            json!({ "type": "prefill", "email": account.email, "password": password }),
+                        );
+                    }
+                }
+                Ok(_) => {}
+                Err(kind) => widgets
+                    .toasts
+                    .add_toast(adw::Toast::new(logic::keyring_error(kind))),
+            },
+            Msg::SecretStored(id, result) => {
+                match result {
+                    Ok(saved) => {
+                        if let Some(account) = self.config.account_mut(&id) {
+                            account.saved_password = saved;
+                            save(&self.data, &self.config, widgets);
+                        }
+                    }
+                    Err(kind) => widgets
+                        .toasts
+                        .add_toast(adw::Toast::new(logic::keyring_error(kind))),
+                }
+                self.refresh_accounts(widgets, &sender);
+                if self.config.here().account == id {
+                    self.refill(widgets, &sender);
+                }
+            }
             Msg::NewProfile => {
                 if let Some(prefs) = &widgets.prefs {
-                    ui::new_profile(sender.input_sender(), profile_names())
+                    ui::new_profile(sender.input_sender(), profile_names(&self.layout.profiles))
                         .present(Some(&prefs.dialog));
                 }
             }
             Msg::CreateProfile(name) => {
                 if !self.can_change_settings()
                     || name.is_empty()
-                    || logic::check_new_profile(&name, &profile_names()).is_err()
+                    || logic::check_new_profile(&name, &profile_names(&self.layout.profiles))
+                        .is_err()
                 {
                     return;
                 }
-                let folder = profiles_dir().join(&name).join("ffxivConfig");
+                let folder = self.layout.profiles.join(&name).join("ffxivConfig");
                 if let Err(error) = std::fs::create_dir_all(&folder) {
                     widgets
                         .toasts
@@ -1016,7 +1162,7 @@ impl App {
     fn patch_request(&self) -> PatchRequest {
         PatchRequest {
             region: Region::Taiwan,
-            game_dir: self.config.game_dir.clone().into(),
+            game_dir: self.config.here().game_dir.clone().into(),
             install_game: false,
         }
     }
@@ -1030,7 +1176,7 @@ impl App {
             widgets,
             &format!(
                 "{} 還沒有安裝遊戲。{action}需要下載 {}，安裝後約佔 {}。",
-                self.config.game_dir,
+                self.config.here().game_dir,
                 logic::size_text(check.total_bytes),
                 logic::size_text(check.installed_bytes)
             ),
@@ -1151,37 +1297,31 @@ impl App {
 
     /// The profile for this run: a link's, else the saved one; None is 預設.
     fn profile(&self) -> Option<&str> {
-        logic::effective_profile(self.machine.active_profile(), &self.config.profile)
+        logic::effective_profile(self.machine.active_profile(), &self.config.here().profile)
     }
 
     /// The game always gets a user folder; launching creates it if it is missing.
     fn user_path(&self) -> PathBuf {
         logic::user_folder(
-            &glib::home_dir(),
-            &self.data,
+            &self.layout,
             self.profile(),
-            &self.config.default_user_dir,
+            &self.config.here().default_user_dir,
         )
     }
 
     fn default_user_dir(&self) -> PathBuf {
-        logic::user_folder(
-            &glib::home_dir(),
-            &self.data,
-            None,
-            &self.config.default_user_dir,
-        )
+        logic::user_folder(&self.layout, None, &self.config.here().default_user_dir)
     }
 
     fn sync_spec(&self) -> Option<SyncSpec> {
-        if self.config.sync_dir.is_empty() {
+        if self.config.here().sync_dir.is_empty() {
             return None;
         }
         let profile = logic::sync_key(self.profile()).to_owned();
         Some(SyncSpec {
             user_path: self.user_path(),
-            store: self.config.sync_dir.clone().into(),
-            state_file: self.data.join("sync").join(format!("{profile}.json")),
+            store: self.config.here().sync_dir.clone().into(),
+            state_file: self.layout.sync_state.join(format!("{profile}.json")),
             profile,
             machine: glib::host_name().to_string(),
         })
@@ -1288,18 +1428,20 @@ impl App {
                 let locked = self.phase.locks_fields();
                 self.page_lock.forget();
                 self.page_lock.want(locked);
-                for message in logic::ready_messages(theme(), locked, &self.email) {
+                let email = self
+                    .config
+                    .selected()
+                    .map_or(self.email.clone(), |a| a.email.clone());
+                for message in logic::ready_messages(theme(), locked, &email) {
                     post(&widgets.web, message);
                 }
+                self.fill_password(sender);
                 widgets.banner.set_revealed(!recaptcha);
                 self.refresh_button(widgets);
             }
             PageMessage::Validity { email, .. } => {
-                self.email.clone_from(&email);
-                widgets
-                    .account
-                    .set_label(if email.is_empty() { "帳號" } else { &email });
-                widgets.avatar.set_text(Some(&email));
+                self.email = email;
+                self.show_account(widgets);
                 if let Some(next) = next {
                     self.set_phase(widgets, next);
                 }
@@ -1329,7 +1471,7 @@ impl App {
                 };
                 self.set_phase(widgets, next);
                 self.set_status(widgets, logic::login_status(Phase::LoggingIn));
-                if !Path::new(&self.config.game_dir)
+                if !Path::new(&self.config.here().game_dir)
                     .join("game/ffxiv_dx11.exe")
                     .is_file()
                 {
@@ -1362,6 +1504,9 @@ impl App {
 
     fn set_phase(&mut self, widgets: &Widgets, phase: Phase) {
         self.phase = phase;
+        widgets
+            .account_button
+            .set_sensitive(self.can_change_settings());
         if let Some(locked) = self.page_lock.want(phase.locks_fields()) {
             post(&widgets.web, json!({ "type": "lock", "value": locked }));
         }
@@ -1497,21 +1642,70 @@ impl App {
         }
     }
 
+    /// The account card and menu: the picked account, else the email typed into the page.
+    fn show_account(&self, widgets: &Widgets) {
+        let accounts: Vec<&Account> = self.config.accounts_here().collect();
+        widgets.set_accounts(&accounts, &self.config.here().account);
+        let label = match self.config.selected() {
+            Some(account) => account.label(),
+            None if self.email.is_empty() => "帳號",
+            None => &self.email,
+        };
+        widgets.account.set_label(label);
+        widgets.avatar.set_text(Some(label));
+        widgets
+            .account_button
+            .set_sensitive(self.can_change_settings());
+    }
+
+    fn refresh_accounts(&self, widgets: &Widgets, sender: &ComponentSender<Self>) {
+        if let Some(prefs) = &widgets.prefs {
+            let accounts: Vec<&Account> = self.config.accounts_here().collect();
+            prefs.set_accounts(sender.input_sender(), &accounts);
+        }
+    }
+
+    /// Reads the picked account's saved password; SecretRead puts it into the page.
+    fn fill_password(&self, sender: &ComponentSender<Self>) {
+        if let Some(account) = self.config.selected().filter(|a| a.saved_password) {
+            read_password(sender.input_sender().clone(), account.id.clone());
+        }
+    }
+
+    /// Sends the picked account's email again and its password, after either changed.
+    fn refill(&self, widgets: &Widgets, sender: &ComponentSender<Self>) {
+        if let Some(account) = self
+            .config
+            .selected()
+            .filter(|_| self.phase == Phase::Ready)
+        {
+            post(
+                &widgets.web,
+                json!({ "type": "prefill", "email": account.email, "password": "" }),
+            );
+            self.fill_password(sender);
+        }
+    }
+
     fn refresh_prefs(&self, widgets: &Widgets) {
         let Some(prefs) = &widgets.prefs else {
             return;
         };
         let allowed = self.can_change_settings();
-        prefs.game.set_subtitle(if self.config.game_dir.is_empty() {
-            "尚未選擇"
-        } else {
-            &self.config.game_dir
-        });
-        prefs.sync.set_subtitle(if self.config.sync_dir.is_empty() {
-            "不同步"
-        } else {
-            &self.config.sync_dir
-        });
+        prefs
+            .game
+            .set_subtitle(if self.config.here().game_dir.is_empty() {
+                "尚未選擇"
+            } else {
+                &self.config.here().game_dir
+            });
+        prefs
+            .sync
+            .set_subtitle(if self.config.here().sync_dir.is_empty() {
+                "不同步"
+            } else {
+                &self.config.here().sync_dir
+            });
         prefs
             .sync_hint
             .set_label(&logic::sync_caption(self.profile()));
@@ -1519,11 +1713,11 @@ impl App {
         prefs.user_dir.set_subtitle(&home_relative(&default));
         prefs
             .restore_user_dir
-            .set_visible(default != logic::default_user_folder(&self.data));
+            .set_visible(default != self.layout.default_user_dir);
         prefs.restore_user_dir.set_sensitive(allowed);
         let link = self.machine.active_profile();
         let current = self.profile();
-        prefs.set_profiles(&profile_names(), current);
+        prefs.set_profiles(&profile_names(&self.layout.profiles), current);
         prefs.profile_info.set_label(&logic::profile_info(
             link.map(|link| current.map_or("預設", |_| link)),
         ));
@@ -1536,7 +1730,7 @@ impl App {
         }
         prefs
             .clear
-            .set_sensitive(allowed && !self.config.sync_dir.is_empty());
+            .set_sensitive(allowed && !self.config.here().sync_dir.is_empty());
         self.show_update_checks(widgets);
     }
 
@@ -1788,9 +1982,39 @@ fn install_actions(input: &relm4::Sender<Msg>) {
     simple("about", || Msg::About);
     simple("open-game-dir", || Msg::OpenGameDir);
     simple("open-game-settings", || Msg::OpenGameSettings);
+    simple("new-account", || Msg::NewAccount);
+    simple("manage-accounts", || Msg::ManageAccounts);
+    let account =
+        gio::SimpleAction::new_stateful("account", Some(glib::VariantTy::STRING), &"".to_variant());
+    let sender = input.clone();
+    account.connect_activate(move |_, value| {
+        if let Some(id) = value.and_then(|value| value.get::<String>()) {
+            sender.emit(Msg::PickAccount(id));
+        }
+    });
+    app.add_action(&account);
     app.set_accels_for_action("app.preferences", &["<Control>comma"]);
     app.set_accels_for_action("app.shortcuts", &["<Control>question"]);
     app.set_accels_for_action("window.close", &["<Control>w"]);
+}
+
+/// The keyring may block while it asks to be unlocked, so it is read off the main thread.
+fn read_password(input: relm4::Sender<Msg>, id: String) {
+    std::thread::spawn(move || {
+        let result = secrets::get(&id, SecretKind::Password).map_err(|error| error.kind());
+        input.emit(Msg::SecretRead(id, result));
+    });
+}
+
+/// Saves the password, or deletes the saved one for None; answers whether one is now saved.
+fn store_password(input: relm4::Sender<Msg>, id: String, password: Option<String>) {
+    std::thread::spawn(move || {
+        let result = match &password {
+            Some(password) => secrets::set(&id, SecretKind::Password, password).map(|()| true),
+            None => secrets::delete(&id, SecretKind::Password).map(|()| false),
+        };
+        input.emit(Msg::SecretStored(id, result.map_err(|error| error.kind())));
+    });
 }
 
 fn fetch_worlds(input: relm4::Sender<Msg>) {
@@ -1837,13 +2061,9 @@ fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
     response.bytes().ok().map(|bytes| bytes.to_vec())
 }
 
-fn profiles_dir() -> PathBuf {
-    glib::home_dir().join(".aetheryte/profiles")
-}
-
 /// The profiles the picker offers, read from disk each time so new folders show up.
-fn profile_names() -> Vec<String> {
-    let names = std::fs::read_dir(profiles_dir())
+fn profile_names(profiles: &Path) -> Vec<String> {
+    let names = std::fs::read_dir(profiles)
         .into_iter()
         .flatten()
         .flatten()

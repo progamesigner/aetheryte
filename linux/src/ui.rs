@@ -3,7 +3,10 @@
 use relm4::adw::{self, prelude::*};
 use relm4::gtk::{self, gdk, gio, glib};
 
-use crate::app::{Folder, Msg};
+use std::cell::RefCell;
+
+use crate::app::{AccountForm, Folder, Msg};
+use crate::config::Account;
 
 const CSS: &str = "
 .hero-frame { border-radius: 12px; }
@@ -51,6 +54,8 @@ pub struct Widgets {
     pub news: gtk::ListBox,
     pub avatar: adw::Avatar,
     pub account: gtk::Label,
+    /// Opens the account menu: each account, then 新增帳號… and 管理帳號….
+    pub account_button: gtk::MenuButton,
     pub stack: gtk::Stack,
     pub web: webkit6::WebView,
     pub progress_title: gtk::Label,
@@ -67,6 +72,34 @@ pub struct Widgets {
     pub action: adw::SplitButton,
     pub update: Update,
     pub prefs: Option<Prefs>,
+}
+
+impl Widgets {
+    /// Rebuilds the account menu; `current` is the picked account's id, empty for none.
+    pub fn set_accounts(&self, accounts: &[&Account], current: &str) {
+        let menu = gio::Menu::new();
+        let choices = gio::Menu::new();
+        for account in accounts {
+            let item = gio::MenuItem::new(Some(account.label()), None);
+            item.set_action_and_target_value(Some("app.account"), Some(&account.id.to_variant()));
+            choices.append_item(&item);
+        }
+        menu.append_section(None, &choices);
+        menu.append_section(
+            None,
+            &menu_of(&[
+                ("新增帳號…", "app.new-account"),
+                ("管理帳號…", "app.manage-accounts"),
+            ]),
+        );
+        self.account_button.set_menu_model(Some(&menu));
+        if let Some(action) = relm4::main_application()
+            .lookup_action("account")
+            .and_downcast::<gio::SimpleAction>()
+        {
+            action.set_state(&current.to_variant());
+        }
+    }
 }
 
 /// The header bar's update pill and its popover; Linux only points the way, it never installs.
@@ -101,9 +134,73 @@ pub struct Prefs {
     pub update_button: gtk::Button,
     pub update_label: gtk::Label,
     pub update_spinner: adw::Spinner,
+    pub accounts_page: adw::PreferencesPage,
+    pub accounts_group: adw::PreferencesGroup,
+    /// The rows set_accounts added, so the next call can take them out.
+    pub account_rows: RefCell<Vec<adw::ActionRow>>,
 }
 
 impl Prefs {
+    /// One row per account: name, email and whether its password is saved, with edit and remove.
+    pub fn set_accounts(&self, input: &relm4::Sender<Msg>, accounts: &[&Account]) {
+        for row in self.account_rows.borrow_mut().drain(..) {
+            self.accounts_group.remove(&row);
+        }
+        let mut rows = self.account_rows.borrow_mut();
+        if accounts.is_empty() {
+            let row = adw::ActionRow::builder()
+                .title("還沒有帳號")
+                .subtitle("新增帳號後，就能在登入區切換，也能儲存密碼。")
+                .build();
+            self.accounts_group.add(&row);
+            rows.push(row);
+        }
+        for account in accounts {
+            let saved = if account.saved_password {
+                "已儲存密碼"
+            } else {
+                "未儲存密碼"
+            };
+            let row = adw::ActionRow::builder()
+                .title(glib::markup_escape_text(account.label()))
+                .subtitle(glib::markup_escape_text(&format!(
+                    "{} · {saved}",
+                    account.email
+                )))
+                .build();
+            let edit = gtk::Button::builder()
+                .icon_name("document-edit-symbolic")
+                .tooltip_text("編輯")
+                .valign(gtk::Align::Center)
+                .css_classes(["flat"])
+                .build();
+            edit.update_property(&[gtk::accessible::Property::Label(&format!(
+                "編輯 {}",
+                account.label()
+            ))]);
+            let id = account.id.clone();
+            let sender = input.clone();
+            edit.connect_clicked(move |_| sender.emit(Msg::EditAccount(id.clone())));
+            let remove = gtk::Button::builder()
+                .icon_name("user-trash-symbolic")
+                .tooltip_text("移除")
+                .valign(gtk::Align::Center)
+                .css_classes(["flat"])
+                .build();
+            remove.update_property(&[gtk::accessible::Property::Label(&format!(
+                "移除 {}",
+                account.label()
+            ))]);
+            let id = account.id.clone();
+            let sender = input.clone();
+            remove.connect_clicked(move |_| sender.emit(Msg::AskRemoveAccount(id.clone())));
+            row.add_suffix(&edit);
+            row.add_suffix(&remove);
+            self.accounts_group.add(&row);
+            rows.push(row);
+        }
+    }
+
     /// Rebuilds the picker: 預設, each profile, then 新增設定檔… in its own section.
     pub fn set_profiles(&self, names: &[String], current: Option<&str>) {
         let menu = gio::Menu::new();
@@ -272,6 +369,10 @@ fn label(text: &str, classes: &[&str]) -> gtk::Label {
 }
 
 fn menu(items: &[(&str, &str)]) -> gio::Menu {
+    menu_of(items)
+}
+
+fn menu_of(items: &[(&str, &str)]) -> gio::Menu {
     let menu = gio::Menu::new();
     for (title, action) in items {
         menu.append(Some(title), Some(action));
@@ -654,7 +755,13 @@ pub fn build(
     region_label.set_xalign(0.0);
     account_text.append(&region_label);
     account_row.append(&account_text);
-    card.append(&account_row);
+    let account_button = gtk::MenuButton::builder()
+        .child(&account_row)
+        .has_frame(false)
+        .always_show_arrow(true)
+        .tooltip_text("切換帳號")
+        .build();
+    card.append(&account_button);
 
     let stack = gtk::Stack::builder()
         .vexpand(true)
@@ -770,6 +877,7 @@ pub fn build(
         news,
         avatar,
         account,
+        account_button,
         stack,
         web,
         progress_title,
@@ -884,6 +992,27 @@ pub fn preferences(input: &relm4::Sender<Msg>, prefix: &str, proton: &str, umu: 
         .content_width(640)
         .content_height(720)
         .build();
+
+    let accounts_page = adw::PreferencesPage::builder()
+        .title("帳號")
+        .icon_name("system-users-symbolic")
+        .build();
+    let add_account = gtk::Button::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text("新增帳號")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    add_account.update_property(&[gtk::accessible::Property::Label("新增帳號")]);
+    let sender = input.clone();
+    add_account.connect_clicked(move |_| sender.emit(Msg::NewAccount));
+    let accounts_group = adw::PreferencesGroup::builder()
+        .title("台灣")
+        .description("密碼存在系統的鑰匙圈，Aetheryte 的設定檔裡只有名稱和電子郵件。")
+        .header_suffix(&add_account)
+        .build();
+    accounts_page.add(&accounts_group);
+    dialog.add(&accounts_page);
 
     let game_page = adw::PreferencesPage::builder()
         .title("遊戲")
@@ -1022,7 +1151,115 @@ pub fn preferences(input: &relm4::Sender<Msg>, prefix: &str, proton: &str, umu: 
         update_button,
         update_label,
         update_spinner,
+        accounts_page,
+        accounts_group,
+        account_rows: RefCell::new(Vec::new()),
     }
+}
+
+/// 新增帳號 or 編輯帳號. An empty password keeps the saved one; 儲存密碼 off forgets it.
+pub fn account_dialog(
+    input: &relm4::Sender<Msg>,
+    account: Option<&Account>,
+    email_hint: &str,
+) -> adw::AlertDialog {
+    let editing = account.is_some();
+    let dialog = adw::AlertDialog::new(
+        Some(if editing {
+            "編輯帳號"
+        } else {
+            "新增帳號"
+        }),
+        None,
+    );
+    dialog.add_responses(&[
+        ("cancel", "取消"),
+        ("save", if editing { "儲存" } else { "新增" }),
+    ]);
+    dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("save"));
+    dialog.set_close_response("cancel");
+    let name = adw::EntryRow::builder()
+        .title("名稱（選填）")
+        .max_length(32)
+        .build();
+    let email = adw::EntryRow::builder()
+        .title("電子郵件")
+        .activates_default(true)
+        .build();
+    let saved = account.is_some_and(|a| a.saved_password);
+    let password = adw::PasswordEntryRow::builder()
+        .title(if saved {
+            "新密碼（留空表示不變更）"
+        } else {
+            "密碼"
+        })
+        .activates_default(true)
+        .build();
+    let remember = adw::SwitchRow::builder()
+        .title("儲存密碼")
+        .subtitle("存在系統的鑰匙圈，選這個帳號時自動填入")
+        .active(saved || !editing)
+        .build();
+    match account {
+        Some(account) => {
+            name.set_text(&account.name);
+            email.set_text(&account.email);
+        }
+        None => email.set_text(email_hint),
+    }
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    list.append(&name);
+    list.append(&email);
+    list.append(&remember);
+    list.append(&password);
+    remember
+        .bind_property("active", &password, "sensitive")
+        .sync_create()
+        .build();
+    dialog.set_extra_child(Some(&list));
+    let alert = dialog.clone();
+    let check = move |email: &adw::EntryRow| {
+        alert.set_response_enabled("save", email.text().contains('@'));
+    };
+    check(&email);
+    email.connect_changed(check);
+    let id = account.map(|a| a.id.clone());
+    let sender = input.clone();
+    dialog.connect_response(Some("save"), move |_, _| {
+        let typed = password.text().to_string();
+        sender.emit(Msg::SaveAccount(AccountForm {
+            id: id.clone(),
+            name: name.text().to_string(),
+            email: email.text().to_string(),
+            remember: remember.is_active(),
+            password: (!typed.is_empty()).then_some(typed),
+        }))
+    });
+    dialog
+}
+
+/// Asks before removing an account and its saved password.
+pub fn remove_account_dialog(input: &relm4::Sender<Msg>, account: &Account) -> adw::AlertDialog {
+    let dialog = adw::AlertDialog::new(
+        Some("移除帳號？"),
+        Some(&format!(
+            "「{}」和它儲存的密碼都會從這台電腦移除。",
+            account.label()
+        )),
+    );
+    dialog.add_responses(&[("cancel", "取消"), ("remove", "移除")]);
+    dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    dialog.set_close_response("cancel");
+    let id = account.id.clone();
+    let sender = input.clone();
+    dialog.connect_response(Some("remove"), move |_, _| {
+        sender.emit(Msg::RemoveAccount(id.clone()))
+    });
+    dialog
 }
 
 /// 新增設定檔: the name is checked as it is typed; 建立 sends Msg::CreateProfile.

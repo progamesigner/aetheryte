@@ -1,6 +1,8 @@
 #[cfg(target_os = "linux")]
 mod app;
 #[cfg(target_os = "linux")]
+mod config;
+#[cfg(target_os = "linux")]
 mod logic;
 #[cfg(target_os = "linux")]
 mod tray;
