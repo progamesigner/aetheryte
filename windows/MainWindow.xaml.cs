@@ -32,6 +32,9 @@ public sealed partial class MainWindow : Window
     private string[] _launchArgs;
     private readonly CoreBridge _core = new();
     private readonly JsonFileSettingsStore _settings = new(Path.Combine(AppDataDir, "config.json"));
+    /// <summary>Taiwan's settings; the only region so far.</summary>
+    private readonly RegionSettings _region;
+    private readonly AccountList _accounts;
     private readonly LaunchController _controller;
     private readonly Dictionary<string, SyncSide> _choices = [];
     private readonly UISettings _uiSettings = new();
@@ -78,16 +81,21 @@ public sealed partial class MainWindow : Window
         SizeWindow();
         AboutVersion.Text = $"版本 {LauncherVersion()}";
 
+        RegionSettings.MoveLegacy(_settings);
+        _region = new RegionSettings(_settings, RegionSettings.Taiwan);
+        _accounts = new AccountList(_settings, _region, RegionSettings.Taiwan);
+        var layout = RegionLayout.For("taiwan", AppPaths.Current, CoreBridge.RegionLayoutJson);
         _controller = new LaunchController(
             _core,
-            _settings,
+            _region,
             new ProcessGameLauncher(),
-            AppDataDir,
-            AppPaths.Current.Profiles,
-            Path.Combine(AppDataDir, "ffxivConfig"),
+            layout.SyncState,
+            layout.Profiles,
+            layout.DefaultUserDir,
             Environment.MachineName);
         _page = new PageGate(_controller);
         _updates = CreateUpdates();
+        RenderAccounts();
         _controller.Changed += Render;
         // The page ends its submitting state on login_result and keeps what the user typed.
         _controller.LoginTimedOut += () => PostToPage(Json.Object(w =>
@@ -203,6 +211,7 @@ public sealed partial class MainWindow : Window
         var phase = c.Phase;
         if (phase != _renderedPhase) PhaseChanged(_renderedPhase, phase);
         RenderUpdate();
+        AccountButton.IsEnabled = c.CanChangeSettings;
 
         ShowSettings(c.SettingsOpen);
         SyncDirBox.Text = c.SyncDir;
@@ -507,11 +516,13 @@ public sealed partial class MainWindow : Window
                 _page.Fresh(root.TryGetProperty("recaptchaLoaded", out var l) && l.ValueKind == JsonValueKind.True);
                 SendTheme();
                 PostToPage("""{"type":"locale","value":"zh-TW"}""");
-                if (_email.Length > 0) PostToPage(Json.Object(w =>
+                var email = _accounts.Selected?.Email ?? _email;
+                if (email.Length > 0) PostToPage(Json.Object(w =>
                 {
                     w.WriteString("type", "prefill");
-                    w.WriteString("email", _email);
+                    w.WriteString("email", email);
                 }));
+                FillPassword();
                 Render();
                 return;
             case "validity":
@@ -577,6 +588,8 @@ public sealed partial class MainWindow : Window
     {
         PostToPage("""{"type":"reset"}""");
         _pageLocked = false;
+        // The reset clears the password; a saved one goes back in for the next launch.
+        FillPassword();
     }
 
     private void PostToPage(string json)
@@ -584,12 +597,11 @@ public sealed partial class MainWindow : Window
         if (_page.Ready) LoginWebView.CoreWebView2?.PostWebMessageAsJson(json);
     }
 
-    /// <summary>Single account for now: the menu shows whatever email the page holds.</summary>
+    /// <summary>Without a picked account the card shows whatever email the page holds.</summary>
     private void ShowAccount(string email)
     {
         _email = email.Trim();
-        AccountName.Text = _email.Length == 0 ? "尚未輸入帳號" : _email;
-        AccountPicture.Initials = _email.Length == 0 ? "" : char.ToUpperInvariant(_email[0]).ToString();
+        RenderAccounts();
     }
 
     private void StartPlayTimer()
@@ -806,6 +818,13 @@ public sealed partial class MainWindow : Window
         TitleBarActions.Visibility = mainVisibility;
         AppTitleBar.IsBackButtonVisible = show;
         if (show && SettingsView.SelectedItem is null) SettingsView.SelectedItem = SettingsView.MenuItems[0];
+    }
+
+    /// <summary>Opens settings on the page with this tag.</summary>
+    private void OpenSettings(string tag)
+    {
+        _controller.SettingsOpen = true;
+        SettingsView.SelectedItem = SettingsView.MenuItems.OfType<NavigationViewItem>().First(i => (string)i.Tag == tag);
     }
 
     private void SettingsView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)

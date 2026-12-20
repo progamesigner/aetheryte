@@ -142,18 +142,18 @@ internal sealed class FakeCore : ICore
 /// <summary>Keeps settings in memory so test runs leave no config file behind.</summary>
 internal sealed class MemorySettings : ISettingsStore
 {
-    private readonly Dictionary<string, string> _values = [];
+    private readonly Dictionary<string, JsonNode> _values = [];
 
     /// <summary>Makes every save fail, as a read-only or full disk would.</summary>
     public bool FailWrites { get; set; }
 
-    public string? GetString(string key) => _values.TryGetValue(key, out var value) ? value : null;
+    public JsonNode? GetNode(string key) => _values.TryGetValue(key, out var value) ? value.DeepClone() : null;
 
-    public bool SetString(string key, string? value)
+    public bool SetNode(string key, JsonNode? value)
     {
         if (FailWrites) return false;
         if (value is null) _values.Remove(key);
-        else _values[key] = value;
+        else _values[key] = value.DeepClone();
         return true;
     }
 }

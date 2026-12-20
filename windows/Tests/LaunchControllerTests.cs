@@ -14,6 +14,7 @@ public sealed class LaunchControllerTests : IDisposable
     private readonly List<string> _attention = [];
 
     private string DataDir => Path.Combine(_root, "data");
+    private string SyncStateDir => Path.Combine(DataDir, "sync");
     private string ProfilesDir => Path.Combine(_root, "profiles");
     private string DefaultUserDir => Path.Combine(_root, "roaming", "ffxivConfig");
 
@@ -34,7 +35,7 @@ public sealed class LaunchControllerTests : IDisposable
         settings.SetString(LaunchController.SyncDirKey, syncDir);
         settings.SetString(LaunchController.GameDirKey, gameDir);
         var controller = new LaunchController(
-            core, settings, launcher ?? new FakeLauncher(), DataDir, ProfilesDir, DefaultUserDir, "PC",
+            core, settings, launcher ?? new FakeLauncher(), SyncStateDir, ProfilesDir, DefaultUserDir, "PC",
             time ?? new StepClock(TimeSpan.FromMinutes(1)));
         controller.Finished += () => Interlocked.Increment(ref _finished);
         controller.Attention += message =>
@@ -188,7 +189,7 @@ public sealed class LaunchControllerTests : IDisposable
     {
         var settings = new MemorySettings();
         var core = new FakeCore { DefaultDir = @"C:\Users\ada\AppData\Local\FINAL FANTASY XIV TC" };
-        LaunchController Make() => new(core, settings, new FakeLauncher(), DataDir, ProfilesDir, DefaultUserDir, "PC");
+        LaunchController Make() => new(core, settings, new FakeLauncher(), SyncStateDir, ProfilesDir, DefaultUserDir, "PC");
 
         Assert.Equal(core.DefaultDir, Make().GameDir);
         settings.SetString(LaunchController.GameDirKey, @"D:\Games\FFXIV");

@@ -13,7 +13,7 @@ public sealed class AppPathsTests : IDisposable
     {
         var paths = AppPaths.For(_app, @"C:\Users\me\AppData\Local", @"C:\Users\me");
         Assert.Equal(Path.Combine(@"C:\Users\me\AppData\Local", "Aetheryte"), paths.Data);
-        Assert.Equal(Path.Combine(@"C:\Users\me", ".aetheryte", "profiles"), paths.Profiles);
+        Assert.Equal(Path.Combine(@"C:\Users\me", ".aetheryte"), paths.Home);
         Assert.False(paths.Portable);
     }
 
@@ -23,7 +23,7 @@ public sealed class AppPathsTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_app, "data"));
         var paths = AppPaths.For(_app, @"C:\Users\me\AppData\Local", @"C:\Users\me");
         Assert.Equal(Path.Combine(_app, "data"), paths.Data);
-        Assert.Equal(Path.Combine(_app, "data", "profiles"), paths.Profiles);
+        Assert.Equal(Path.Combine(_app, "data"), paths.Home);
         Assert.True(paths.Portable);
     }
 }

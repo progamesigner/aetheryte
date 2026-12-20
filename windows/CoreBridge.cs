@@ -41,6 +41,12 @@ internal sealed partial class CoreBridge : ICore, IUpdateCore, IDisposable
     public string SyncResolveJson(string requestJson) =>
         TakeOwnedString(NativeSyncResolveJson(requestJson));
 
+    public static string RegionLayoutJson(string requestJson) =>
+        TakeOwnedString(NativeRegionLayoutJson(requestJson));
+
+    /// <summary>The system credential store; may block while Windows asks for access.</summary>
+    public static string SecretJson(string requestJson) => TakeOwnedString(NativeSecretJson(requestJson));
+
     public string DefaultGameDirJson(string requestJson) =>
         TakeOwnedString(NativeDefaultGameDirJson(requestJson));
 
@@ -152,6 +158,12 @@ internal sealed partial class CoreBridge : ICore, IUpdateCore, IDisposable
 
     [LibraryImport(LibraryName, EntryPoint = "aetheryte_sync_resolve_json", StringMarshalling = StringMarshalling.Utf8)]
     private static partial nint NativeSyncResolveJson(string requestJson);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_region_layout_json", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint NativeRegionLayoutJson(string requestJson);
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_secret_json", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint NativeSecretJson(string requestJson);
 
     [LibraryImport(LibraryName, EntryPoint = "aetheryte_default_game_dir_json", StringMarshalling = StringMarshalling.Utf8)]
     private static partial nint NativeDefaultGameDirJson(string requestJson);

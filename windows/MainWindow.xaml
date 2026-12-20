@@ -456,6 +456,7 @@
                     RowSpacing="12">
                     <DropDownButton
                         x:Name="AccountButton"
+                        AutomationProperties.Name="帳號"
                         Margin="-6"
                         Padding="6"
                         HorizontalAlignment="Stretch"
@@ -474,10 +475,8 @@
                             </StackPanel>
                         </Grid>
                         <DropDownButton.Flyout>
-                            <MenuFlyout MenuFlyoutPresenterStyle="{StaticResource MenuPresenterStyle}" Placement="BottomEdgeAlignedLeft">
-                                <!-- Multiple accounts come later; the item keeps their place. -->
-                                <MenuFlyoutItem IsEnabled="False" Text="管理帳號…" />
-                            </MenuFlyout>
+                            <!-- Filled by RenderAccounts: each account, then 新增帳號… and 管理帳號…. -->
+                            <MenuFlyout x:Name="AccountMenu" MenuFlyoutPresenterStyle="{StaticResource MenuPresenterStyle}" Placement="BottomEdgeAlignedLeft" />
                         </DropDownButton.Flyout>
                     </DropDownButton>
 
@@ -620,8 +619,7 @@
                         <FontIcon Glyph="&#xE771;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <!-- Hidden until multiple accounts are supported. -->
-                <NavigationViewItem Content="帳號" Tag="accounts" Visibility="Collapsed">
+                <NavigationViewItem Content="帳號" Tag="accounts">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE77B;" />
                     </NavigationViewItem.Icon>
@@ -687,13 +685,24 @@
                     </StackPanel>
 
                     <StackPanel x:Name="AccountsPage" Spacing="4" Visibility="Collapsed">
-                        <Grid Style="{StaticResource SettingsCardStyle}" ColumnDefinitions="Auto,*">
+                        <InfoBar x:Name="AccountsErrorBar" Margin="0,0,0,8" Severity="Error" />
+                        <Grid Style="{StaticResource SettingsCardStyle}" ColumnDefinitions="Auto,*,Auto">
                             <FontIcon Glyph="&#xE77B;" />
                             <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                <TextBlock Text="帳號" />
-                                <TextBlock Style="{StaticResource SettingsDescriptionStyle}" Text="目前一次登入一個帳號" />
+                                <TextBlock Text="台灣" />
+                                <TextBlock
+                                    Style="{StaticResource SettingsDescriptionStyle}"
+                                    Text="密碼存在 Windows 認證管理員，Aetheryte 的設定檔裡只有名稱和電子郵件。"
+                                    TextWrapping="Wrap" />
                             </StackPanel>
+                            <Button Grid.Column="2" VerticalAlignment="Center" Click="AddAccount_Click" Content="新增帳號…" Style="{StaticResource AccentButtonStyle}" />
                         </Grid>
+                        <TextBlock
+                            x:Name="AccountsEmpty"
+                            Margin="0,8"
+                            Style="{StaticResource SettingsDescriptionStyle}"
+                            Text="還沒有帳號。新增帳號後，就能在登入區切換，也能儲存密碼。" />
+                        <StackPanel x:Name="AccountsList" Spacing="4" />
                     </StackPanel>
 
                     <StackPanel x:Name="GamePage" Spacing="4" Visibility="Collapsed">

@@ -19,7 +19,7 @@ internal sealed class LaunchController
     private readonly ICore _core;
     private readonly ISettingsStore _settings;
     private readonly IGameLauncher _launcher;
-    private readonly string _dataDir;
+    private readonly string _syncStateDir;
     private readonly string _profilesDir;
     private readonly string _platformUserDir;
     private readonly string _machine;
@@ -50,7 +50,7 @@ internal sealed class LaunchController
         ICore core,
         ISettingsStore settings,
         IGameLauncher launcher,
-        string dataDir,
+        string syncStateDir,
         string profilesDir,
         string defaultUserDir,
         string machine,
@@ -59,7 +59,7 @@ internal sealed class LaunchController
         _core = core;
         _settings = settings;
         _launcher = launcher;
-        _dataDir = dataDir;
+        _syncStateDir = syncStateDir;
         _profilesDir = profilesDir;
         _platformUserDir = defaultUserDir;
         _machine = machine;
@@ -164,7 +164,7 @@ internal sealed class LaunchController
     /// <summary>The default settings sync too, under the name no profile may take.</summary>
     public SyncSpec? SyncSpec => _syncDir.Length == 0
         ? null
-        : new SyncSpec(UserPath(), _syncDir, SyncName, Path.Combine(_dataDir, "sync", $"{SyncName}.json"), _machine);
+        : new SyncSpec(UserPath(), _syncDir, SyncName, Path.Combine(_syncStateDir, $"{SyncName}.json"), _machine);
 
     private string SyncName => Profile ?? DefaultProfileName;
 
