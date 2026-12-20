@@ -125,4 +125,13 @@ describe('the login page', () => {
       '',
     ]);
   });
+
+  it('shows a failed login as a warning icon and the message', async () => {
+    await ready();
+    host.send({ type: 'login_result', ok: false, message: '驗證碼錯誤。' });
+    await vi.advanceTimersByTimeAsync(0);
+    const alert = document.querySelector('[role="alert"]');
+    expect(alert?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(alert?.textContent?.trim()).toBe('驗證碼錯誤。');
+  });
 });

@@ -461,7 +461,15 @@
       </div>
 
       {#if errorMessage}
-        <p class="form-error" role="alert">{errorMessage}</p>
+        <p class="form-error" role="alert">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path
+              fill-rule="evenodd"
+              d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zM7.2 4.2h1.6v5H7.2zM8 10.6a.95.95 0 1 0 0 1.9.95.95 0 0 0 0-1.9z"
+            />
+          </svg>
+          <span>{errorMessage}</span>
+        </p>
       {/if}
     </fieldset>
     <!-- The badge is hidden in app.css, which Google allows only with this notice shown. -->
