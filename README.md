@@ -64,6 +64,11 @@ to the GitHub release page.
 
 ## Build
 
+A `v*` tag must exactly match the Cargo workspace version and the macOS bundle version.
+Release packaging starts only after the same commit has successful `main` push checks.
+The release workflow keeps the platform artifacts and signed update manifest together in a draft
+until all files are uploaded; prerelease tags create GitHub prereleases.
+
 Every platform builds through `cargo xtask`:
 
 | Command | Output |
