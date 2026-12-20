@@ -11,6 +11,8 @@ export interface Strings {
   otp: string;
   otpError: string;
   otpTip: (seconds: number) => string;
+  /** Placeholder for a saved secret the host fills in after unlocking. */
+  pending: string;
   loginFailed: string;
   recaptchaMissing: string;
   recaptchaFailed: string;
@@ -30,6 +32,7 @@ export const STRINGS: Record<Locale, Strings> = {
     otp: '一次性密碼',
     otpError: '請輸入 6 位數字的一次性密碼。',
     otpTip: (n) => `${n} 秒後換新的驗證碼`,
+    pending: '按啟動遊戲後填入',
     loginFailed: '登入失敗',
     recaptchaMissing: '無法載入安全驗證，請確認網路連線後重新開啟 Aetheryte',
     recaptchaFailed: '安全驗證失敗',
@@ -52,6 +55,7 @@ export const STRINGS: Record<Locale, Strings> = {
     otp: 'OTP',
     otpError: 'Enter the 6-digit one-time password.',
     otpTip: (n) => `New code in ${n} s`,
+    pending: 'Fills in when you start the game',
     loginFailed: 'Sign-in failed',
     recaptchaMissing:
       'Couldn’t load the security check. Check your connection and reopen Aetheryte',
@@ -76,6 +80,7 @@ export const STRINGS: Record<Locale, Strings> = {
     otp: 'ワンタイム',
     otpError: '6 桁のワンタイムパスワードを入力してください。',
     otpTip: (n) => `${n} 秒後に新しいコード`,
+    pending: 'ゲーム起動時に入力されます',
     loginFailed: 'ログインに失敗しました',
     recaptchaMissing:
       'セキュリティ確認を読み込めません。接続を確認して Aetheryte を開き直してください',

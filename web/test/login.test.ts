@@ -126,6 +126,36 @@ describe('the login page', () => {
     ]);
   });
 
+  it('locks the fields until the host unlocks the saved secrets', async () => {
+    await ready();
+    const placeholder = (name: string) =>
+      document.querySelector<HTMLInputElement>(`input[name="${name}"]`)
+        ?.placeholder;
+    const fieldset = () => document.querySelector('fieldset');
+    host.send({ type: 'prefill', pending: true });
+    expect([placeholder('password'), placeholder('otp')]).toEqual([
+      '按啟動遊戲後填入',
+      '按啟動遊戲後填入',
+    ]);
+    expect(fieldset()?.disabled).toBe(true);
+
+    // The host fills the unlocked secrets into the locked fields and submits them.
+    host.send({ ...VALID, pending: true });
+    host.send({ type: 'request_submit', attempt: 1 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(answers(host)).toEqual([
+      expect.objectContaining({ type: 'submit_login', attempt: 1 }),
+    ]);
+
+    host.send({ type: 'reset' });
+    host.send({ type: 'prefill', pending: false });
+    expect(fieldset()?.disabled).toBe(false);
+    expect([placeholder('password'), placeholder('otp')]).toEqual([
+      '密碼',
+      '一次性密碼',
+    ]);
+  });
+
   it('shows a failed login as a warning icon and the message', async () => {
     await ready();
     host.send({ type: 'login_result', ok: false, message: '驗證碼錯誤。' });

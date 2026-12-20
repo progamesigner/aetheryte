@@ -25,6 +25,7 @@
   let password = $state('');
   let otp = $state('');
   let otpExpiresAt = $state<number | null>(null);
+  let pending = $state(false);
   let now = $state(Date.now());
   let showPassword = $state(false);
   let recaptchaReady = $state(false);
@@ -246,6 +247,7 @@
           if (msg.password !== undefined) password = msg.password;
           if (msg.otp !== undefined) otp = msg.otp;
           if (msg.otpExpiresAt !== undefined) otpExpiresAt = msg.otpExpiresAt;
+          if (msg.pending !== undefined) pending = msg.pending;
           // Bound values update after this tick, so validate once the DOM has them.
           queueMicrotask(reportValidity);
           break;
@@ -316,7 +318,7 @@
     onsubmit={(e) => e.preventDefault()}
     novalidate
   >
-    <fieldset disabled={locked || submitting}>
+    <fieldset disabled={locked || submitting || pending}>
       <div class="field">
         <label class="box">
           <span class="icon" aria-hidden="true">
@@ -363,7 +365,7 @@
             autocomplete="off"
             enterkeyhint="next"
             aria-label={s.password}
-            placeholder={s.password}
+            placeholder={pending ? s.pending : s.password}
             aria-invalid="false"
             data-error="password-error"
             required
@@ -419,7 +421,7 @@
             autocomplete="off"
             enterkeyhint="done"
             aria-label={s.otp}
-            placeholder={s.otp}
+            placeholder={pending ? s.pending : s.otp}
             aria-invalid="false"
             data-error="otp-error"
             required

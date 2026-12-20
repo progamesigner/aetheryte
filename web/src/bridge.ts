@@ -39,6 +39,8 @@ export type HostInbound =
       password?: string;
       otp?: string;
       otpExpiresAt?: number;
+      /** Saved secrets fill in once the host unlocks them at launch; until then the fields stay locked. */
+      pending?: boolean;
     }
   | { type: 'request_submit'; attempt: number }
   | { type: 'login_result'; ok: boolean; message?: string }
