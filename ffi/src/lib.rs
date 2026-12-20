@@ -654,7 +654,7 @@ mod tests {
         let out = take(unsafe { aetheryte_secret_json(req.as_ptr()) });
         assert_eq!(out["ok"], true);
         assert_eq!(out["result"]["code"].as_str().unwrap().len(), 6);
-        assert!(out["result"]["expiresAt"].as_u64().unwrap() % 30_000 == 0);
+        assert!(out["result"]["expiresAt"].as_u64().unwrap().is_multiple_of(30_000));
 
         let bad = CString::new(r#"{"op":"preview","value":"123456"}"#).unwrap();
         let out = take(unsafe { aetheryte_secret_json(bad.as_ptr()) });
