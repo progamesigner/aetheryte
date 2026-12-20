@@ -18,6 +18,7 @@ internal sealed class AccountList(ISettingsStore root, ISettingsStore region, st
 {
     private const string AccountsKey = "accounts";
     private const string SelectedKey = "account";
+    private const string UnlockKey = "unlockBeforeLogin";
 
     private List<Account> All() => (root.GetNode(AccountsKey) as JsonArray ?? [])
         .OfType<JsonObject>()
@@ -27,8 +28,9 @@ internal sealed class AccountList(ISettingsStore root, ISettingsStore region, st
         .Where(a => a.Id.Length > 0)
         .ToList();
 
-    private static bool Flag(JsonObject o, string key) =>
-        o[key] is JsonValue v && v.TryGetValue<bool>(out var on) && on;
+    private static bool Flag(JsonObject o, string key) => Flag(o[key]);
+
+    private static bool Flag(JsonNode? node) => node is JsonValue v && v.TryGetValue<bool>(out var on) && on;
 
     private static string Text(JsonObject o, string key) =>
         o[key] is JsonValue v && v.TryGetValue<string>(out var text) ? text : "";
@@ -52,6 +54,14 @@ internal sealed class AccountList(ISettingsStore root, ISettingsStore region, st
     public Account? Selected => region.GetString(SelectedKey) is { } id ? Find(id) : null;
 
     public bool Select(string id) => Find(id) is not null && region.SetString(SelectedKey, id);
+
+    /// <summary>Launcher-wide: saved secrets fill in only after Windows Hello, when login is pressed.</summary>
+    public bool UnlockFirst => Flag(root.GetNode(UnlockKey));
+
+    public bool SetUnlockFirst(bool on) => root.SetNode(UnlockKey, JsonValue.Create(on));
+
+    /// <summary>Unlocking is on and the account saved all it needs to log in once unlocked.</summary>
+    public bool Locks(Account account) => UnlockFirst && account.SavedPassword && account.SavedTotp;
 
     /// <summary>Adds and picks a new account; null when it could not be saved.</summary>
     public Account? Add(string name, string email)

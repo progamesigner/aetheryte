@@ -703,6 +703,28 @@
                             Style="{StaticResource SettingsDescriptionStyle}"
                             Text="還沒有帳號。新增帳號後，就能在登入區切換，也能儲存密碼。" />
                         <StackPanel x:Name="AccountsList" Spacing="4" />
+
+                        <TextBlock Style="{StaticResource SettingsGroupHeaderStyle}" Text="登入" />
+                        <Grid Style="{StaticResource SettingsCardStyle}" ColumnDefinitions="Auto,*,Auto">
+                            <FontIcon Glyph="&#xE928;" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="按啟動遊戲時先用 Windows Hello 確認" />
+                                <TextBlock
+                                    x:Name="UnlockDescription"
+                                    Style="{StaticResource SettingsDescriptionStyle}"
+                                    Text="用在同時儲存了密碼和一次性密碼的帳號：登入欄位會鎖住，按啟動遊戲並確認是你本人後，自動填入並直接登入。"
+                                    TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch
+                                x:Name="UnlockSwitch"
+                                Grid.Column="2"
+                                MinWidth="0"
+                                VerticalAlignment="Center"
+                                AutomationProperties.Name="按啟動遊戲時先用 Windows Hello 確認"
+                                OffContent=""
+                                OnContent=""
+                                Toggled="UnlockSwitch_Toggled" />
+                        </Grid>
                     </StackPanel>
 
                     <StackPanel x:Name="GamePage" Spacing="4" Visibility="Collapsed">

@@ -83,6 +83,26 @@ public sealed class AccountsTests
     }
 
     [Fact]
+    public void UnlockingIsLauncherWideAndLocksOnlyAccountsThatSavedPasswordAndKey()
+    {
+        var root = new MemorySettings();
+        var list = new AccountList(root, new RegionSettings(root, "tw"), "tw");
+        var bare = list.Add("", "a@example.com")!;
+        var saved = list.Add("", "b@example.com")!;
+        list.SetSavedTotp(saved.Id, true);
+        list.SetSavedPassword(saved.Id, true);
+        Assert.False(list.UnlockFirst);
+        Assert.False(list.Locks(list.Find(saved.Id)!));
+
+        Assert.True(list.SetUnlockFirst(true));
+        Assert.True(new AccountList(root, new RegionSettings(root, "global"), "global").UnlockFirst);
+        Assert.True(list.Locks(list.Find(saved.Id)!));
+        Assert.False(list.Locks(list.Find(bare.Id)!));
+        Assert.False(list.Locks(list.Find(bare.Id)! with { SavedPassword = true }));
+        Assert.False(list.Locks(list.Find(bare.Id)! with { SavedTotp = true }));
+    }
+
+    [Fact]
     public void ReadsCodesAndFailuresFromTheCore()
     {
         Assert.Equal((true, new OneTimeCode("012345", 90000), (string?)null),

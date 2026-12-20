@@ -1,4 +1,5 @@
 using System.Text.Json;
+using global::Windows.Security.Credentials.UI;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -98,6 +99,7 @@ public sealed partial class MainWindow
     /// <summary>Sends the picked account's email and clears the rest, then fills its saved secrets once read.</summary>
     private void FillPage()
     {
+        _typing = null;
         if (_accounts.Selected is not { } account || _controller.Phase != LaunchPhase.Ready) return;
         PostToPage(Json.Object(w =>
         {
@@ -117,11 +119,21 @@ public sealed partial class MainWindow
         w.WriteString("password", password);
     }));
 
-    /// <summary>The Credential Manager is read off the UI thread; the page only gets it while still waiting.</summary>
+    /// <summary>
+    /// The Credential Manager is read off the UI thread; the page only gets it while still waiting.
+    /// A locked account's secrets wait for 啟動遊戲, and the page says so.
+    /// </summary>
     private async void FillPassword()
     {
+        var locked = _accounts.Selected is { } selected && _accounts.Locks(selected);
+        PostToPage(Json.Object(w =>
+        {
+            w.WriteString("type", "prefill");
+            w.WriteBoolean("pending", WaitsForUnlock());
+        }));
+        RenderLaunchButton();
         FillTotp();
-        if (_accounts.Selected is not { SavedPassword: true } account) return;
+        if (locked || _accounts.Selected is not { SavedPassword: true } account) return;
         var (ok, password, kind) = await SecretAsync("get", account.Id, "password", null);
         if (!ok)
         {
@@ -141,12 +153,8 @@ public sealed partial class MainWindow
     {
         var generation = ++_totpGeneration;
         _totpTimer?.Stop();
-        if (_accounts.Selected is not { SavedTotp: true } account) return;
-        var (ok, code, kind) = await Task.Run(() => OneTimeCode.Parse(CoreBridge.SecretJson(Json.Object(w =>
-        {
-            w.WriteString("op", "code");
-            w.WriteString("account", account.Id);
-        }))));
+        if (_accounts.Selected is not { SavedTotp: true } account || _accounts.Locks(account)) return;
+        var (ok, code, kind) = await ReadTotpAsync(account.Id);
         if (!ok)
         {
             ShowAccountsError(kind);
@@ -171,6 +179,154 @@ public sealed partial class MainWindow
     }
 
     private void TotpTimer_Tick(DispatcherQueueTimer sender, object args) => FillTotp();
+
+    private static Task<(bool Ok, OneTimeCode? Code, string? Kind)> ReadTotpAsync(string id) =>
+        Task.Run(() => OneTimeCode.Parse(CoreBridge.SecretJson(Json.Object(w =>
+        {
+            w.WriteString("op", "code");
+            w.WriteString("account", id);
+        }))));
+
+    /// <summary>Windows Hello's prompt is up; another press must not open a second one.</summary>
+    private bool _unlocking;
+
+    /// <summary>
+    /// The locked account whose fields were opened because Windows Hello cannot be used: its saved
+    /// secrets stay unread and what is typed is sent. Picking an account or the setting resets it.
+    /// </summary>
+    private string? _typing;
+
+    /// <summary>The picked account's fields stay locked until Windows Hello unlocks them.</summary>
+    private bool WaitsForUnlock() =>
+        _accounts.Selected is { } account && _accounts.Locks(account) && _typing != account.Id;
+
+    /// <summary>
+    /// Login for a locked account: Windows Hello first, then the saved password and code go to the
+    /// page. True when the login may go on; false leaves the page as it is.
+    /// </summary>
+    private async Task<bool> UnlockForLaunchAsync()
+    {
+        if (_accounts.Selected is not { } account || !_accounts.Locks(account) || _typing == account.Id) return true;
+        if (_unlocking) return false;
+        _unlocking = true;
+        try
+        {
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            var result = await UserConsentVerifierInterop.RequestVerificationForWindowAsync(
+                hwnd, $"填入「{account.Label}」儲存的密碼並登入");
+            if (result != UserConsentVerificationResult.Verified)
+            {
+                if (result is UserConsentVerificationResult.DeviceNotPresent
+                    or UserConsentVerificationResult.NotConfiguredForUser
+                    or UserConsentVerificationResult.DisabledByPolicy)
+                {
+                    // Without Windows Hello the account must stay usable: open the fields, fill nothing.
+                    _typing = account.Id;
+                    FillPassword();
+                }
+                if (result != UserConsentVerificationResult.Canceled) await ShowUnlockFailedAsync(result);
+                return false;
+            }
+            string? password = null;
+            if (account.SavedPassword)
+            {
+                var (ok, value, kind) = await SecretAsync("get", account.Id, "password", null);
+                if (!ok)
+                {
+                    ShowAccountsError(kind);
+                    return false;
+                }
+                password = value;
+            }
+            OneTimeCode? code = null;
+            if (account.SavedTotp)
+            {
+                var (ok, value, kind) = await ReadTotpAsync(account.Id);
+                if (!ok)
+                {
+                    ShowAccountsError(kind);
+                    return false;
+                }
+                code = value;
+            }
+            // The prompt can stay up a while; by then another account or no login may be wanted.
+            if (_accounts.Selected?.Id != account.Id || _controller.Phase != LaunchPhase.Ready) return false;
+            PostToPage(Json.Object(w =>
+            {
+                w.WriteString("type", "prefill");
+                if (password is not null) w.WriteString("password", password);
+                if (code is not null)
+                {
+                    w.WriteString("otp", code.Code);
+                    w.WriteNumber("otpExpiresAt", code.ExpiresAt);
+                }
+            }));
+            return true;
+        }
+        finally
+        {
+            _unlocking = false;
+        }
+    }
+
+    /// <summary>Windows Hello said no for a reason other than a cancel; nothing was filled in.</summary>
+    private async Task ShowUnlockFailedAsync(UserConsentVerificationResult result)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            RequestedTheme = RootGrid.ActualTheme,
+            Title = "無法用 Windows Hello 確認",
+            Content = new TextBlock
+            {
+                MaxWidth = 440,
+                TextWrapping = TextWrapping.Wrap,
+                Text = result switch
+                {
+                    UserConsentVerificationResult.DeviceNotPresent
+                        or UserConsentVerificationResult.NotConfiguredForUser
+                        or UserConsentVerificationResult.DisabledByPolicy =>
+                        "這台電腦現在無法使用 Windows Hello，所以沒有填入儲存的密碼和一次性密碼。"
+                            + "欄位已經解鎖，請自己輸入後再按啟動遊戲。"
+                            + "到 Windows 設定的「帳戶 > 登入選項」設定 Windows Hello 後，就能恢復自動填入。",
+                    UserConsentVerificationResult.RetriesExhausted => "嘗試太多次，請稍後再試。",
+                    _ => "Windows Hello 正在忙，請稍後再試。",
+                },
+            },
+            CloseButtonText = "確定",
+        };
+        await _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask());
+    }
+
+    /// <summary>Set while the switch is moved by code, so Toggled does not save it back.</summary>
+    private bool _renderingUnlock;
+
+    /// <summary>The 登入 card: off and greyed out where Windows Hello is not set up.</summary>
+    private async void RenderUnlock()
+    {
+        _renderingUnlock = true;
+        UnlockSwitch.IsOn = _accounts.UnlockFirst;
+        _renderingUnlock = false;
+        var available = await UserConsentVerifier.CheckAvailabilityAsync() == UserConsentVerifierAvailability.Available;
+        // Already on stays switchable, so it can be turned off after Windows Hello goes away.
+        UnlockSwitch.IsEnabled = available || _accounts.UnlockFirst;
+        UnlockDescription.Text = available
+            ? "用在同時儲存了密碼和一次性密碼的帳號：登入欄位會鎖住，按啟動遊戲並確認是你本人後，自動填入並直接登入。"
+            : "這台電腦還沒設定 Windows Hello，到 Windows 設定的「帳戶 > 登入選項」設定後就能使用。";
+    }
+
+    private void UnlockSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_renderingUnlock || UnlockSwitch.IsOn == _accounts.UnlockFirst) return;
+        if (!_accounts.SetUnlockFirst(UnlockSwitch.IsOn))
+        {
+            ShowAccountsError("save");
+            RenderUnlock();
+            return;
+        }
+        // Clears a filled password when turned on, fills it back when turned off.
+        FillPage();
+    }
 
     /// <summary>The core's code for a key not saved yet; null when it is no usable key.</summary>
     private static OneTimeCode? PreviewTotp(string key) => OneTimeCode.Parse(CoreBridge.SecretJson(Json.Object(w =>

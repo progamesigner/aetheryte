@@ -410,10 +410,13 @@ public sealed partial class MainWindow : Window
         VersionText.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    private string _actionLabel = "";
+
     private void SetAction(string label, MainAction action)
     {
         _action = action;
-        LaunchButton.Content = label;
+        _actionLabel = label;
+        RenderLaunchButton();
         var primary = action is MainAction.Launch or MainAction.Install || _controller.Phase == LaunchPhase.LoggingIn;
         var style = (Style)Application.Current.Resources[primary ? "AccentButtonStyle" : "DefaultButtonStyle"];
         if (LaunchButton.Style != style)
@@ -422,6 +425,30 @@ public sealed partial class MainWindow : Window
             MoreButton.Style = style;
         }
         UpdateActionEnabled();
+    }
+
+    /// <summary>The label, after a fingerprint while a locked account waits for Windows Hello.</summary>
+    private void RenderLaunchButton()
+    {
+        var unlock = _controller.Phase is LaunchPhase.Ready or LaunchPhase.LoggingIn && WaitsForUnlock();
+        if (!unlock)
+        {
+            if (LaunchButton.Content as string != _actionLabel) LaunchButton.Content = _actionLabel;
+            return;
+        }
+        if (LaunchButton.Content is StackPanel { Tag: string shown } && shown == _actionLabel) return;
+        LaunchButton.Content = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            Tag = _actionLabel,
+            Children =
+            {
+                new FontIcon { Glyph = "\uE928", FontSize = 16 },
+                new TextBlock { Text = _actionLabel },
+            },
+        };
+        AutomationProperties.SetName(LaunchButton, _actionLabel);
     }
 
     private void UpdateActionEnabled()
@@ -457,10 +484,14 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>Reserves an attempt first; the page answers it once with submit_login or submit_error.</summary>
-    private void RequestSubmit()
+    /// <summary>
+    /// Reserves an attempt first; the page answers it once with submit_login or submit_error. A locked
+    /// account unlocks before the attempt, so Windows Hello never races the submit timeout.
+    /// </summary>
+    private async void RequestSubmit()
     {
-        if (!_page.CanLaunch) return;
+        if (!_page.CanLaunch || _controller.Phase != LaunchPhase.Ready) return;
+        if (!await UnlockForLaunchAsync() || !_page.CanLaunch) return;
         var attempt = _controller.BeginLogin();
         if (attempt == 0) return;
         PostToPage(Json.Object(w =>
@@ -839,6 +870,7 @@ public sealed partial class MainWindow : Window
         GamePage.Visibility = tag == "game" ? Visibility.Visible : Visibility.Collapsed;
         AboutPage.Visibility = tag == "about" ? Visibility.Visible : Visibility.Collapsed;
         if (tag == "about") RenderAboutUpdate();
+        if (tag == "accounts") RenderUnlock();
     }
 
     private void ThemeBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
