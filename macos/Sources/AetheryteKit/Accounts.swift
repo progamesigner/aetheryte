@@ -196,6 +196,23 @@ public final class AccountsModel: ObservableObject {
     public let list: AccountList
     private let secrets: SecretAPI
     private let controller: LaunchController
+    private let unlocker: (any Unlocker)?
+    private let settings: SettingsStore?
+    private static let unlockKey = "unlockBeforeLogin"
+    /// Launcher-wide: saved secrets fill in only after Touch ID or the Mac password, at Launch.
+    @Published public var unlockFirst: Bool {
+        didSet {
+            settings?.set(unlockFirst, forKey: Self.unlockKey)
+            refill()
+        }
+    }
+    /// The system prompt is up; another Launch press must not open a second one.
+    private var unlocking = false
+    /// The locked account whose fields were opened because this Mac cannot ask: its saved secrets
+    /// stay unread and what is typed is sent. Picking an account or the setting resets it.
+    private var typing: String?
+    /// Says why the fields opened without filling in; the login panel shows it once.
+    @Published public var unlockNotice: String?
     /// Posts a host→page message; the login bridge sets it.
     public var send: ([String: Any]) -> Void = { _ in }
     /// The last Keychain or settings failure, for the 帳號 settings to show.
@@ -209,10 +226,16 @@ public final class AccountsModel: ObservableObject {
     private var totpGeneration = 0
     private var phaseWatch: AnyCancellable?
 
-    public init(list: AccountList, secrets: SecretAPI, controller: LaunchController) {
+    public init(
+        list: AccountList, secrets: SecretAPI, controller: LaunchController, unlocker: (any Unlocker)? = nil,
+        settings: SettingsStore? = nil
+    ) {
         self.list = list
         self.secrets = secrets
         self.controller = controller
+        self.unlocker = unlocker
+        self.settings = settings
+        unlockFirst = settings?.object(forKey: Self.unlockKey) as? Bool ?? false
         // After a failed login the code sent is used up; the next try needs the next one.
         var wanted = true
         phaseWatch = controller.$phase.sink { [weak self] phase in
@@ -239,15 +262,36 @@ public final class AccountsModel: ObservableObject {
 
     /// Sends the picked account's email and clears the rest, then its saved secrets once read.
     public func refill() {
+        typing = nil
         guard let account = list.selected, controller.phase == .ready else { return }
         send(["type": "prefill", "email": account.email, "password": "", "otp": "", "otpExpiresAt": NSNull()])
         fillPassword()
     }
 
+    /// How this Mac would unlock, for the 帳號 settings; nil when it cannot.
+    public var unlockMethod: UnlockMethod? { unlocker?.method() }
+
+    /// Unlocking is on and the account saved all it needs to log in once unlocked.
+    public func locks(_ account: Account) -> Bool {
+        unlockFirst && unlocker != nil && account.savedPassword && account.savedTotp
+    }
+
+    /// The picked account's fields stay locked until the system unlocks them.
+    private func waitsForUnlock(_ account: Account) -> Bool { locks(account) && typing != account.id }
+
+    /// How Launch unlocks the picked account, for its icon; nil when it fills in without asking.
+    @Published public private(set) var launchUnlock: UnlockMethod?
+
     /// The Keychain is read off the main actor; the page only gets it while still waiting for a login.
+    /// A locked account's secrets wait for Launch, and the page says so.
     @discardableResult
     public func fillPassword() -> Task<Void, Never>? {
+        let locked = list.selected.map(locks) ?? false
+        let waits = list.selected.map(waitsForUnlock) ?? false
+        launchUnlock = waits ? unlockMethod ?? .password : nil
+        send(["type": "prefill", "pending": waits])
         fillTotp()
+        if locked { return nil }
         guard let account = list.selected, account.savedPassword else { return nil }
         let secrets = secrets
         return Task {
@@ -269,7 +313,7 @@ public final class AccountsModel: ObservableObject {
     public func fillTotp() -> Task<Void, Never>? {
         totpGeneration += 1
         let generation = totpGeneration
-        guard let account = list.selected, account.savedTotp else { return nil }
+        guard let account = list.selected, account.savedTotp, !locks(account) else { return nil }
         let secrets = secrets
         return Task {
             let result = await Task.detached { secrets.totpCode(account: account.id) }.value
@@ -290,6 +334,50 @@ public final class AccountsModel: ObservableObject {
                 self.failure = failure.message
             }
         }
+    }
+
+    /// Launch for a locked account: asks the system first, then fills the saved password and code.
+    /// True when Launch may go on; false leaves the page as it is.
+    public func unlockForLaunch() async -> Bool {
+        guard let account = list.selected, waitsForUnlock(account), let unlocker else { return true }
+        guard !unlocking else { return false }
+        unlocking = true
+        defer { unlocking = false }
+        switch await unlocker.unlock(reason: "填入「\(account.label)」儲存的密碼並登入") {
+        case .verified: break
+        case .refused: return false
+        case .unavailable:
+            // Without a way to ask the account must stay usable: open the fields, fill nothing.
+            typing = account.id
+            fillPassword()
+            unlockNotice = "這台 Mac 現在無法確認是你本人，所以沒有填入儲存的密碼和一次性密碼。欄位已經解鎖，請自己輸入後再按啟動遊戲。"
+            return false
+        }
+        var fill: [String: Any] = ["type": "prefill"]
+        let secrets = secrets
+        if account.savedPassword {
+            switch await Task.detached(operation: { secrets.password(account: account.id) }).value {
+            case .success(let password): fill["password"] = password ?? ""
+            case .failure(let failure):
+                self.failure = failure.message
+                return false
+            }
+        }
+        if account.savedTotp {
+            switch await Task.detached(operation: { secrets.totpCode(account: account.id) }).value {
+            case .success(let code?):
+                fill["otp"] = code.code
+                fill["otpExpiresAt"] = code.expiresAt
+            case .success(nil): break
+            case .failure(let failure):
+                self.failure = failure.message
+                return false
+            }
+        }
+        // The prompt can stay up a while; by then another account or no login may be wanted.
+        guard list.selectedID == account.id, controller.phase == .ready else { return false }
+        send(fill)
+        return true
     }
 
     /// The code for a key typed into the account sheet, to compare with the phone's.

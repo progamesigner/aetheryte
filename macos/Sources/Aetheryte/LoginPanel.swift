@@ -32,6 +32,11 @@ struct LoginPanel: View {
         .alert("找不到遊戲設定資料夾", isPresented: $settingsFolderMissing) {} message: {
             Text("遊戲第一次執行後才會建立這個資料夾。\n\(controller.gameSettingsFolder.path)")
         }
+        .alert(
+            "無法確認身分", isPresented: Binding(get: { accounts.unlockNotice != nil }, set: { if !$0 { accounts.unlockNotice = nil } })
+        ) {} message: {
+            Text(accounts.unlockNotice ?? "")
+        }
         .onChange(of: announcement) { _, text in
             if let text { AccessibilityNotification.Announcement(text).post() }
         }
@@ -104,8 +109,13 @@ struct LoginPanel: View {
     private var primaryButton: some View {
         let action = controller.primaryAction
         // Every role shares the Launch button's style; only the label and enabled state change.
+        let unlock = action == .launch || action == .loggingIn ? accounts.launchUnlock : nil
         return Button(action: primary) {
-            Text(label(action)).fontWeight(.semibold).frame(maxWidth: .infinity)
+            HStack(spacing: 6) {
+                if let unlock { Image(systemName: unlock == .touchID ? "touchid" : "lock.fill") }
+                Text(label(action)).fontWeight(.semibold)
+            }
+            .frame(maxWidth: .infinity)
         }
         .disabled(!controller.primaryEnabled)
         .keyboardShortcut(action == .launch ? .defaultAction : nil)
@@ -137,10 +147,14 @@ struct LoginPanel: View {
         }
     }
 
-    /// Asks the page to validate and submit; it marks bad fields itself.
+    /// Asks the page to validate and submit; it marks bad fields itself. A locked account unlocks
+    /// first, before the login is reserved, so the system prompt never races the submit timeout.
     private func launch() {
-        guard let attempt = controller.requestLogin() else { return }
-        submitAttempt = attempt
+        guard controller.primaryAction == .launch, controller.primaryEnabled else { return }
+        Task {
+            guard await accounts.unlockForLaunch(), let attempt = controller.requestLogin() else { return }
+            submitAttempt = attempt
+        }
     }
 
     /// Opens the game's settings folder as it is; a missing one is reported, never created.

@@ -38,7 +38,7 @@ struct SettingsView: View {
 }
 
 private struct AccountSettings: View {
-    let accounts: AccountsModel
+    @ObservedObject var accounts: AccountsModel
     @ObservedObject var list: AccountList
     /// The email typed into the login page, offered for a new account.
     let email: String
@@ -78,6 +78,17 @@ private struct AccountSettings: View {
                 }
             } footer: {
                 Footnote(text: "密碼存在這台 Mac 的鑰匙圈，Aetheryte 的設定裡只有名稱和電子郵件。")
+            }
+            Section {
+                let method = accounts.unlockMethod
+                Toggle(isOn: $accounts.unlockFirst) {
+                    Text(method == .password ? "按啟動遊戲時先輸入 Mac 的密碼確認" : "按啟動遊戲時先用 Touch ID 確認")
+                    Text(
+                        method == nil
+                            ? "這台 Mac 沒有設定登入密碼，無法使用。"
+                            : "用在同時儲存了密碼和一次性密碼的帳號：登入欄位會鎖住，按啟動遊戲並確認是你本人後，自動填入並直接登入。")
+                }
+                .disabled(method == nil)
             }
             if let failure = accounts.failure {
                 Section {

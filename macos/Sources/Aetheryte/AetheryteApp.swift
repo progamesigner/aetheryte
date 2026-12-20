@@ -43,7 +43,7 @@ struct AetheryteApp: App {
             machine: Host.current().localizedName ?? ProcessInfo.processInfo.hostName)
         let accounts = AccountsModel(
             list: AccountList(root: defaults, region: region, code: RegionSettings.taiwan),
-            secrets: core, controller: controller)
+            secrets: core, controller: controller, unlocker: SystemUnlocker(), settings: defaults)
         let session = SessionWindow()
         controller.onFinished = { NSApp.terminate(nil) }
         AppDelegate.gameSessionActive = { controller.gameSessionActive }

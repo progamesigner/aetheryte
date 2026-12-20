@@ -58,6 +58,19 @@ final class FakeSecrets: SecretAPI, @unchecked Sendable {
     }
 }
 
+/// Answers every unlock with `answer` and counts the prompts.
+final class FakeUnlocker: Unlocker, @unchecked Sendable {
+    var answer = UnlockResult.verified
+    private(set) var asked = 0
+
+    func method() -> UnlockMethod? { .touchID }
+
+    func unlock(reason: String) async -> UnlockResult {
+        asked += 1
+        return answer
+    }
+}
+
 @MainActor
 final class AccountsTests: XCTestCase {
     func testMovesPre040SettingsUnderTaiwanOnce() {
@@ -205,5 +218,92 @@ final class AccountsTests: XCTestCase {
         XCTAssertFalse(AccountsModel.wantsCode(.gameRunning(pid: nil)))
         XCTAssertFalse(AccountsModel.wantsCode(.conflict([], afterGame: true)))
         XCTAssertEqual(OneTimeCode(code: "012345", expiresAt: 0).spaced, "012 345")
+    }
+
+    /// A model whose controller is ready to log in, with one account that saved a password and key.
+    private func lockedSetup() async throws -> (AccountsModel, FakeUnlocker, MemorySettings) {
+        let root = MemorySettings()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let game = dir.appendingPathComponent("game")
+        try FileManager.default.createDirectory(at: game, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: game.appendingPathComponent("ffxiv_dx11.exe").path, contents: Data())
+        let controller = LaunchController(
+            core: FakeCore(), defaults: MemorySettings(), dataDir: URL(fileURLWithPath: "/tmp/aetheryte-data"),
+            layout: LaunchControllerTests.layout(profiles: URL(fileURLWithPath: "/tmp/profiles")))
+        controller.gameDir = dir.path
+        controller.start(arguments: [])
+        for _ in 0..<200 where controller.phase != .ready { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(controller.phase, .ready)
+        controller.pageReady(recaptchaLoaded: true)
+
+        let unlocker = FakeUnlocker()
+        let model = AccountsModel(
+            list: AccountList(root: root, region: RegionSettings(root: root, region: "tw"), code: "tw"),
+            secrets: FakeSecrets(), controller: controller, unlocker: unlocker, settings: root)
+        await model.save(
+            id: nil, name: "", email: "a@example.com", remember: true, password: "hunter2", totp: true, totpKey: "GOOD")
+        return (model, unlocker, root)
+    }
+
+    func testALockedAccountFillsItsSecretsOnlyAfterUnlockingAtLaunch() async throws {
+        let (model, unlocker, root) = try await lockedSetup()
+        var sent: [[String: Any]] = []
+        model.send = { sent.append($0) }
+        model.unlockFirst = true
+        XCTAssertEqual(root.object(forKey: "unlockBeforeLogin") as? Bool, true)
+        await model.fillPassword()?.value
+        XCTAssertEqual(model.launchUnlock, .touchID)
+        let picked = try XCTUnwrap(model.list.selected)
+        XCTAssertFalse(model.locks(Account(id: "x", region: "tw", name: "", email: "", savedPassword: true)))
+        XCTAssertTrue(model.locks(picked))
+        XCTAssertTrue(sent.contains { $0["pending"] as? Bool == true })
+        XCTAssertFalse(sent.contains { $0["password"] as? String == "hunter2" || $0["otp"] as? String == "123456" })
+
+        unlocker.answer = .refused
+        let refused = await model.unlockForLaunch()
+        XCTAssertFalse(refused)
+        XCTAssertFalse(sent.contains { $0["password"] as? String == "hunter2" })
+
+        unlocker.answer = .verified
+        let unlocked = await model.unlockForLaunch()
+        XCTAssertTrue(unlocked)
+        XCTAssertEqual(sent.last?["password"] as? String, "hunter2")
+        XCTAssertEqual(sent.last?["otp"] as? String, "123456")
+        XCTAssertEqual(unlocker.asked, 2)
+    }
+
+    func testWhenTheMacCannotAskTheFieldsOpenWithNothingFilledIn() async throws {
+        let (model, unlocker, _) = try await lockedSetup()
+        var sent: [[String: Any]] = []
+        model.send = { sent.append($0) }
+        model.unlockFirst = true
+        unlocker.answer = .unavailable
+        let first = await model.unlockForLaunch()
+        XCTAssertFalse(first)
+        XCTAssertEqual(sent.last?["pending"] as? Bool, false)
+        XCTAssertNil(model.launchUnlock)
+        XCTAssertNotNil(model.unlockNotice)
+        XCTAssertFalse(sent.contains { $0["password"] as? String == "hunter2" || $0["otp"] as? String == "123456" })
+
+        // What was typed goes out without asking again, until the account is picked anew.
+        let typed = await model.unlockForLaunch()
+        XCTAssertTrue(typed)
+        XCTAssertEqual(unlocker.asked, 1)
+        model.refill()
+        XCTAssertEqual(sent.last?["pending"] as? Bool, true)
+    }
+
+    func testWithUnlockingOffLaunchNeverAsks() async throws {
+        let (model, unlocker, _) = try await lockedSetup()
+        var sent: [[String: Any]] = []
+        model.send = { sent.append($0) }
+        await model.fillPassword()?.value
+        XCTAssertTrue(sent.contains { $0["pending"] as? Bool == false })
+        XCTAssertNil(model.launchUnlock)
+        XCTAssertTrue(sent.contains { $0["password"] as? String == "hunter2" })
+        let launched = await model.unlockForLaunch()
+        XCTAssertTrue(launched)
+        XCTAssertEqual(unlocker.asked, 0)
     }
 }
