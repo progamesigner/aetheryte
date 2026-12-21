@@ -7,9 +7,12 @@ final class FakeSecrets: SecretAPI, @unchecked Sendable {
     private let lock = NSLock()
     private var passwords: [String: String] = [:]
     var failing: String?
+    /// Holds password reads until left, so a test can act while one is in flight.
+    let reads = DispatchGroup()
 
     func password(account: String) -> Result<String?, SecretFailure> {
-        lock.withLock { failing.map { .failure(SecretFailure(kind: $0)) } ?? .success(passwords[account]) }
+        reads.wait()
+        return lock.withLock { failing.map { .failure(SecretFailure(kind: $0)) } ?? .success(passwords[account]) }
     }
 
     func setPassword(account: String, _ password: String) -> Result<Void, SecretFailure> {
@@ -221,7 +224,9 @@ final class AccountsTests: XCTestCase {
     }
 
     /// A model whose controller is ready to log in, with one account that saved a password and key.
-    private func lockedSetup() async throws -> (AccountsModel, FakeUnlocker, MemorySettings) {
+    private func lockedSetup(secrets: FakeSecrets = FakeSecrets()) async throws
+        -> (AccountsModel, FakeUnlocker, MemorySettings)
+    {
         let root = MemorySettings()
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
@@ -240,10 +245,23 @@ final class AccountsTests: XCTestCase {
         let unlocker = FakeUnlocker()
         let model = AccountsModel(
             list: AccountList(root: root, region: RegionSettings(root: root, region: "tw"), code: "tw"),
-            secrets: FakeSecrets(), controller: controller, unlocker: unlocker, settings: root)
+            secrets: secrets, controller: controller, unlocker: unlocker, settings: root)
         await model.save(
             id: nil, name: "", email: "a@example.com", remember: true, password: "hunter2", totp: true, totpKey: "GOOD")
         return (model, unlocker, root)
+    }
+
+    func testTurningUnlockingOnDropsAPasswordStillBeingRead() async throws {
+        let secrets = FakeSecrets()
+        let (model, _, _) = try await lockedSetup(secrets: secrets)
+        secrets.reads.enter()
+        let reading = model.fillPassword()
+        var sent: [[String: Any]] = []
+        model.send = { sent.append($0) }
+        model.unlockFirst = true
+        secrets.reads.leave()
+        await reading?.value
+        XCTAssertFalse(sent.contains { $0["password"] as? String == "hunter2" })
     }
 
     func testALockedAccountFillsItsSecretsOnlyAfterUnlockingAtLaunch() async throws {

@@ -224,6 +224,8 @@ public final class AccountsModel: ObservableObject {
 
     /// Bumped by every code read, so only the latest refresh fills the page.
     private var totpGeneration = 0
+    /// Bumped by every password fill, so a read that a later lock or pick overtook is dropped.
+    private var passwordGeneration = 0
     private var phaseWatch: AnyCancellable?
 
     public init(
@@ -286,6 +288,8 @@ public final class AccountsModel: ObservableObject {
     /// A locked account's secrets wait for Launch, and the page says so.
     @discardableResult
     public func fillPassword() -> Task<Void, Never>? {
+        passwordGeneration += 1
+        let generation = passwordGeneration
         let locked = list.selected.map(locks) ?? false
         let waits = list.selected.map(waitsForUnlock) ?? false
         launchUnlock = waits ? unlockMethod ?? .password : nil
@@ -298,7 +302,8 @@ public final class AccountsModel: ObservableObject {
             let result = await Task.detached { secrets.password(account: account.id) }.value
             switch result {
             case .success(let password?):
-                guard list.selectedID == account.id, controller.phase == .ready else { return }
+                guard generation == passwordGeneration, list.selectedID == account.id, controller.phase == .ready
+                else { return }
                 send(["type": "prefill", "email": account.email, "password": password])
             case .success(nil):
                 break

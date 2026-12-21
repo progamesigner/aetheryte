@@ -125,6 +125,7 @@ public sealed partial class MainWindow
     /// </summary>
     private async void FillPassword()
     {
+        var generation = ++_passwordGeneration;
         var locked = _accounts.Selected is { } selected && _accounts.Locks(selected);
         PostToPage(Json.Object(w =>
         {
@@ -140,9 +141,13 @@ public sealed partial class MainWindow
             ShowAccountsError(kind);
             return;
         }
-        if (password is null || _accounts.Selected?.Id != account.Id || _controller.Phase != LaunchPhase.Ready) return;
+        if (password is null || generation != _passwordGeneration || _accounts.Selected?.Id != account.Id
+            || _controller.Phase != LaunchPhase.Ready) return;
         PostPrefill(account.Email, password);
     }
+
+    /// <summary>Bumped by every password fill, so a read that a later lock or pick overtook is dropped.</summary>
+    private int _passwordGeneration;
 
     /// <summary>Bumped by every read, so only the latest refresh timer fills the page.</summary>
     private int _totpGeneration;
