@@ -388,36 +388,50 @@ public final class AccountsModel: ObservableObject {
     /// The code for a key typed into the account sheet, to compare with the phone's.
     public func previewTotp(_ key: String) -> OneTimeCode? { secrets.previewTotp(key) }
 
-    /// 新增帳號 (nil id) or 編輯帳號. A nil password keeps the saved one; `remember` off forgets it.
-    /// Likewise a nil key keeps the saved one-time password key; `totp` off forgets it.
-    public func save(
-        id: String?, name: String, email: String, remember: Bool, password: String?,
-        totp: Bool = false, totpKey: String? = nil
-    ) async {
-        let account: Account
-        if let id, let existing = list.find(id) {
-            list.edit(id, name: name, email: email)
-            account = existing
-        } else {
-            account = list.add(name: name, email: email)
-        }
-        let secrets = secrets
-        let id = account.id
-        if remember, let password, !password.isEmpty {
-            let result = await Task.detached { secrets.setPassword(account: id, password) }.value
-            record(result, id: id) { $0.setSavedPassword(id, true) }
-        } else if !remember, account.savedPassword {
-            let result = await Task.detached { secrets.deletePassword(account: id) }.value
-            record(result, id: id) { $0.setSavedPassword(id, false) }
-        }
-        if totp, let totpKey, !totpKey.isEmpty {
-            let result = await Task.detached { secrets.setTotp(account: id, totpKey) }.value
-            record(result, id: id) { $0.setSavedTotp(id, true) }
-        } else if !totp, account.savedTotp {
-            let result = await Task.detached { secrets.deleteTotp(account: id) }.value
-            record(result, id: id) { $0.setSavedTotp(id, false) }
-        }
+    /// 新增帳號. An empty password or a nil key saves none.
+    public func add(name: String, email: String, password: String, totpKey: String?) async {
+        let id = list.add(name: name, email: email).id
+        if !password.isEmpty { await store(password: password, for: id) }
+        if let totpKey { await store(totpKey: totpKey, for: id) }
+        refill(ifPicked: id)
+    }
+
+    public func rename(_ id: String, name: String, email: String) {
+        list.edit(id, name: name, email: email)
+        refill(ifPicked: id)
+    }
+
+    /// Updates the saved password: an empty one keeps it, nil forgets it.
+    public func setPassword(_ id: String, _ password: String?) async {
+        if password?.isEmpty == true { return }
+        await store(password: password, for: id)
+        refill(ifPicked: id)
+    }
+
+    /// Updates the saved one-time password key; nil forgets it.
+    public func setTotpKey(_ id: String, _ key: String?) async {
+        await store(totpKey: key, for: id)
+        refill(ifPicked: id)
+    }
+
+    private func refill(ifPicked id: String) {
         if list.selectedID == id { refill() }
+    }
+
+    private func store(password: String?, for id: String) async {
+        let secrets = secrets
+        let result = await Task.detached {
+            if let password { secrets.setPassword(account: id, password) } else { secrets.deletePassword(account: id) }
+        }.value
+        record(result) { $0.setSavedPassword(id, password != nil) }
+    }
+
+    private func store(totpKey: String?, for id: String) async {
+        let secrets = secrets
+        let result = await Task.detached {
+            if let totpKey { secrets.setTotp(account: id, totpKey) } else { secrets.deleteTotp(account: id) }
+        }.value
+        record(result) { $0.setSavedTotp(id, totpKey != nil) }
     }
 
     public func remove(_ id: String) async {
@@ -434,7 +448,7 @@ public final class AccountsModel: ObservableObject {
         }
     }
 
-    private func record(_ result: Result<Void, SecretFailure>, id: String, then mark: (AccountList) -> Void) {
+    private func record(_ result: Result<Void, SecretFailure>, then mark: (AccountList) -> Void) {
         switch result {
         case .success: mark(list)
         case .failure(let failure): self.failure = failure.message

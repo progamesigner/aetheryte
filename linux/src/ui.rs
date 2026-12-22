@@ -5,7 +5,9 @@ use relm4::gtk::{self, gdk, gio, glib};
 
 use std::cell::RefCell;
 
-use crate::app::{AccountForm, Folder, Msg};
+use aetheryte_core::secrets::SecretKind;
+
+use crate::app::{AccountForm, AccountPart, Folder, Msg};
 use crate::config::Account;
 
 const CSS: &str = "
@@ -141,7 +143,7 @@ pub struct Prefs {
 }
 
 impl Prefs {
-    /// One row per account: name, email and whether its password is saved, with edit and remove.
+    /// One row per account: name, email and whether its password is saved, with its edit menu and remove.
     pub fn set_accounts(&self, input: &relm4::Sender<Msg>, accounts: &[&Account]) {
         for row in self.account_rows.borrow_mut().drain(..) {
             self.accounts_group.remove(&row);
@@ -173,8 +175,33 @@ impl Prefs {
                     account.email
                 )))
                 .build();
-            let edit = gtk::Button::builder()
+            let parts = gio::Menu::new();
+            for (label, action) in [
+                ("編輯名稱與電子郵件…", "prefs.account-name"),
+                (
+                    if account.saved_password {
+                        "更改密碼…"
+                    } else {
+                        "儲存密碼…"
+                    },
+                    "prefs.account-password",
+                ),
+                (
+                    if account.saved_totp {
+                        "更新一次性密碼金鑰…"
+                    } else {
+                        "產生一次性密碼…"
+                    },
+                    "prefs.account-totp",
+                ),
+            ] {
+                let item = gio::MenuItem::new(Some(label), None);
+                item.set_action_and_target_value(Some(action), Some(&account.id.to_variant()));
+                parts.append_item(&item);
+            }
+            let edit = gtk::MenuButton::builder()
                 .icon_name("document-edit-symbolic")
+                .menu_model(&parts)
                 .tooltip_text("編輯")
                 .valign(gtk::Align::Center)
                 .css_classes(["flat"])
@@ -183,9 +210,6 @@ impl Prefs {
                 "編輯 {}",
                 account.label()
             ))]);
-            let id = account.id.clone();
-            let sender = input.clone();
-            edit.connect_clicked(move |_| sender.emit(Msg::EditAccount(id.clone())));
             let remove = gtk::Button::builder()
                 .icon_name("user-trash-symbolic")
                 .tooltip_text("移除")
@@ -1067,6 +1091,20 @@ pub fn preferences(input: &relm4::Sender<Msg>, prefix: &str, proton: &str, umu: 
     let sender = input.clone();
     new_profile.connect_activate(move |_, _| sender.emit(Msg::NewProfile));
     actions.add_action(&new_profile);
+    for (name, part) in [
+        ("account-name", AccountPart::Name),
+        ("account-password", AccountPart::Password),
+        ("account-totp", AccountPart::Totp),
+    ] {
+        let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
+        let sender = input.clone();
+        action.connect_activate(move |_, id| {
+            if let Some(id) = id.and_then(|id| id.get::<String>()) {
+                sender.emit(Msg::EditAccount(id, part));
+            }
+        });
+        actions.add_action(&action);
+    }
     dialog.insert_action_group("prefs", Some(&actions));
     game_page.add(&folders);
     let sync_group = adw::PreferencesGroup::builder()
@@ -1162,192 +1200,315 @@ pub fn preferences(input: &relm4::Sender<Msg>, prefix: &str, proton: &str, umu: 
     }
 }
 
-/// 新增帳號 or 編輯帳號. An empty password keeps the saved one; 儲存密碼 off forgets it.
-pub fn account_dialog(
-    input: &relm4::Sender<Msg>,
-    account: Option<&Account>,
-    email_hint: &str,
+/// A dialog over the preferences with 取消 and `confirm`; `remove` adds a destructive answer.
+fn account_dialog(
+    title: &str,
+    body: Option<&str>,
+    confirm: &str,
+    remove: Option<&str>,
 ) -> adw::AlertDialog {
-    let editing = account.is_some();
-    let dialog = adw::AlertDialog::new(
-        Some(if editing {
-            "編輯帳號"
-        } else {
-            "新增帳號"
-        }),
-        None,
-    );
-    dialog.add_responses(&[
-        ("cancel", "取消"),
-        ("save", if editing { "儲存" } else { "新增" }),
-    ]);
+    let dialog = adw::AlertDialog::new(Some(title), body);
+    dialog.add_response("cancel", "取消");
+    if let Some(remove) = remove {
+        dialog.add_response("remove", remove);
+        dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    }
+    dialog.add_response("save", confirm);
     dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
     dialog.set_default_response(Some("save"));
     dialog.set_close_response("cancel");
-    let name = adw::EntryRow::builder()
-        .title("名稱（選填）")
-        .max_length(32)
-        .build();
-    let email = adw::EntryRow::builder()
-        .title("電子郵件")
-        .activates_default(true)
-        .build();
-    let saved = account.is_some_and(|a| a.saved_password);
-    let password = adw::PasswordEntryRow::builder()
-        .title(if saved {
-            "新密碼（留空表示不變更）"
-        } else {
-            "密碼"
-        })
-        .activates_default(true)
-        .build();
-    let remember = adw::SwitchRow::builder()
-        .title("儲存密碼")
-        .subtitle("存在系統的鑰匙圈，選這個帳號時自動填入")
-        .active(saved || !editing)
-        .build();
-    match account {
-        Some(account) => {
-            name.set_text(&account.name);
-            email.set_text(&account.email);
-        }
-        None => email.set_text(email_hint),
-    }
+    dialog
+}
+
+fn boxed_list(rows: &[&gtk::Widget]) -> gtk::ListBox {
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["boxed-list"])
         .build();
-    list.append(&name);
-    list.append(&email);
-    list.append(&remember);
-    list.append(&password);
-    remember
-        .bind_property("active", &password, "sensitive")
-        .sync_create()
-        .build();
-    let totp_saved = account.is_some_and(|a| a.saved_totp);
+    for row in rows {
+        list.append(*row);
+    }
+    list
+}
+
+fn name_row(text: &str) -> adw::EntryRow {
+    adw::EntryRow::builder()
+        .title("名稱（選填）")
+        .max_length(32)
+        .text(text)
+        .build()
+}
+
+fn email_row(text: &str) -> adw::EntryRow {
+    adw::EntryRow::builder()
+        .title("電子郵件")
+        .activates_default(true)
+        .text(text)
+        .build()
+}
+
+fn password_row(title: &str) -> adw::PasswordEntryRow {
+    adw::PasswordEntryRow::builder()
+        .title(title)
+        .activates_default(true)
+        .build()
+}
+
+/// 新增帳號. A password filled in is saved; an empty one is not.
+pub fn add_account_dialog(input: &relm4::Sender<Msg>, email_hint: &str) -> adw::AlertDialog {
+    let dialog = account_dialog(
+        "新增帳號",
+        Some("填了密碼就會存在系統的鑰匙圈，留空就不儲存。"),
+        "新增",
+        None,
+    );
+    let (name, email, password) = (
+        name_row(""),
+        email_row(email_hint),
+        password_row("密碼（選填）"),
+    );
     let totp = adw::SwitchRow::builder()
         .title("讓 Aetheryte 產生一次性密碼")
         .subtitle("預設關閉。開啟後，密碼和一次性密碼都存在這台電腦")
-        .active(totp_saved)
         .build();
-    let key = adw::PasswordEntryRow::builder()
-        .title(if totp_saved {
-            "新金鑰（留空表示不變更）"
-        } else {
-            "金鑰（otpauth:// 連結或 Base32）"
-        })
-        .activates_default(true)
-        .build();
-    let preview = adw::ActionRow::builder()
-        .title("目前的一次性密碼")
-        .subtitle("跟手機上的一樣嗎？")
-        .visible(false)
-        .build();
-    let code = label("", &["title-3", "numeric"]);
-    preview.add_suffix(&code);
-    let otp_list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .css_classes(["boxed-list"])
-        .build();
-    otp_list.append(&totp);
-    otp_list.append(&key);
-    otp_list.append(&preview);
-    totp.bind_property("active", &key, "visible")
+    let key = TotpKeyRows::new("金鑰（otpauth:// 連結或 Base32）");
+    totp.bind_property("active", &key.key, "visible")
         .sync_create()
         .build();
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.append(&list);
-    content.append(&otp_list);
+    content.append(&boxed_list(&[
+        name.upcast_ref(),
+        email.upcast_ref(),
+        password.upcast_ref(),
+    ]));
+    content.append(&boxed_list(&[
+        totp.upcast_ref(),
+        key.key.upcast_ref(),
+        key.preview.upcast_ref(),
+    ]));
     dialog.set_extra_child(Some(&content));
 
-    // Shows the typed key's code, or why it is no key; Some(key) once it is usable.
-    let show_code = {
-        let (totp, key, preview, code) = (totp.clone(), key.clone(), preview.clone(), code.clone());
-        move || -> Option<String> {
-            let typed = key.text();
-            preview.set_visible(totp.is_active() && !typed.trim().is_empty());
-            let normalized = aetheryte_core::totp::normalize(&typed).ok();
-            match normalized.as_deref().map(aetheryte_core::totp::code_now) {
-                Some(Ok(now)) => {
-                    preview.set_title("目前的一次性密碼");
-                    preview.set_subtitle("跟手機上的一樣嗎？");
-                    code.set_label(&format!("{} {}", &now.code[..3], &now.code[3..]));
-                }
-                _ => {
-                    preview.set_title("看不懂這個金鑰");
-                    preview.set_subtitle("請貼上 otpauth:// 連結或 Base32 金鑰");
-                    code.set_label("");
-                }
-            }
-            normalized
-        }
-    };
-    let check = {
-        let (alert, email, totp, key, show_code) = (
-            dialog.clone(),
-            email.clone(),
-            totp.clone(),
-            key.clone(),
-            show_code.clone(),
-        );
+    // Weak, so a closed dialog and the secrets typed into it go away.
+    let check = std::rc::Rc::new(glib::clone!(
+        #[weak]
+        dialog,
+        #[weak]
+        email,
+        #[weak]
+        totp,
+        #[weak]
+        key,
         move || {
-            let usable = show_code().is_some();
-            let otp_ok = !totp.is_active() || usable || (totp_saved && key.text().is_empty());
-            alert.set_response_enabled("save", email.text().contains('@') && otp_ok);
+            let usable = key.usable().is_some();
+            key.preview
+                .set_visible(totp.is_active() && !key.key.text().trim().is_empty());
+            dialog.set_response_enabled(
+                "save",
+                email.text().contains('@') && (!totp.is_active() || usable),
+            );
         }
-    };
+    ));
     check();
     email.connect_changed({
         let check = check.clone();
         move |_| check()
     });
-    key.connect_changed({
+    key.key.connect_changed({
         let check = check.clone();
         move |_| check()
     });
-    // Turning it on asks first; a key already saved was accepted before.
-    let accepted = std::rc::Rc::new(std::cell::Cell::new(totp_saved));
+    // Turning it on asks first; only 開啟 keeps it on.
     totp.connect_active_notify({
-        let (alert, accepted, check) = (dialog.clone(), accepted.clone(), check.clone());
+        let alert = dialog.downgrade();
         move |totp| {
             check();
-            if totp.is_active() && !accepted.get() {
-                totp_risk_dialog(totp, &accepted).present(Some(&alert));
+            if totp.is_active() {
+                let totp = totp.clone();
+                totp_risk_dialog(move |accepted| {
+                    if !accepted {
+                        totp.set_active(false);
+                    }
+                })
+                .present(alert.upgrade().as_ref());
             }
         }
     });
-    // The code changes every 30 seconds while the dialog is open.
-    let ticking = key.downgrade();
-    glib::timeout_add_seconds_local(1, move || {
-        if ticking.upgrade().is_none() {
-            return glib::ControlFlow::Break;
-        }
-        show_code();
-        glib::ControlFlow::Continue
-    });
-    let id = account.map(|a| a.id.clone());
     let sender = input.clone();
     dialog.connect_response(Some("save"), move |_, _| {
         let typed = password.text().to_string();
-        sender.emit(Msg::SaveAccount(AccountForm {
-            id: id.clone(),
+        sender.emit(Msg::AddAccount(AccountForm {
             name: name.text().to_string(),
             email: email.text().to_string(),
-            remember: remember.is_active(),
             password: (!typed.is_empty()).then_some(typed),
-            totp: totp.is_active(),
-            totp_key: aetheryte_core::totp::normalize(&key.text()).ok(),
+            totp_key: key.usable().filter(|_| totp.is_active()),
         }))
     });
     dialog
 }
 
-/// Explains what keeping the key here gives up; only 我了解風險 lets 開啟 keep the switch on.
-fn totp_risk_dialog(
-    totp: &adw::SwitchRow,
-    accepted: &std::rc::Rc<std::cell::Cell<bool>>,
-) -> adw::AlertDialog {
+pub fn name_dialog(input: &relm4::Sender<Msg>, account: &Account) -> adw::AlertDialog {
+    let dialog = account_dialog("編輯名稱與電子郵件", None, "儲存", None);
+    let (name, email) = (name_row(&account.name), email_row(&account.email));
+    dialog.set_extra_child(Some(&boxed_list(&[name.upcast_ref(), email.upcast_ref()])));
+    email.connect_changed(glib::clone!(
+        #[weak]
+        dialog,
+        move |email| dialog.set_response_enabled("save", email.text().contains('@'))
+    ));
+    let (sender, id) = (input.clone(), account.id.clone());
+    dialog.connect_response(Some("save"), move |_, _| {
+        sender.emit(Msg::RenameAccount {
+            id: id.clone(),
+            name: name.text().to_string(),
+            email: email.text().to_string(),
+        })
+    });
+    dialog
+}
+
+/// 更改密碼 or 儲存密碼; it can also forget the saved one.
+pub fn password_dialog(input: &relm4::Sender<Msg>, account: &Account) -> adw::AlertDialog {
+    let (title, body, field, remove) = if account.saved_password {
+        (
+            "更改密碼",
+            "只更新這台電腦儲存的密碼，不會更改遊戲帳號本身的密碼。",
+            "新密碼",
+            Some("移除儲存的密碼"),
+        )
+    } else {
+        (
+            "儲存密碼",
+            "密碼存在系統的鑰匙圈，選這個帳號時自動填入。",
+            "密碼",
+            None,
+        )
+    };
+    let dialog = account_dialog(title, Some(body), "儲存", remove);
+    let password = password_row(field);
+    dialog.set_extra_child(Some(&boxed_list(&[password.upcast_ref()])));
+    dialog.set_response_enabled("save", false);
+    password.connect_changed(glib::clone!(
+        #[weak]
+        dialog,
+        move |password| dialog.set_response_enabled("save", !password.text().is_empty())
+    ));
+    store_answer(&dialog, input, account, SecretKind::Password, move || {
+        Some(password.text().to_string()).filter(|typed| !typed.is_empty())
+    });
+    dialog
+}
+
+/// Takes a new one-time password key; it can also forget the saved one.
+pub fn totp_dialog(input: &relm4::Sender<Msg>, account: &Account) -> adw::AlertDialog {
+    let (title, field, remove) = if account.saved_totp {
+        ("更新一次性密碼金鑰", "新金鑰", Some("移除金鑰"))
+    } else {
+        ("產生一次性密碼", "金鑰", None)
+    };
+    let body = "貼上 otpauth:// 連結或 Base32 金鑰。";
+    let dialog = account_dialog(title, Some(body), "儲存", remove);
+    let key = TotpKeyRows::new(field);
+    dialog.set_extra_child(Some(&boxed_list(&[
+        key.key.upcast_ref(),
+        key.preview.upcast_ref(),
+    ])));
+    dialog.set_response_enabled("save", false);
+    key.key.connect_changed(glib::clone!(
+        #[weak]
+        dialog,
+        #[weak]
+        key,
+        move |typed| {
+            key.preview.set_visible(!typed.text().trim().is_empty());
+            dialog.set_response_enabled("save", key.usable().is_some());
+        }
+    ));
+    store_answer(&dialog, input, account, SecretKind::Totp, move || {
+        key.usable()
+    });
+    dialog
+}
+
+/// 儲存 stores what was typed, the destructive answer forgets the saved secret.
+fn store_answer(
+    dialog: &adw::AlertDialog,
+    input: &relm4::Sender<Msg>,
+    account: &Account,
+    kind: SecretKind,
+    typed: impl Fn() -> Option<String> + 'static,
+) {
+    let (sender, id) = (input.clone(), account.id.clone());
+    dialog.connect_response(None, move |_, response| {
+        let value = match response {
+            "save" => typed(),
+            "remove" => None,
+            _ => return,
+        };
+        // Nothing typed keeps the saved secret; only the destructive answer forgets it.
+        if value.is_some() || response == "remove" {
+            sender.emit(Msg::StoreSecret(id.clone(), kind, value));
+        }
+    });
+}
+
+/// The key field and the code it gives now, to compare with the phone's.
+#[derive(Clone, glib::Downgrade)]
+pub struct TotpKeyRows {
+    key: adw::PasswordEntryRow,
+    preview: adw::ActionRow,
+    code: gtk::Label,
+}
+
+impl TotpKeyRows {
+    fn new(title: &str) -> Self {
+        let preview = adw::ActionRow::builder().visible(false).build();
+        let code = label("", &["title-3", "numeric"]);
+        preview.add_suffix(&code);
+        let rows = Self {
+            key: password_row(title),
+            preview,
+            code,
+        };
+        // The code changes every 30 seconds while the dialog is open.
+        glib::timeout_add_seconds_local(
+            1,
+            glib::clone!(
+                #[weak]
+                rows,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    rows.usable();
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+        rows
+    }
+
+    /// Shows the typed key's code, or why it is no key; Some(key) once it is usable.
+    fn usable(&self) -> Option<String> {
+        let normalized = aetheryte_core::totp::normalize(&self.key.text()).ok();
+        match normalized.as_deref().map(aetheryte_core::totp::code_now) {
+            Some(Ok(now)) => {
+                self.preview.set_title("目前的一次性密碼");
+                self.preview.set_subtitle("跟手機上的一樣嗎？");
+                self.code
+                    .set_label(&format!("{} {}", &now.code[..3], &now.code[3..]));
+            }
+            _ => {
+                self.preview.set_title("看不懂這個金鑰");
+                self.preview
+                    .set_subtitle("請貼上 otpauth:// 連結或 Base32 金鑰");
+                self.code.set_label("");
+            }
+        }
+        normalized
+    }
+}
+
+/// Explains what keeping the key here gives up; only 我了解風險 lets `answered` get true.
+pub fn totp_risk_dialog(answered: impl Fn(bool) + 'static) -> adw::AlertDialog {
     let dialog = adw::AlertDialog::new(
         Some("讓 Aetheryte 產生一次性密碼？"),
         Some(
@@ -1361,18 +1522,13 @@ fn totp_risk_dialog(
     dialog.set_close_response("cancel");
     dialog.set_response_enabled("enable", false);
     let understood = gtk::CheckButton::with_label("我了解風險");
-    let alert = dialog.clone();
-    understood
-        .connect_toggled(move |check| alert.set_response_enabled("enable", check.is_active()));
+    understood.connect_toggled(glib::clone!(
+        #[weak]
+        dialog,
+        move |check| dialog.set_response_enabled("enable", check.is_active())
+    ));
     dialog.set_extra_child(Some(&understood));
-    let (totp, accepted) = (totp.clone(), accepted.clone());
-    dialog.connect_response(None, move |_, response| {
-        if response == "enable" {
-            accepted.set(true);
-        } else {
-            totp.set_active(false);
-        }
-    });
+    dialog.connect_response(None, move |_, response| answered(response == "enable"));
     dialog
 }
 

@@ -111,8 +111,16 @@ pub enum Msg {
     NewAccount,
     ManageAccounts,
     ShowAccountsPage,
-    EditAccount(String),
-    SaveAccount(AccountForm),
+    AddAccount(AccountForm),
+    /// Opens the dialog that changes this part of the account.
+    EditAccount(String, AccountPart),
+    RenameAccount {
+        id: String,
+        name: String,
+        email: String,
+    },
+    /// Saves an account's secret; None forgets the saved one.
+    StoreSecret(String, SecretKind, Option<String>),
     AskRemoveAccount(String),
     RemoveAccount(String),
     /// The account and its password as read from the keyring; None when none is saved.
@@ -197,8 +205,10 @@ impl std::fmt::Debug for Msg {
             Self::NewAccount => "NewAccount",
             Self::ManageAccounts => "ManageAccounts",
             Self::ShowAccountsPage => "ShowAccountsPage",
-            Self::EditAccount(_) => "EditAccount",
-            Self::SaveAccount(_) => "SaveAccount",
+            Self::AddAccount(_) => "AddAccount",
+            Self::EditAccount(..) => "EditAccount",
+            Self::RenameAccount { .. } => "RenameAccount",
+            Self::StoreSecret(..) => "StoreSecret",
             Self::AskRemoveAccount(_) => "AskRemoveAccount",
             Self::RemoveAccount(_) => "RemoveAccount",
             Self::SecretRead(..) => "SecretRead",
@@ -209,20 +219,21 @@ impl std::fmt::Debug for Msg {
     }
 }
 
-/// What the account dialog submits; the password is only ever held in memory.
+/// What 新增帳號 submits; the secrets are only ever held in memory, and None saves none.
 pub struct AccountForm {
-    /// None adds a new account.
-    pub id: Option<String>,
     pub name: String,
     pub email: String,
-    /// 儲存密碼: off forgets a saved password.
-    pub remember: bool,
-    /// A newly typed password; None keeps the saved one.
     pub password: Option<String>,
-    /// 讓 Aetheryte 產生一次性密碼: off forgets a saved key.
-    pub totp: bool,
-    /// A newly typed key, already checked; None keeps the saved one.
+    /// A key already checked.
     pub totp_key: Option<String>,
+}
+
+/// The parts of a saved account that change on their own.
+#[derive(Clone, Copy)]
+pub enum AccountPart {
+    Name,
+    Password,
+    Totp,
 }
 
 pub struct App {
@@ -980,7 +991,7 @@ impl Component for App {
                 } else {
                     self.email.as_str()
                 };
-                let dialog = ui::account_dialog(sender.input_sender(), None, email);
+                let dialog = ui::add_account_dialog(sender.input_sender(), email);
                 match &widgets.prefs {
                     Some(prefs) => dialog.present(Some(&prefs.dialog)),
                     None => dialog.present(Some(root)),
@@ -997,50 +1008,63 @@ impl Component for App {
                     prefs.dialog.set_visible_page(&prefs.accounts_page);
                 }
             }
-            Msg::EditAccount(id) => {
-                if let (Some(account), Some(prefs)) = (self.config.account(&id), &widgets.prefs) {
-                    ui::account_dialog(sender.input_sender(), Some(account), "")
-                        .present(Some(&prefs.dialog));
-                }
-            }
-            Msg::SaveAccount(form) => {
-                let id = match &form.id {
-                    Some(id) if self.config.edit_account(id, &form.name, &form.email) => id.clone(),
-                    Some(_) => return,
-                    None => {
-                        let id = glib::uuid_string_random().to_string();
-                        self.config.add_account(id.clone(), &form.name, &form.email);
-                        id
-                    }
-                };
+            Msg::AddAccount(form) => {
+                let id = glib::uuid_string_random().to_string();
+                self.config.add_account(id.clone(), &form.name, &form.email);
                 save(&self.data, &self.config, widgets);
                 self.show_account(widgets);
                 self.refresh_accounts(widgets, &sender);
-                let Some(account) = self.config.account(&id) else {
-                    return;
-                };
-                let (saved, saved_totp) = (account.saved_password, account.saved_totp);
-                let input = sender.input_sender();
-                let password = match (form.remember, form.password) {
-                    (true, Some(password)) => Some(Some(password)),
-                    (false, _) if saved => Some(None),
-                    _ => None,
-                };
-                let key = match (form.totp, form.totp_key) {
-                    (true, Some(key)) => Some(Some(key)),
-                    (false, _) if saved_totp => Some(None),
-                    _ => None,
-                };
-                let unchanged = password.is_none() && key.is_none();
-                if let Some(password) = password {
-                    store_secret(input.clone(), id.clone(), SecretKind::Password, password);
-                }
-                if let Some(key) = key {
-                    store_secret(input.clone(), id.clone(), SecretKind::Totp, key);
-                }
-                // The keyring is unchanged; a picked account's page still shows the edit.
-                if unchanged && self.config.here().account == id {
+                if form.password.is_none() && form.totp_key.is_none() {
                     self.refill(widgets, &sender);
+                }
+                // SecretStored fills the page once each is saved.
+                let input = sender.input_sender();
+                if form.password.is_some() {
+                    store_secret(
+                        input.clone(),
+                        id.clone(),
+                        SecretKind::Password,
+                        form.password,
+                    );
+                }
+                if form.totp_key.is_some() {
+                    store_secret(input.clone(), id, SecretKind::Totp, form.totp_key);
+                }
+            }
+            Msg::EditAccount(id, part) => {
+                if let (Some(account), Some(prefs)) = (self.config.account(&id), &widgets.prefs) {
+                    let input = sender.input_sender();
+                    match part {
+                        AccountPart::Name => ui::name_dialog(input, account),
+                        AccountPart::Password => ui::password_dialog(input, account),
+                        AccountPart::Totp if account.saved_totp => ui::totp_dialog(input, account),
+                        AccountPart::Totp => {
+                            // A first key is taken only once the risk is accepted.
+                            let next = ui::totp_dialog(input, account);
+                            let parent = prefs.dialog.clone();
+                            ui::totp_risk_dialog(move |accepted| {
+                                if accepted {
+                                    next.present(Some(&parent));
+                                }
+                            })
+                        }
+                    }
+                    .present(Some(&prefs.dialog));
+                }
+            }
+            Msg::RenameAccount { id, name, email } => {
+                if self.config.edit_account(&id, &name, &email) {
+                    save(&self.data, &self.config, widgets);
+                    self.show_account(widgets);
+                    self.refresh_accounts(widgets, &sender);
+                    if self.config.here().account == id {
+                        self.refill(widgets, &sender);
+                    }
+                }
+            }
+            Msg::StoreSecret(id, kind, value) => {
+                if self.config.account(&id).is_some() {
+                    store_secret(sender.input_sender().clone(), id, kind, value);
                 }
             }
             Msg::AskRemoveAccount(id) => {

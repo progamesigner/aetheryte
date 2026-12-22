@@ -151,65 +151,91 @@ final class AccountsTests: XCTestCase {
         XCTAssertEqual((root.object(forKey: "accounts") as! [[String: Any]]).count, 2)
     }
 
-    func testSavingKeepsThePasswordInTheKeychainAndForgettingRemovesIt() async {
-        let root = MemorySettings()
-        let secrets = FakeSecrets()
-        let model = AccountsModel(
+    private func model(root: MemorySettings, secrets: FakeSecrets) -> AccountsModel {
+        AccountsModel(
             list: AccountList(root: root, region: RegionSettings(root: root, region: "tw"), code: "tw"),
             secrets: secrets,
             controller: LaunchController(
                 core: FakeCore(), defaults: MemorySettings(), dataDir: URL(fileURLWithPath: "/tmp/aetheryte-data"),
                 layout: LaunchControllerTests.layout(profiles: URL(fileURLWithPath: "/tmp/profiles"))))
+    }
 
-        await model.save(id: nil, name: "", email: "a@example.com", remember: true, password: "hunter2")
-        let id = model.list.here[0].id
-        XCTAssertEqual(secrets.stored, [id: "hunter2"])
-        XCTAssertTrue(model.list.here[0].savedPassword)
-        XCTAssertFalse(String(describing: root.object(forKey: "accounts")).contains("hunter2"))
+    func testAddingSavesOnlyTheSecretsFilledIn() async throws {
+        let root = MemorySettings()
+        let secrets = FakeSecrets()
+        let model = model(root: root, secrets: secrets)
 
-        // No new password keeps the saved one.
-        await model.save(id: id, name: "主帳號", email: "a@example.com", remember: true, password: nil)
-        XCTAssertEqual(secrets.stored, [id: "hunter2"])
-
-        await model.save(id: id, name: "主帳號", email: "a@example.com", remember: false, password: nil)
+        await model.add(name: "", email: "bare@example.com", password: "", totpKey: nil)
+        let bare = try XCTUnwrap(model.list.selected)
+        XCTAssertFalse(bare.savedPassword || bare.savedTotp)
         XCTAssertEqual(secrets.stored, [:])
-        XCTAssertFalse(model.list.here[0].savedPassword)
+        XCTAssertEqual(secrets.storedKeys, [:])
 
+        await model.add(name: "主帳號", email: "a@example.com", password: "hunter2", totpKey: "GOOD")
+        let full = try XCTUnwrap(model.list.selected)
+        XCTAssertTrue(full.savedPassword && full.savedTotp)
+        XCTAssertEqual(secrets.stored, [full.id: "hunter2"])
+        XCTAssertEqual(secrets.storedKeys, [full.id: "GOOD"])
+        let settings = String(describing: root.object(forKey: "accounts"))
+        XCTAssertFalse(settings.contains("hunter2") || settings.contains("GOOD"))
+    }
+
+    func testEachPartOfAnAccountChangesOnItsOwn() async throws {
+        let secrets = FakeSecrets()
+        let model = model(root: MemorySettings(), secrets: secrets)
+        await model.add(name: "", email: "a@example.com", password: "hunter2", totpKey: "GOOD")
+        let id = try XCTUnwrap(model.list.selectedID)
+
+        model.rename(id, name: "主帳號", email: "b@example.com")
+        XCTAssertEqual(
+            model.list.find(id),
+            Account(id: id, region: "tw", name: "主帳號", email: "b@example.com", savedPassword: true, savedTotp: true))
+        XCTAssertEqual(secrets.stored, [id: "hunter2"])
+        XCTAssertEqual(secrets.storedKeys, [id: "GOOD"])
+
+        await model.setPassword(id, "new")
+        XCTAssertEqual(secrets.stored, [id: "new"])
+        // An empty field keeps the saved password.
+        await model.setPassword(id, "")
+        XCTAssertEqual(secrets.stored, [id: "new"])
+        XCTAssertEqual(model.list.find(id)?.savedPassword, true)
+        XCTAssertEqual(secrets.storedKeys, [id: "GOOD"])
+
+        await model.setTotpKey(id, "GOOD2")
+        XCTAssertEqual(secrets.storedKeys, [id: "GOOD2"])
+        XCTAssertEqual(secrets.stored, [id: "new"])
+
+        await model.setPassword(id, nil)
+        XCTAssertEqual(secrets.stored, [:])
+        XCTAssertEqual(model.list.find(id)?.savedPassword, false)
+        XCTAssertEqual(model.list.find(id)?.savedTotp, true)
+
+        await model.setTotpKey(id, nil)
+        XCTAssertEqual(secrets.storedKeys, [:])
+        XCTAssertEqual(
+            model.list.find(id),
+            Account(id: id, region: "tw", name: "主帳號", email: "b@example.com", savedPassword: false))
+    }
+
+    func testAKeychainFailureIsShownAndMarksNothingSaved() async throws {
+        let secrets = FakeSecrets()
+        let model = model(root: MemorySettings(), secrets: secrets)
+        await model.add(name: "", email: "a@example.com", password: "", totpKey: nil)
+        let id = try XCTUnwrap(model.list.selectedID)
         secrets.failing = "unavailable"
-        await model.save(id: id, name: "主帳號", email: "a@example.com", remember: true, password: "x")
-        XCTAssertFalse(model.list.here[0].savedPassword)
+        await model.setPassword(id, "x")
+        await model.setTotpKey(id, "GOOD")
+        XCTAssertEqual(model.list.find(id)?.savedPassword, false)
+        XCTAssertEqual(model.list.find(id)?.savedTotp, false)
         XCTAssertEqual(model.failure, "找不到鑰匙圈，無法讀取或儲存密碼。")
     }
 
-    func testAOneTimePasswordKeyIsSavedOnlyWhenOnAndGoesWithTheAccount() async {
-        let root = MemorySettings()
+    func testRemovingAnAccountRemovesItsSecrets() async throws {
         let secrets = FakeSecrets()
-        let model = AccountsModel(
-            list: AccountList(root: root, region: RegionSettings(root: root, region: "tw"), code: "tw"),
-            secrets: secrets,
-            controller: LaunchController(
-                core: FakeCore(), defaults: MemorySettings(), dataDir: URL(fileURLWithPath: "/tmp/aetheryte-data"),
-                layout: LaunchControllerTests.layout(profiles: URL(fileURLWithPath: "/tmp/profiles"))))
-
-        await model.save(id: nil, name: "", email: "a@example.com", remember: false, password: nil, totp: false, totpKey: "GOOD")
-        let id = model.list.here[0].id
-        XCTAssertEqual(secrets.storedKeys, [:])
-        XCTAssertFalse(model.list.here[0].savedTotp)
-
-        await model.save(id: id, name: "", email: "a@example.com", remember: false, password: nil, totp: true, totpKey: "GOOD")
-        XCTAssertEqual(secrets.storedKeys, [id: "GOOD"])
-        XCTAssertTrue(model.list.here[0].savedTotp)
-        XCTAssertFalse(String(describing: root.object(forKey: "accounts")).contains("GOOD"))
-
-        // No new key keeps the saved one; turning it off forgets it.
-        await model.save(id: id, name: "", email: "a@example.com", remember: false, password: nil, totp: true, totpKey: nil)
-        XCTAssertEqual(secrets.storedKeys, [id: "GOOD"])
-        await model.save(id: id, name: "", email: "a@example.com", remember: false, password: nil, totp: false)
-        XCTAssertEqual(secrets.storedKeys, [:])
-        XCTAssertFalse(model.list.here[0].savedTotp)
-
-        await model.save(id: id, name: "", email: "a@example.com", remember: false, password: nil, totp: true, totpKey: "GOOD")
-        await model.remove(id)
+        let model = model(root: MemorySettings(), secrets: secrets)
+        await model.add(name: "", email: "a@example.com", password: "hunter2", totpKey: "GOOD")
+        await model.remove(try XCTUnwrap(model.list.selectedID))
+        XCTAssertEqual(secrets.stored, [:])
         XCTAssertEqual(secrets.storedKeys, [:])
     }
 
@@ -246,8 +272,7 @@ final class AccountsTests: XCTestCase {
         let model = AccountsModel(
             list: AccountList(root: root, region: RegionSettings(root: root, region: "tw"), code: "tw"),
             secrets: secrets, controller: controller, unlocker: unlocker, settings: root)
-        await model.save(
-            id: nil, name: "", email: "a@example.com", remember: true, password: "hunter2", totp: true, totpKey: "GOOD")
+        await model.add(name: "", email: "a@example.com", password: "hunter2", totpKey: "GOOD")
         return (model, unlocker, root)
     }
 

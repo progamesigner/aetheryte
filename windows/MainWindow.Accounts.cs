@@ -3,6 +3,7 @@ using global::Windows.Security.Credentials.UI;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 
@@ -36,7 +37,7 @@ public sealed partial class MainWindow
         }
         if (AccountMenu.Items.Count > 0) AccountMenu.Items.Add(new MenuFlyoutSeparator());
         var add = new MenuFlyoutItem { Text = "新增帳號…" };
-        add.Click += (_, _) => _ = EditAccountAsync(null);
+        add.Click += (_, _) => _ = AddAccountAsync();
         AccountMenu.Items.Add(add);
         var manage = new MenuFlyoutItem { Text = "管理帳號…" };
         manage.Click += (_, _) => OpenSettings("accounts");
@@ -60,12 +61,25 @@ public sealed partial class MainWindow
                     + (account.SavedTotp ? " · 一次性密碼存在這台電腦" : ""),
                 Style = (Style)RootGrid.Resources["SettingsDescriptionStyle"],
             });
-            var edit = new Button { Content = "編輯…", VerticalAlignment = VerticalAlignment.Center };
+            var id = account.Id;
+            var parts = new MenuFlyout
+            {
+                MenuFlyoutPresenterStyle = (Style)RootGrid.Resources["MenuPresenterStyle"],
+                Placement = FlyoutPlacementMode.BottomEdgeAlignedRight,
+            };
+            AddPart("編輯名稱與電子郵件…", RenameAccountAsync);
+            AddPart(account.SavedPassword ? "更改密碼…" : "儲存密碼…", ChangePasswordAsync);
+            AddPart(account.SavedTotp ? "更新一次性密碼金鑰…" : "產生一次性密碼…", ChangeTotpAsync);
+            void AddPart(string label, Func<string, Task> change)
+            {
+                var item = new MenuFlyoutItem { Text = label };
+                item.Click += (_, _) => _ = change(id);
+                parts.Items.Add(item);
+            }
+            var edit = new DropDownButton { Content = "編輯", Flyout = parts, VerticalAlignment = VerticalAlignment.Center };
             AutomationPropertiesName(edit, $"編輯 {account.Label}");
             var remove = new Button { Content = "移除…", VerticalAlignment = VerticalAlignment.Center };
             AutomationPropertiesName(remove, $"移除 {account.Label}");
-            var id = account.Id;
-            edit.Click += (_, _) => _ = EditAccountAsync(id);
             remove.Click += (_, _) => _ = RemoveAccountAsync(id);
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             buttons.Children.Add(edit);
@@ -87,7 +101,7 @@ public sealed partial class MainWindow
     private static void AutomationPropertiesName(DependencyObject element, string name) =>
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(element, name);
 
-    private void AddAccount_Click(object sender, RoutedEventArgs e) => _ = EditAccountAsync(null);
+    private void AddAccount_Click(object sender, RoutedEventArgs e) => _ = AddAccountAsync();
 
     /// <summary>Refused while a login may be under way; switching then would change it.</summary>
     private void PickAccount(string id)
@@ -340,55 +354,25 @@ public sealed partial class MainWindow
         w.WriteString("value", key);
     }))).Code;
 
-    /// <summary>新增帳號 (null) or 編輯帳號. An empty password keeps the saved one; 儲存密碼 off forgets it.</summary>
-    private async Task EditAccountAsync(string? id)
+    /// <summary>新增帳號. A password filled in is saved; an empty one is not.</summary>
+    private async Task AddAccountAsync()
     {
-        var account = id is null ? null : _accounts.Find(id);
-        if (id is not null && account is null) return;
-        var saved = account?.SavedPassword == true;
-        var name = new TextBox { Header = "名稱（選填）", MaxLength = 32, Text = account?.Name ?? "" };
-        var email = new TextBox
-        {
-            Header = "電子郵件",
-            InputScope = new InputScope { Names = { new InputScopeName(InputScopeNameValue.EmailSmtpAddress) } },
-            Text = account?.Email ?? (_accounts.Selected is null ? _email : ""),
-        };
-        var remember = new ToggleSwitch { Header = "儲存密碼", IsOn = saved || account is null, OnContent = "存在 Windows 認證管理員", OffContent = "不儲存" };
-        var password = new PasswordBox { Header = saved ? "新密碼（留空表示不變更）" : "密碼" };
-        remember.Toggled += (_, _) => password.IsEnabled = remember.IsOn;
-
-        var totpSaved = account?.SavedTotp == true;
-        var totp = new ToggleSwitch { Header = "讓 Aetheryte 產生一次性密碼", IsOn = totpSaved, OnContent = "密碼和一次性密碼都存在這台電腦", OffContent = "關閉（預設）" };
-        var key = new PasswordBox { Header = totpSaved ? "新金鑰（留空表示不變更）" : "金鑰（otpauth:// 連結或 Base32）" };
-        var preview = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        var otpPanel = new StackPanel { Spacing = 8, Children = { key, preview } };
-        var content = new StackPanel { Spacing = 12, MinWidth = 320, Children = { name, email, remember, password, totp, otpPanel } };
-        var dialog = new ContentDialog
-        {
-            XamlRoot = Content.XamlRoot,
-            RequestedTheme = RootGrid.ActualTheme,
-            Title = account is null ? "新增帳號" : "編輯帳號",
-            Content = new ScrollViewer { Content = content },
-            PrimaryButtonText = account is null ? "新增" : "儲存",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-        string? usableKey = null;
+        var name = NameBox("");
+        var email = EmailBox(_accounts.Selected is null ? _email : "");
+        var password = new PasswordBox { Header = "密碼（選填）", Description = Note("填了密碼就會存在 Windows 認證管理員，選這個帳號時自動填入。留空就不儲存。") };
+        var totp = new ToggleSwitch { Header = "讓 Aetheryte 產生一次性密碼", OnContent = "密碼和一次性密碼都存在這台電腦", OffContent = "關閉（預設）" };
+        var key = new TotpKeyField("金鑰（otpauth:// 連結或 Base32）");
+        var dialog = AccountDialog("新增帳號", "新增", name, email, password, totp, key.Panel);
+        key.TickIn(dialog);
         void Check()
         {
-            otpPanel.Visibility = totp.IsOn ? Visibility.Visible : Visibility.Collapsed;
-            var code = key.Password.Trim().Length == 0 ? null : PreviewTotp(key.Password);
-            usableKey = code is null ? null : key.Password;
-            preview.Text = key.Password.Trim().Length == 0 ? ""
-                : code is null ? "看不懂這個金鑰。請貼上 otpauth:// 連結或 Base32 金鑰。"
-                : $"目前的一次性密碼：{code.Spaced}　跟手機上的一樣嗎？";
-            var otpOk = !totp.IsOn || usableKey is not null || totpSaved && key.Password.Length == 0;
-            dialog.IsPrimaryButtonEnabled = email.Text.Contains('@') && otpOk;
+            key.Panel.Visibility = totp.IsOn ? Visibility.Visible : Visibility.Collapsed;
+            dialog.IsPrimaryButtonEnabled = email.Text.Contains('@') && (!totp.IsOn || key.Usable is not null);
         }
         Check();
         // Turning it on asks first. Only one ContentDialog can be open, so this one steps aside
         // for the risk dialog and comes back with everything typed so far.
-        var accepted = totpSaved;
+        var accepted = false;
         var askRisk = false;
         totp.Toggled += (_, _) =>
         {
@@ -400,44 +384,161 @@ public sealed partial class MainWindow
             Check();
         };
         email.TextChanged += (_, _) => Check();
-        key.PasswordChanged += (_, _) => Check();
-        // The code changes every 30 seconds while the dialog is open.
-        var tick = DispatcherQueue.CreateTimer();
-        tick.Interval = TimeSpan.FromSeconds(1);
-        tick.Tick += (_, _) => Check();
-        tick.Start();
+        key.Changed += Check;
         ContentDialogResult? result;
         while (true)
         {
-            result = await _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask());
+            result = await ShowAsync(dialog);
             if (!askRisk) break;
             askRisk = false;
             accepted = await ConfirmTotpRiskAsync();
             totp.IsOn = accepted;
         }
-        tick.Stop();
         if (result != ContentDialogResult.Primary) return;
 
-        if (account is null)
-        {
-            account = _accounts.Add(name.Text, email.Text);
-            if (account is null)
-            {
-                ShowAccountsError("save");
-                return;
-            }
-        }
-        else if (!_accounts.Edit(account.Id, name.Text, email.Text))
+        if (_accounts.Add(name.Text, email.Text) is not { } account)
         {
             ShowAccountsError("save");
             return;
         }
         RenderAccounts();
-        if (remember.IsOn && password.Password.Length > 0) await StoreSecretAsync(account.Id, "password", password.Password);
-        else if (!remember.IsOn && saved) await StoreSecretAsync(account.Id, "password", null);
-        if (totp.IsOn && usableKey is not null) await StoreSecretAsync(account.Id, "totp", usableKey);
-        else if (!totp.IsOn && totpSaved) await StoreSecretAsync(account.Id, "totp", null);
+        if (password.Password.Length > 0) await StoreSecretAsync(account.Id, "password", password.Password);
+        if (totp.IsOn && key.Usable is { } usable) await StoreSecretAsync(account.Id, "totp", usable);
         if (_accounts.Selected?.Id == account.Id) FillPage();
+    }
+
+    private async Task RenameAccountAsync(string id)
+    {
+        if (_accounts.Find(id) is not { } account) return;
+        var name = NameBox(account.Name);
+        var email = EmailBox(account.Email);
+        var dialog = AccountDialog("編輯名稱與電子郵件", "儲存", name, email);
+        email.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = email.Text.Contains('@');
+        if (await ShowAsync(dialog) != ContentDialogResult.Primary) return;
+        if (!_accounts.Edit(id, name.Text, email.Text))
+        {
+            ShowAccountsError("save");
+            return;
+        }
+        RenderAccounts();
+        if (_accounts.Selected?.Id == id) FillPage();
+    }
+
+    /// <summary>更改密碼 or 儲存密碼; it can also forget the saved one.</summary>
+    private async Task ChangePasswordAsync(string id)
+    {
+        if (_accounts.Find(id) is not { } account) return;
+        var password = new PasswordBox
+        {
+            Header = account.SavedPassword ? "新密碼" : "密碼",
+            Description = Note(account.SavedPassword
+                ? "只更新這台電腦儲存的密碼，不會更改遊戲帳號本身的密碼。"
+                : "密碼存在 Windows 認證管理員，選這個帳號時自動填入。"),
+        };
+        var dialog = AccountDialog(account.SavedPassword ? "更改密碼" : "儲存密碼", "儲存", password);
+        if (account.SavedPassword) dialog.SecondaryButtonText = "移除儲存的密碼";
+        dialog.IsPrimaryButtonEnabled = false;
+        password.PasswordChanged += (_, _) => dialog.IsPrimaryButtonEnabled = password.Password.Length > 0;
+        await StoreAnswerAsync(id, "password", await ShowAsync(dialog), password.Password);
+    }
+
+    /// <summary>Updates the saved key, or explains the risk before taking a first one; it can also forget it.</summary>
+    private async Task ChangeTotpAsync(string id)
+    {
+        if (_accounts.Find(id) is not { } account) return;
+        if (!account.SavedTotp && !await ConfirmTotpRiskAsync()) return;
+        var key = new TotpKeyField(account.SavedTotp ? "新金鑰（otpauth:// 連結或 Base32）" : "金鑰（otpauth:// 連結或 Base32）");
+        var dialog = AccountDialog(account.SavedTotp ? "更新一次性密碼金鑰" : "產生一次性密碼", "儲存", key.Panel);
+        key.TickIn(dialog);
+        if (account.SavedTotp) dialog.SecondaryButtonText = "移除金鑰";
+        dialog.IsPrimaryButtonEnabled = false;
+        key.Changed += () => dialog.IsPrimaryButtonEnabled = key.Usable is not null;
+        await StoreAnswerAsync(id, "totp", await ShowAsync(dialog), key.Usable);
+    }
+
+    /// <summary>儲存 stores the value, the second button forgets the saved one, 取消 changes nothing.</summary>
+    private async Task StoreAnswerAsync(string id, string secret, ContentDialogResult? answer, string? value)
+    {
+        if (answer is not (ContentDialogResult.Primary or ContentDialogResult.Secondary)) return;
+        await StoreSecretAsync(id, secret, answer == ContentDialogResult.Primary ? value : null);
+        if (_accounts.Selected?.Id == id) FillPage();
+    }
+
+    private static TextBox NameBox(string text) => new() { Header = "名稱（選填）", MaxLength = 32, Text = text };
+
+    private static TextBox EmailBox(string text) => new()
+    {
+        Header = "電子郵件",
+        InputScope = new InputScope { Names = { new InputScopeName(InputScopeNameValue.EmailSmtpAddress) } },
+        Text = text,
+    };
+
+    /// <summary>A plain string as a box's Description is cut off instead of wrapped.</summary>
+    private static TextBlock Note(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
+
+    private ContentDialog AccountDialog(string title, string confirm, params UIElement[] fields)
+    {
+        var content = new StackPanel { Spacing = 12, MinWidth = 320 };
+        foreach (var field in fields) content.Children.Add(field);
+        return new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            RequestedTheme = RootGrid.ActualTheme,
+            Title = title,
+            Content = new ScrollViewer { Content = content },
+            PrimaryButtonText = confirm,
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+    }
+
+    private Task<ContentDialogResult?> ShowAsync(ContentDialog dialog) =>
+        _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask());
+
+    /// <summary>The key field, with the code it gives now to compare with the phone's.</summary>
+    private sealed class TotpKeyField
+    {
+        private readonly DispatcherQueueTimer _tick;
+        private readonly PasswordBox _key;
+        private readonly TextBlock _preview = new() { TextWrapping = TextWrapping.Wrap };
+
+        public TotpKeyField(string header)
+        {
+            _key = new PasswordBox { Header = header };
+            Panel = new StackPanel { Spacing = 8, Children = { _key, _preview } };
+            _key.PasswordChanged += (_, _) =>
+            {
+                Render();
+                Changed?.Invoke();
+            };
+            _tick = Panel.DispatcherQueue.CreateTimer();
+            _tick.Interval = TimeSpan.FromSeconds(1);
+            _tick.Tick += (_, _) => Render();
+        }
+
+        /// <summary>The code changes every 30 seconds while the dialog is open.</summary>
+        public void TickIn(ContentDialog dialog)
+        {
+            dialog.Opened += (_, _) => _tick.Start();
+            dialog.Closed += (_, _) => _tick.Stop();
+        }
+
+        public StackPanel Panel { get; }
+
+        /// <summary>What was typed, once the core can read it as a key.</summary>
+        public string? Usable { get; private set; }
+
+        public event Action? Changed;
+
+        private void Render()
+        {
+            var typed = _key.Password;
+            var code = typed.Trim().Length == 0 ? null : PreviewTotp(typed);
+            Usable = code is null ? null : typed;
+            _preview.Text = typed.Trim().Length == 0 ? ""
+                : code is null ? "看不懂這個金鑰。請貼上 otpauth:// 連結或 Base32 金鑰。"
+                : $"目前的一次性密碼：{code.Spaced}　跟手機上的一樣嗎？";
+        }
     }
 
     /// <summary>What keeping the key here gives up; 開啟 stays disabled until 我了解風險 is checked.</summary>
