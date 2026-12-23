@@ -43,6 +43,7 @@ jobs:
         grep -A 1 CFBundleShortVersionString macos/Info.plist | grep -Fq "<string>$version</string>"
         test "$GITHUB_REF_NAME" = "v$version"
         echo "version=$version" >> "$GITHUB_OUTPUT"
+        grep -q '^- ' "release-notes/$version/en.md"
     - name: Require successful main checks for this commit
       env:
         GH_TOKEN: ${{ github.token }}
@@ -209,7 +210,9 @@ jobs:
             exit 0
           fi
         else
-          gh release create "$tag" --verify-tag --draft --title "$tag" --generate-notes --prerelease="$PRERELEASE"
+          # GitHub puts these notes above the changelog link it generates.
+          sed '/^# /d' "release-notes/${tag#v}/en.md" > "$RUNNER_TEMP/notes.md"
+          gh release create "$tag" --verify-tag --draft --title "$tag" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes --prerelease="$PRERELEASE"
         fi
         gh release upload "$tag" "${files[@]}" --clobber
         gh release edit "$tag" --tag "$tag" --verify-tag --draft=false --prerelease="$PRERELEASE"

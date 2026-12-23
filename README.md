@@ -60,7 +60,8 @@ of one algorithm means each installed copy has to be updated by hand once.
 
 The popover lists highlights from `release-notes/<version>/<lang>.md`, for example
 `release-notes/0.3.0/zh-TW.md`. Only lines that start with `- ` are used. The notes link points
-to the GitHub release page.
+to the GitHub release page, where the release workflow puts all of `en.md` except its title. A tag
+without an `en.md` is not released.
 
 ## Build
 
