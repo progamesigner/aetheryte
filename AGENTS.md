@@ -21,5 +21,6 @@ Aetheryte is a FINAL FANTASY XIV launcher: a native app on Windows, macOS and Li
 ## Writing the documentation
 
 - When a player would see a difference, update the page in docs/ in the same change.
+- A change to README.md is made in every README translation too. Translations use the language codes of the release notes, as in README.zh-TW.md.
 - Check a sentence against the code before you keep it, and say plainly what differs per platform.
 - Name a control by its Chinese label and add the English meaning.
