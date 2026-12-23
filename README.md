@@ -1,5 +1,7 @@
 # Aetheryte
 
+English · [繁體中文](README.zh-TW.md)
+
 Aetheryte is an unofficial launcher for FINAL FANTASY XIV on Windows, macOS and Linux. It
 installs and patches the game, logs you in and starts it. On macOS and Linux it also downloads
 the Wine or Proton build the game runs on. It can remember several accounts in the system
