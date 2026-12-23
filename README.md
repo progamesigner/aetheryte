@@ -1,123 +1,124 @@
 # Aetheryte
 
+Aetheryte is an unofficial launcher for FINAL FANTASY XIV on Windows, macOS and Linux. It
+installs and patches the game, logs you in and starts it. On macOS and Linux it also downloads
+the Wine or Proton build the game runs on. It can remember several accounts in the system
+keychain and carry your character settings between computers through a folder you choose.
+
+Today it works with the Taiwan (Traditional Chinese) version of the game only, and its interface
+is in Traditional Chinese. This page gives the Chinese label of each button you need.
+
 ## Install
 
-Releases are not code-signed yet, so each platform needs one extra step:
+Download the file for your system from the
+[latest release](https://github.com/progamesigner/aetheryte/releases/latest). The files are not
+code-signed, so each system asks for one extra step.
 
-- **Windows 10 2004 or later (x64)**: pick one of three files.
-  - `aetheryte-<version>-windows-x64-setup.exe` installs for the current user without
-    administrator rights and carries everything it needs.
-  - `aetheryte-<version>-windows-x64-setup-slim.exe` is smaller but needs the
-    [Windows App Runtime](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads);
-    the launcher says so and links to it when it is missing.
-  - `aetheryte-<version>-windows-x64-portable.zip` needs no install: unzip it anywhere and run
-    `Aetheryte.exe`. Its `data` folder marks it portable and holds its settings; without that
-    folder it uses the same places as an installed copy. The `-portable-slim.zip`
-    is the same but, like the slim installer, uses the installed Windows App Runtime.
+**Windows 10 version 2004 or later, x64.** Pick one file:
 
-  SmartScreen may ask once (More info, then Run anyway). Remove an earlier 0.1.0 MSIX from
-  Settings first.
-- **macOS 15 or later (Apple silicon)**: open the DMG and drag Aetheryte to Applications, or unzip
-  the ZIP. Then run `xattr -dr com.apple.quarantine /Applications/Aetheryte.app` so Gatekeeper
-  lets it open.
-- **Linux (x86_64)**: `flatpak install --user aetheryte-<version>-linux-x86_64.flatpak`; Flatpak
-  fetches the GNOME 49 runtime from Flathub. The `.deb`, `.rpm`, the `aetheryte-bin` AUR package
-  and the `tar.gz` instead need GTK 4, libadwaita 1.8 and WebKitGTK 6 from your distribution.
+- `aetheryte-<version>-windows-x64-setup.exe` installs for the current user without
+  administrator rights and carries everything it needs.
+- `aetheryte-<version>-windows-x64-setup-slim.exe` is smaller but needs the
+  [Windows App Runtime](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads).
+  The launcher says so and links to it when the runtime is missing.
+- `aetheryte-<version>-windows-x64-portable.zip` needs no install: unzip it anywhere and run
+  `Aetheryte.exe`. Its `data` folder marks the copy as portable and holds its settings. The
+  `-portable-slim.zip` is the same but, like the slim installer, uses the installed runtime.
 
-## Updates
+SmartScreen may ask once: choose More info, then Run anyway. If you still have the 0.1.0 MSIX
+package, remove it in Windows Settings first.
 
-The launcher checks for a newer release at start and every six hours. When it finds one, a pill
-appears in the title bar. On macOS and with the Windows installers, you can download the update
-in the background and restart, or keep playing: a downloaded update installs when you quit. A
-restart waits until patching, login, sync or the game has finished. Portable Windows copies and
-every Linux install only tell you about the release and how to get it.
-
-Each release carries `update.json` and `update.json.sig`, which holds one signature per line:
-Ed25519 and SLH-DSA-SHA2-128s (FIPS 205, hash-based). The launcher reads them from
-`releases/latest/download/` on GitHub. It accepts a manifest only when every algorithm it holds a
-key for has a valid signature from one of that algorithm's keys, so an update stays safe while
-either algorithm holds. Set `AETHERYTE_UPDATE_URL` to read the manifest from another URL instead.
-
-The trusted keys come from `AUTO_UPDATE_SIGNING_PUBLIC_KEYS` when the launcher is built: one
-`<algorithm>:<hex>` entry per line or comma. A build without it never offers updates, and a build
-with a malformed entry rejects every manifest. To set up signing once, with OpenSSL 3.5 or later
-(on macOS, Homebrew's `openssl@3`, not the system LibreSSL):
+**macOS 15 or later, Apple silicon.** Open the DMG and drag Aetheryte to Applications, or unzip
+the ZIP and move the app there. Then let Gatekeeper open it:
 
 ```sh
-openssl genpkey -algorithm ed25519 -out ed25519.pem
-openssl genpkey -algorithm SLH-DSA-SHA2-128s -out slh-dsa.pem
-cat ed25519.pem slh-dsa.pem | gh secret set AUTO_UPDATE_SIGNING_SECRET_KEY
-hex() { openssl pkey -in "$1" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n'; }
-printf 'ed25519:%s\nslh-dsa-sha2-128s:%s\n' "$(hex ed25519.pem)" "$(hex slh-dsa.pem)" \
-  | gh variable set AUTO_UPDATE_SIGNING_PUBLIC_KEYS
+xattr -dr com.apple.quarantine /Applications/Aetheryte.app
 ```
 
-Keep both `.pem` files somewhere safe outside the repository. The release workflow signs with
-`.github/scripts/sign-update.sh`. It refuses to release when a secret key is missing from the
-public list, or when an algorithm in the list has no secret key. To replace a key, add the new
-public key to the list and release once with the old key, then switch the secret. Losing every key
-of one algorithm means each installed copy has to be updated by hand once.
+The game runs through Rosetta 2 unless you change that in the settings. If Rosetta is not
+installed yet, run `softwareupdate --install-rosetta`.
 
-The popover lists highlights from `release-notes/<version>/<lang>.md`, for example
-`release-notes/0.3.0/zh-TW.md`. Only lines that start with `- ` are used. The notes link points
-to the GitHub release page, where the release workflow puts all of `en.md` except its title. A tag
-without an `en.md` is not released.
+**Linux, x86_64.** The Flatpak brings its own libraries; Flatpak fetches the GNOME 49 runtime
+from Flathub.
 
-## Build
+```sh
+flatpak install --user aetheryte-<version>-linux-x86_64.flatpak
+```
 
-A `v*` tag must exactly match the Cargo workspace version and the macOS bundle version.
-Release packaging starts only after the same commit has successful `main` push checks.
-The release workflow keeps the platform artifacts and signed update manifest together in a draft
-until all files are uploaded; prerelease tags create GitHub prereleases.
+The `.deb`, the `.rpm` and the `tar.gz` instead use GTK 4, libadwaita 1.8 or later and
+WebKitGTK 6 from your distribution, plus Python 3 and tar. Install the packages with
+`sudo apt install ./aetheryte_<version>-1_amd64.deb` or
+`sudo dnf install ./aetheryte-<version>-1.x86_64.rpm`, or unpack the `tar.gz` into a folder of
+its own and run `./aetheryte` there.
 
-Every platform builds through `cargo xtask`:
+## Start the game
 
-| Command | Output |
+You need a game account for the Taiwan version with a one-time password set up. The login always
+asks for the six-digit code.
+
+1. Open Aetheryte. On macOS and Linux the first start downloads the compatibility layer the game
+   runs on: about 100 MB on macOS, about 600 MB on Linux. The launcher checks each download
+   against a fixed SHA-256 before it unpacks anything.
+2. Tell it where the game is. The launcher suggests the folder the official installer uses,
+   `FINAL FANTASY XIV TC` in your per-user application data. If the game is somewhere else, open
+   the settings (偏好設定 on Linux), go to 遊戲 and choose the folder that contains `game`.
+3. If that folder is empty, the button reads 安裝遊戲 (install the game) and the line above it
+   says how much will be downloaded and how much disk space the game takes. Press it to install.
+   An install you interrupt continues where it stopped the next time.
+4. The launcher checks the game version and downloads any patches. When it is done the button
+   reads 啟動遊戲 (start the game).
+5. Enter your email, password and one-time password, then press 啟動遊戲. A reCAPTCHA check
+   runs first, as on the official launcher, and may show an image challenge.
+
+The game window opens and the launcher hides in the notification area or menu bar. On a Linux
+desktop without a tray it stays open instead. When you quit the game, the launcher closes by
+itself. If something fails, it comes back and says why.
+
+## Everyday use
+
+- **Accounts.** After a successful login the launcher remembers the email. In the settings under
+  帳號 you can also save the password, and let Aetheryte generate the one-time password. Both
+  are kept in the system keychain. Read [Accounts](docs/accounts.md) before you turn on the
+  one-time password: it puts both login factors on one computer.
+- **Profiles.** A profile (設定檔) is a separate set of game settings: keybinds, interface
+  layout and character settings. Pick one in the settings, or start the launcher with
+  `--profile main` or the link `aetheryte://launch?profile=main`.
+- **Sync.** Choose a sync folder (同步資料夾) inside iCloud Drive, Dropbox or a similar service.
+  The launcher fetches your character settings from it before login and saves them back after
+  the game exits.
+- **News and world status.** The home page shows the official news and banners, and the title
+  bar has the status of each world.
+- **Launcher updates.** A pill in the title bar tells you about a new release. On macOS and with
+  the Windows installers it can download and install the update for you.
+
+## Documentation
+
+| I want to… | Start here |
 |---|---|
-| `cargo xtask web` | `web/dist`, the login page (needs [Bun](https://bun.sh)) |
-| `cargo xtask macos` | `macos/dist/Aetheryte.app`; add `--debug` for a debug Swift build |
-| `cargo xtask windows` | `windows/dist/aetheryte-<version>-windows-x64-setup.exe` (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php), else only `windows/dist/app`) |
-| `cargo xtask linux` | `linux/dist/aetheryte` with the login page (needs GTK4, libadwaita and WebKitGTK 6 development packages) |
-| `cargo xtask dist <platform>` | every release file for `macos`, `windows` or `linux` in `dist/`, as the release workflow builds them |
+| Save a password or one-time password key and know what that risks | [Accounts](docs/accounts.md) |
+| Keep separate game settings, or use the same ones on two computers | [Profiles and sync](docs/profiles-and-sync.md) |
+| Find my settings, the game log or the Wine and Proton files | [Files and the compatibility layer](docs/files.md) |
+| Know how a launcher update is checked, or update a copy by hand | [Launcher updates](docs/updates.md) |
+| Build the launcher, run the checks or try patching without the real game | [Development](docs/development.md) |
+| Publish a release of my own build with signed updates | [Releasing](docs/releasing.md) |
+| Change the code with a coding agent | [AGENTS.md](AGENTS.md) |
 
-`dist macos` needs [dmgbuild](https://dmgbuild.readthedocs.io) for the DMG; its background is
-`macos/dmg/background.svg`, rendered to PNG with `swift macos/dmg/render.swift` on a Mac.
-`dist linux` needs [nfpm](https://nfpm.goreleaser.com) for the `.deb` and `.rpm`, and fills in
-the AUR `PKGBUILD` and `.SRCINFO` in `linux/dist-aur`. The Flatpak is built separately, below.
+## Development
 
-The macOS and Windows tasks also build the Rust FFI library and the login page. Without Bun they
-reuse an existing `web/dist`, so you can build it on another machine and copy it over.
-
-- macOS signs ad hoc unless `CODESIGN_IDENTITY` names a signing identity.
-- Windows runs `dotnet` from `PATH` or `DOTNET`, and Inno Setup from its install folder or `ISCC`.
-- `swift test` in `macos/` needs the static library that `cargo xtask macos` stages.
-
-On x86_64 Linux, the launcher downloads GE-Proton11-16 and umu-launcher 1.4.4 on first
-run and checks their pinned SHA-256 digests before extracting them. Python 3 and tar
-must be on `PATH`; umu provisions its Steam Linux Runtime on first launch. Run
-`linux/dist/aetheryte --profile main` or open `aetheryte://launch?profile=main` after
-installing the desktop entry. Only a named profile with a sync folder pulls before
-login and pushes after the game exits; conflicts require a choice for each file.
-The window hides while the game runs and closes after a successful sync. Failures
-and conflicts bring it back with a desktop notification.
-
-The Flatpak manifest is `linux/com.progamesigner.Aetheryte.yml` (GNOME 49, x86_64).
-Build from the repository root after installing the GNOME 49 SDK/runtime and
-`org.freedesktop.Sdk.Extension.rust-stable//25.08`:
+The core is a Rust library in `core/`, shared by three native apps: `windows/` (WinUI 3),
+`macos/` (SwiftUI) and `linux/` (GTK 4 and libadwaita). The login form is one web page in
+`web/` that all three embed. From a checkout with Rust and [Bun](https://bun.sh):
 
 ```sh
-cargo xtask web
-cargo vendor --locked linux/vendor > linux/cargo-vendor.toml
-flatpak-builder --user --install --arch=x86_64 --force-clean \
-  linux/build linux/com.progamesigner.Aetheryte.yml
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cd web && bun install --frozen-lockfile && bun x biome ci . && bun run test
 ```
 
-The manifest grants home-folder access for
-the game and sync store, GPU/audio/network access, and nested sandbox support for
-umu. Settings and pinned downloads live under `$XDG_DATA_HOME/aetheryte`; profile
-settings use `~/.aetheryte/profiles/<profile>/ffxivConfig`. Do not run two sessions
-against the same prefix at once. The Flatpak build consumes the prebuilt login
-page and vendored crates without network access.
+`cargo xtask macos`, `cargo xtask windows` and `cargo xtask linux` build each app on its own
+system. [Development](docs/development.md) lists what each one needs and the checks that run
+per platform.
 
 ## License
 
