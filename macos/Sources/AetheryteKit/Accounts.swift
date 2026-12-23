@@ -128,6 +128,17 @@ public final class AccountList: ObservableObject {
         return account
     }
 
+    /// Picks the account with this email; when there is none, adds one holding only the email.
+    public func remember(email: String) {
+        let email = email.trimmingCharacters(in: .whitespaces)
+        guard !email.isEmpty else { return }
+        if let known = here.first(where: { $0.email.lowercased() == email.lowercased() }) {
+            select(known.id)
+        } else {
+            add(name: "", email: email)
+        }
+    }
+
     public func edit(_ id: String, name: String, email: String) {
         update(id) {
             $0.name = name.trimmingCharacters(in: .whitespaces)
@@ -238,6 +249,7 @@ public final class AccountsModel: ObservableObject {
         self.unlocker = unlocker
         self.settings = settings
         unlockFirst = settings?.object(forKey: Self.unlockKey) as? Bool ?? false
+        controller.onLoggedIn = { [weak list] in list?.remember(email: $0) }
         // After a failed login the code sent is used up; the next try needs the next one.
         var wanted = true
         phaseWatch = controller.$phase.sink { [weak self] phase in

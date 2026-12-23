@@ -74,6 +74,15 @@ internal sealed class AccountList(ISettingsStore root, ISettingsStore region, st
         return account;
     }
 
+    /// <summary>Picks this email's account; when there is none, adds one holding only the email.</summary>
+    public bool Remember(string email)
+    {
+        email = email.Trim();
+        if (email.Length == 0) return false;
+        var known = Here.FirstOrDefault(a => string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase));
+        return known is null ? Add("", email) is not null : Select(known.Id);
+    }
+
     public bool Edit(string id, string name, string email) =>
         Update(id, a => a with { Name = name.Trim(), Email = email.Trim() });
 

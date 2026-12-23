@@ -151,6 +151,27 @@ final class AccountsTests: XCTestCase {
         XCTAssertEqual((root.object(forKey: "accounts") as! [[String: Any]]).count, 2)
     }
 
+    func testRemembersALoginByEmailOnceAndPicksIt() throws {
+        let root = MemorySettings()
+        let list = AccountList(root: root, region: RegionSettings(root: root, region: "tw"), code: "tw")
+        list.remember(email: " ")
+        XCTAssertEqual(list.here, [])
+
+        list.remember(email: " a@example.com ")
+        let first = try XCTUnwrap(list.selected)
+        XCTAssertEqual(first, Account(id: first.id, region: "tw", name: "", email: "a@example.com", savedPassword: false))
+
+        list.edit(first.id, name: "主帳號", email: "a@example.com")
+        list.setSavedPassword(first.id, true)
+        list.remember(email: "b@example.com")
+        XCTAssertEqual(list.selected?.email, "b@example.com")
+        list.remember(email: "A@Example.com")
+        XCTAssertEqual(list.here.count, 2)
+        XCTAssertEqual(
+            list.selected,
+            Account(id: first.id, region: "tw", name: "主帳號", email: "a@example.com", savedPassword: true))
+    }
+
     private func model(root: MemorySettings, secrets: FakeSecrets) -> AccountsModel {
         AccountsModel(
             list: AccountList(root: root, region: RegionSettings(root: root, region: "tw"), code: "tw"),

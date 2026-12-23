@@ -353,6 +353,9 @@ internal sealed class LaunchController
     /// <summary>An attempt timed out before reaching the core; the host answers it with login_result.</summary>
     public event Action? LoginTimedOut;
 
+    /// <summary>The game's server accepted the login, before the game starts.</summary>
+    public event Action? LoggedIn;
+
     /// <summary>The page's verifying: reCAPTCHA started, so the attempt gets the longer timeout.</summary>
     public void Verifying(int attempt)
     {
@@ -446,6 +449,7 @@ internal sealed class LaunchController
             subscriptionType = Json.Long(session, "subscription_type");
         }
         LaunchingGame = true;
+        LoggedIn?.Invoke();
         Notify();
 
         _core.DispatchJson(Json.Object(w =>

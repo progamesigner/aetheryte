@@ -104,6 +104,12 @@ public sealed partial class MainWindow : Window
             w.WriteBoolean("ok", false);
             w.WriteString("message", LaunchController.LoginTimeoutMessage);
         }));
+        // The page's fields stay disabled while it signs in, so this email logged in.
+        _controller.LoggedIn += () =>
+        {
+            _accounts.Remember(_email);
+            RenderAccounts();
+        };
         _controller.Attention += message =>
         {
             ShowWindow();

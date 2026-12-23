@@ -252,6 +252,21 @@ public sealed class LaunchControllerTests : IDisposable
     }
 
     [Fact]
+    public async Task OnlyAnAcceptedLoginIsReported()
+    {
+        foreach (var accepted in new[] { false, true })
+        {
+            var controller = MakeController(new FakeCore { LoginOk = accepted }, GameDir());
+            var reported = 0;
+            controller.LoggedIn += () => reported++;
+            controller.Start([]);
+            await WaitFor(() => controller.Phase == LaunchPhase.Ready);
+            await Login(controller);
+            Assert.Equal(accepted ? 1 : 0, reported);
+        }
+    }
+
+    [Fact]
     public async Task PullsBeforeLoginAndPushesAfterTheGameThenFinishes()
     {
         var core = new FakeCore();

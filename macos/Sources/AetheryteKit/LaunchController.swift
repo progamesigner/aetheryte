@@ -355,6 +355,9 @@ public final class LaunchController: ObservableObject {
     /// which ends the page's submitting state and keeps what the user typed.
     public var onLoginTimeout: ((String) -> Void)?
 
+    /// The game's server accepted the login of this email.
+    public var onLoggedIn: ((String) -> Void)?
+
     /// The page started reCAPTCHA for this attempt.
     public func loginVerifying(attempt: Int) {
         guard attempt == currentAttempt, loginStage == .requested else { return }
@@ -661,6 +664,7 @@ public final class LaunchController: ObservableObject {
             return (false, message)
         }
         loginStage = nil
+        onLoggedIn?(accountEmail)
         core.dispatch(.submitLogin)
         core.dispatch(.loginSucceeded(
             sessionId: session.sessionId,

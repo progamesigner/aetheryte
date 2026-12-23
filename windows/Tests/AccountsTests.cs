@@ -70,6 +70,27 @@ public sealed class AccountsTests
     }
 
     [Fact]
+    public void RemembersALoginByEmailOnceAndPicksIt()
+    {
+        var root = new MemorySettings();
+        var list = new AccountList(root, new RegionSettings(root, "tw"), "tw");
+        Assert.False(list.Remember(" "));
+        Assert.Empty(list.Here);
+
+        Assert.True(list.Remember(" a@example.com "));
+        var first = list.Selected!;
+        Assert.Equal(new Account(first.Id, "tw", "", "a@example.com", false), first);
+
+        list.Edit(first.Id, "主帳號", "a@example.com");
+        list.SetSavedPassword(first.Id, true);
+        Assert.True(list.Remember("b@example.com"));
+        Assert.Equal("b@example.com", list.Selected!.Email);
+        Assert.True(list.Remember("A@Example.com"));
+        Assert.Equal(2, list.Here.Count);
+        Assert.Equal(new Account(first.Id, "tw", "主帳號", "a@example.com", true), list.Selected);
+    }
+
+    [Fact]
     public void KeepsWhetherAOneTimePasswordKeyIsSaved()
     {
         var root = new MemorySettings();

@@ -1331,6 +1331,34 @@ final class LaunchControllerTests: XCTestCase {
          "recaptchaToken": "t"]
     }
 
+    func testOnlyAnAcceptedLoginRemembersItsEmail() async throws {
+        let core = FakeCore()
+        let controller = makeController(core, gameDir: try gameDir())
+        let root = MemorySettings()
+        let secrets = FakeSecrets()
+        let accounts = AccountsModel(
+            list: AccountList(root: root, region: RegionSettings(root: root, region: "tw"), code: "tw"),
+            secrets: secrets, controller: controller)
+        controller.start(arguments: [])
+        await waitFor { controller.phase == .ready }
+        let bridge = LoginBridge(controller: controller)
+        bridge.accounts = accounts
+        bridge.receive(["type": "ready", "recaptchaLoaded": true])
+        bridge.receive(["type": "validity", "valid": true, "email": "a@example.com"])
+
+        for accepted in [false, true] {
+            core.loginOK = accepted
+            let attempt = try XCTUnwrap(controller.requestLogin())
+            bridge.receive(["type": "verifying", "attempt": attempt])
+            await bridge.receive(submitMessage(attempt))?.value
+            XCTAssertEqual(accounts.list.here.map(\.email), accepted ? ["a@example.com"] : [])
+        }
+        let account = try XCTUnwrap(accounts.list.selected)
+        XCTAssertFalse(account.savedPassword || account.savedTotp)
+        XCTAssertEqual(secrets.stored, [:])
+        await waitFor { self.finished == 1 }
+    }
+
     func testBridgeDropsAStaleSubmitLoginWithoutALoginResult() async throws {
         let core = FakeCore()
         let controller = makeController(core, gameDir: try gameDir())

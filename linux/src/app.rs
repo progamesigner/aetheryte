@@ -519,6 +519,12 @@ impl Component for App {
                     self.fill_totp(&sender);
                 }
                 Ok(session) => {
+                    // The page's fields stay disabled while it signs in, so this email logged in.
+                    let id = glib::uuid_string_random().to_string();
+                    self.config.remember_account(id, &self.email);
+                    save(&self.data, &self.config, widgets);
+                    self.show_account(widgets);
+                    self.refresh_accounts(widgets, &sender);
                     self.machine.dispatch(Intent::SubmitLogin {
                         email: String::new(),
                         password: String::new(),

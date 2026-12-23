@@ -130,6 +130,22 @@ impl Config {
         self.here_mut().account = id;
     }
 
+    /// Picks the account with this email; when there is none, adds one holding only the email.
+    pub fn remember_account(&mut self, id: String, email: &str) {
+        let email = email.trim();
+        if email.is_empty() {
+            return;
+        }
+        let known = self
+            .accounts_here()
+            .find(|a| a.email.eq_ignore_ascii_case(email))
+            .map(|a| a.id.clone());
+        match known {
+            Some(known) => self.here_mut().account = known,
+            None => self.add_account(id, "", email),
+        }
+    }
+
     /// False when no such account exists here.
     pub fn edit_account(&mut self, id: &str, name: &str, email: &str) -> bool {
         match self.account_mut(id) {
@@ -197,6 +213,34 @@ mod tests {
             assert_eq!(config.here(), &RegionConfig::default());
             assert!(config.regions.is_empty() && config.accounts.is_empty());
         }
+    }
+
+    #[test]
+    fn remembers_a_login_by_email_once_and_picks_it() {
+        let mut config = Config::load(None);
+        config.remember_account("x".into(), " ");
+        assert!(config.accounts.is_empty());
+
+        config.remember_account("a".into(), " a@example.com ");
+        assert_eq!(
+            config.selected(),
+            Some(&Account {
+                id: "a".into(),
+                region: "tw".into(),
+                email: "a@example.com".into(),
+                ..Default::default()
+            })
+        );
+
+        config.edit_account("a", "主帳號", "a@example.com");
+        config.account_mut("a").unwrap().saved_password = true;
+        config.remember_account("b".into(), "b@example.com");
+        assert_eq!(config.selected().unwrap().id, "b");
+        config.remember_account("c".into(), "A@Example.com");
+        assert_eq!(config.accounts.len(), 2);
+        let known = config.selected().unwrap();
+        assert_eq!((known.id.as_str(), known.label()), ("a", "主帳號"));
+        assert!(known.saved_password);
     }
 
     #[test]
