@@ -2046,14 +2046,14 @@ impl App {
         widgets
             .worlds
             .update_property(&[gtk::accessible::Property::Label(tone.summary())]);
-        for other in [logic::WorldTone::Down, logic::WorldTone::Unknown] {
-            widgets
-                .worlds
-                .remove_css_class(other.css_class().unwrap_or_default());
+        for other in [
+            logic::WorldTone::Down,
+            logic::WorldTone::Normal,
+            logic::WorldTone::Unknown,
+        ] {
+            widgets.worlds.remove_css_class(other.css_class());
         }
-        if let Some(class) = tone.css_class() {
-            widgets.worlds.add_css_class(class);
-        }
+        widgets.worlds.add_css_class(tone.css_class());
         widgets.worlds.set_visible(true);
     }
 

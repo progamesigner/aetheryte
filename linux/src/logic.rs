@@ -343,12 +343,11 @@ impl WorldTone {
         }
     }
 
-    /// `None` keeps the normal foreground colour of the other title bar buttons.
-    pub fn css_class(self) -> Option<&'static str> {
+    pub fn css_class(self) -> &'static str {
         match self {
-            Self::Down => Some("world-down"),
-            Self::Normal => None,
-            Self::Unknown => Some("dim-label"),
+            Self::Down => "world-down",
+            Self::Normal => "world-ok",
+            Self::Unknown => "dim-label",
         }
     }
 
@@ -1767,8 +1766,8 @@ mod tests {
         assert_eq!(overall(&[4, 0, 2]), WorldTone::Down);
         assert_eq!(overall(&[]), WorldTone::Unknown);
         assert_eq!(WorldTone::overall(None), WorldTone::Unknown);
-        assert_eq!(WorldTone::Normal.css_class(), None);
-        assert_eq!(WorldTone::Down.css_class(), Some("world-down"));
+        assert_eq!(WorldTone::Normal.css_class(), "world-ok");
+        assert_eq!(WorldTone::Down.css_class(), "world-down");
         assert_eq!(WorldTone::Normal.summary(), "伺服器狀態");
         assert!(WorldTone::Unknown.summary().contains("無法載入"));
         let texts: Vec<_> = (0..=4).map(world_text_class).collect();

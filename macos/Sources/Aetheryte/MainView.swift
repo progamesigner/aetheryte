@@ -69,6 +69,7 @@ private struct MainToolbar: ToolbarContent {
     @ObservedObject var updates: UpdateModel
     let updateBlocker: UpdateBlocker?
     @State private var showWorlds = false
+    @Environment(\.colorScheme) private var colorScheme
 
     /// Only Taiwan works today; the region menu returns when another region does.
     private static let showsRegionMenu = false
@@ -96,7 +97,8 @@ private struct MainToolbar: ToolbarContent {
             } label: {
                 // A non-template image keeps the status colour inside the toolbar.
                 Image(nsImage: TitleBarGlyph.image(
-                    TitleBarGlyph.worldStatus, .fill, size: 16, color: WorldColors.button(feeds.worldsSummary)))
+                    TitleBarGlyph.worldStatus, .fill, size: 16,
+                    color: WorldColors.button(feeds.worldsSummary, dark: Theme.glass || colorScheme == .dark)))
             }
             .opacity(feeds.worldsSummary == .unavailable ? 0.45 : 1)
             .modifier(TitleBarButton())
@@ -207,8 +209,12 @@ private extension ToolbarContent {
 /// The design canvas palette: only maintenance is red; the button is otherwise a plain glyph.
 private enum WorldColors {
     /// nil keeps the template glyph in the title bar's normal foreground colour.
-    static func button(_ summary: FeedsModel.WorldsSummary) -> NSColor? {
-        summary == .maintenance ? .systemRed : nil
+    static func button(_ summary: FeedsModel.WorldsSummary, dark: Bool) -> NSColor? {
+        switch summary {
+        case .maintenance: .systemRed
+        case .loading, .unavailable: nil
+        default: NSColor(hex: dark ? 0x6CCB5F : 0x1F7A35)
+        }
     }
 
     /// Design ok/danger tones, each at least 4.5:1 on the popover's card background.

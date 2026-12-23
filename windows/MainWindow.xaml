@@ -61,7 +61,7 @@
             </Style>
             <Style x:Key="WorldIconStyle" TargetType="Path" />
             <Style x:Key="WorldIconNormalStyle" BasedOn="{StaticResource WorldIconStyle}" TargetType="Path">
-                <Setter Property="Fill" Value="{ThemeResource TextFillColorPrimaryBrush}" />
+                <Setter Property="Fill" Value="{ThemeResource WorldOkBrush}" />
             </Style>
             <Style x:Key="WorldIconUnknownStyle" BasedOn="{StaticResource WorldIconStyle}" TargetType="Path">
                 <Setter Property="Fill" Value="{ThemeResource TextFillColorDisabledBrush}" />
@@ -260,7 +260,7 @@
                         BorderThickness="0"
                         ToolTipService.ToolTip="伺服器狀態"
                         Visibility="Collapsed">
-                        <!-- The quest-ring glyph (24 × 24): red while any world is in maintenance, else as the gear. -->
+                        <!-- The quest-ring glyph (24 × 24): red while any world is in maintenance, else green. -->
                         <Viewbox Width="16" Height="16">
                             <Path
                                 x:Name="WorldIcon"
