@@ -14,6 +14,10 @@ pub enum SecretKind {
     Password,
     /// A one-time password key, kept as unpadded Base32.
     Totp,
+    /// A password the app encrypted with a system key; stored as given.
+    SealedPassword,
+    /// A one-time password key the app encrypted with a system key; stored as given.
+    SealedTotp,
 }
 
 impl SecretKind {
@@ -21,6 +25,8 @@ impl SecretKind {
         match self {
             SecretKind::Password => "password",
             SecretKind::Totp => "totp",
+            SecretKind::SealedPassword => "sealed-password",
+            SecretKind::SealedTotp => "sealed-totp",
         }
     }
 }
@@ -62,8 +68,10 @@ impl From<Error> for SecretError {
 /// A one-time password key is checked and normalized first, so a stored key always works.
 pub fn set(account: &str, kind: SecretKind, value: &str) -> Result<(), SecretError> {
     let value = match kind {
-        SecretKind::Password => value.to_owned(),
         SecretKind::Totp => totp::normalize(value)?,
+        SecretKind::Password | SecretKind::SealedPassword | SecretKind::SealedTotp => {
+            value.to_owned()
+        }
     };
     Ok(entry(account, kind)?.set_password(&value)?)
 }
@@ -165,6 +173,23 @@ mod tests {
         assert_eq!(totp_code(id).unwrap().unwrap().code.len(), 6);
         delete(id, SecretKind::Totp).unwrap();
         assert_eq!(totp_code(id).unwrap(), None);
+    }
+
+    #[test]
+    fn keeps_encrypted_secrets_as_given_beside_the_plain_ones() {
+        let id = "8d9a0c1e-0000-4000-8000-000000000003";
+        set(id, SecretKind::SealedPassword, "b64/+=").unwrap();
+        set(id, SecretKind::SealedTotp, "not base32 !").unwrap();
+        assert_eq!(get(id, SecretKind::Password).unwrap(), None);
+        assert_eq!(totp_code(id).unwrap(), None);
+        assert_eq!(
+            get(id, SecretKind::SealedPassword).unwrap().as_deref(),
+            Some("b64/+=")
+        );
+        assert_eq!(
+            get(id, SecretKind::SealedTotp).unwrap().as_deref(),
+            Some("not base32 !")
+        );
     }
 
     #[test]

@@ -1159,6 +1159,8 @@ impl Component for App {
                             match kind {
                                 SecretKind::Password => account.saved_password = saved,
                                 SecretKind::Totp => account.saved_totp = saved,
+                                // Only macOS and Windows encrypt secrets themselves.
+                                SecretKind::SealedPassword | SecretKind::SealedTotp => {}
                             }
                             save(&self.data, &self.config, widgets);
                         }

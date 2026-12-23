@@ -1,5 +1,4 @@
 using System.Text.Json;
-using global::Windows.Security.Credentials.UI;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -230,44 +229,19 @@ public sealed partial class MainWindow
         _unlocking = true;
         try
         {
-            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            var result = await UserConsentVerifierInterop.RequestVerificationForWindowAsync(
-                hwnd, $"填入「{account.Label}」儲存的密碼並登入");
-            if (result != UserConsentVerificationResult.Verified)
+            var (unlocked, password, key) = await _secrets.UnlockAsync(account.Id);
+            if (!unlocked.IsOk)
             {
-                if (result is UserConsentVerificationResult.DeviceNotPresent
-                    or UserConsentVerificationResult.NotConfiguredForUser
-                    or UserConsentVerificationResult.DisabledByPolicy)
+                if (unlocked.Result is HelloResult.Unavailable or HelloResult.Lost)
                 {
-                    // Without Windows Hello the account must stay usable: open the fields, fill nothing.
+                    // Without a way to read the secrets the account must stay usable: open the fields, fill nothing.
                     _typing = account.Id;
                     FillPassword();
                 }
-                if (result != UserConsentVerificationResult.Canceled) await ShowUnlockFailedAsync(result);
+                await ShowSecretResultAsync(unlocked, launching: true);
                 return false;
             }
-            string? password = null;
-            if (account.SavedPassword)
-            {
-                var (ok, value, kind) = await SecretAsync("get", account.Id, "password", null);
-                if (!ok)
-                {
-                    ShowAccountsError(kind);
-                    return false;
-                }
-                password = value;
-            }
-            OneTimeCode? code = null;
-            if (account.SavedTotp)
-            {
-                var (ok, value, kind) = await ReadTotpAsync(account.Id);
-                if (!ok)
-                {
-                    ShowAccountsError(kind);
-                    return false;
-                }
-                code = value;
-            }
+            var code = key is null ? null : PreviewTotp(key);
             // The prompt can stay up a while; by then another account or no login may be wanted.
             if (_accounts.Selected?.Id != account.Id || _controller.Phase != LaunchPhase.Ready) return false;
             PostToPage(Json.Object(w =>
@@ -288,33 +262,52 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>Windows Hello said no for a reason other than a cancel; nothing was filled in.</summary>
-    private async Task ShowUnlockFailedAsync(UserConsentVerificationResult result)
+    /// <summary>Says why saved secrets could not be read or changed; a cancel needs no words.</summary>
+    private async Task ShowSecretResultAsync(SecretResult result, bool launching = false)
     {
+        if (result.Result is HelloResult.Ok or HelloResult.Canceled) return;
+        if (result.Result == HelloResult.Failed)
+        {
+            ShowAccountsError(result.Kind);
+            return;
+        }
+        var lost = result.Result is HelloResult.Lost or HelloResult.Unavailable;
+        // Only the settings offer to give the encrypted secrets up.
+        var forget = lost && !launching && _accounts.Here.Any(a => a.Sealed);
+        const string typeIt = "欄位已經解鎖，請自己輸入後再按啟動遊戲。";
         var dialog = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,
             RequestedTheme = RootGrid.ActualTheme,
-            Title = "無法用 Windows Hello 確認",
+            Title = forget ? "解不開儲存的密碼" : "無法用 Windows Hello 確認",
             Content = new TextBlock
             {
                 MaxWidth = 440,
                 TextWrapping = TextWrapping.Wrap,
-                Text = result switch
+                Text = result.Result switch
                 {
-                    UserConsentVerificationResult.DeviceNotPresent
-                        or UserConsentVerificationResult.NotConfiguredForUser
-                        or UserConsentVerificationResult.DisabledByPolicy =>
-                        "這台電腦現在無法使用 Windows Hello，所以沒有填入儲存的密碼和一次性密碼。"
-                            + "欄位已經解鎖，請自己輸入後再按啟動遊戲。"
+                    _ when forget =>
+                        "已加密的密碼和一次性密碼金鑰現在無法還原。可以關閉啟動遊戲時的確認，並移除這些資料，之後再重新儲存。"
+                            + "帳號的名稱和電子郵件會保留。",
+                    HelloResult.Lost =>
+                        "儲存的密碼和一次性密碼金鑰解不開，可能是 Windows Hello 重設過。" + typeIt
+                            + "要恢復自動填入，請到設定的「帳號」關閉啟動遊戲時的確認，再重新儲存。",
+                    HelloResult.Unavailable when launching =>
+                        "這台電腦現在無法使用 Windows Hello，所以沒有填入儲存的密碼和一次性密碼。" + typeIt
                             + "到 Windows 設定的「帳戶 > 登入選項」設定 Windows Hello 後，就能恢復自動填入。",
-                    UserConsentVerificationResult.RetriesExhausted => "嘗試太多次，請稍後再試。",
-                    _ => "Windows Hello 正在忙，請稍後再試。",
+                    HelloResult.Unavailable => "這台電腦現在無法使用 Windows Hello。",
+                    _ => "Windows Hello 正在忙或嘗試太多次，請稍後再試。",
                 },
             },
-            CloseButtonText = "確定",
+            PrimaryButtonText = forget ? "關閉並移除" : "",
+            CloseButtonText = forget ? "取消" : "確定",
+            DefaultButton = ContentDialogButton.Close,
         };
-        await _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask());
+        if (await _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask()) != ContentDialogResult.Primary) return;
+        await ShowSecretResultAsync(await _secrets.ForgetSealedAsync());
+        RenderAccounts();
+        RenderUnlock();
+        FillPage();
     }
 
     /// <summary>Set while the switch is moved by code, so Toggled does not save it back.</summary>
@@ -326,23 +319,21 @@ public sealed partial class MainWindow
         _renderingUnlock = true;
         UnlockSwitch.IsOn = _accounts.UnlockFirst;
         _renderingUnlock = false;
-        var available = await UserConsentVerifier.CheckAvailabilityAsync() == UserConsentVerifierAvailability.Available;
+        var available = await HelloKey.IsAvailableAsync();
         // Already on stays switchable, so it can be turned off after Windows Hello goes away.
         UnlockSwitch.IsEnabled = available || _accounts.UnlockFirst;
         UnlockDescription.Text = available
-            ? "用在同時儲存了密碼和一次性密碼的帳號：登入欄位會鎖住，按啟動遊戲並確認是你本人後，自動填入並直接登入。"
+            ? "用在同時儲存了密碼和一次性密碼的帳號：登入欄位會鎖住，按啟動遊戲並確認是你本人後，自動填入並直接登入。這些帳號的密碼和一次性密碼金鑰會用 Windows Hello 的金鑰加密。"
             : "這台電腦還沒設定 Windows Hello，到 Windows 設定的「帳戶 > 登入選項」設定後就能使用。";
     }
 
-    private void UnlockSwitch_Toggled(object sender, RoutedEventArgs e)
+    private async void UnlockSwitch_Toggled(object sender, RoutedEventArgs e)
     {
         if (_renderingUnlock || UnlockSwitch.IsOn == _accounts.UnlockFirst) return;
-        if (!_accounts.SetUnlockFirst(UnlockSwitch.IsOn))
-        {
-            ShowAccountsError("save");
-            RenderUnlock();
-            return;
-        }
+        UnlockSwitch.IsEnabled = false;
+        var result = await _secrets.SetUnlockFirstAsync(UnlockSwitch.IsOn);
+        RenderUnlock();
+        await ShowSecretResultAsync(result);
         // Clears a filled password when turned on, fills it back when turned off.
         FillPage();
     }
@@ -599,21 +590,13 @@ public sealed partial class MainWindow
             return;
         }
         RenderAccounts();
-        foreach (var (saved, secret) in new[] { (account.SavedPassword, "password"), (account.SavedTotp, "totp") })
-        {
-            if (!saved) continue;
-            var (ok, _, kind) = await SecretAsync("delete", id, secret, null);
-            if (!ok) ShowAccountsError(kind);
-        }
+        await ShowSecretResultAsync(await _secrets.DeleteAsync(account));
     }
 
     /// <summary>Saves a secret, or forgets the saved one for null, and records which it is.</summary>
     private async Task StoreSecretAsync(string id, string secret, string? value)
     {
-        var (ok, _, kind) = await SecretAsync(value is null ? "delete" : "set", id, secret, value);
-        if (ok && secret == "totp") _accounts.SetSavedTotp(id, value is not null);
-        else if (ok) _accounts.SetSavedPassword(id, value is not null);
-        else ShowAccountsError(kind);
+        await ShowSecretResultAsync(await _secrets.StoreAsync(id, secret, value));
         RenderAccounts();
     }
 

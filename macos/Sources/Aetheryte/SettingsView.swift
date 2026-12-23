@@ -86,14 +86,16 @@ private struct AccountSettings: View {
             }
             Section {
                 let method = accounts.unlockMethod
-                Toggle(isOn: $accounts.unlockFirst) {
+                Toggle(
+                    isOn: Binding(get: { accounts.unlockFirst }, set: { on in apply { await accounts.setUnlockFirst(on) } })
+                ) {
                     Text(method == .password ? "按啟動遊戲時先輸入 Mac 的密碼確認" : "按啟動遊戲時先用 Touch ID 確認")
                     Text(
                         method == nil
                             ? "這台 Mac 沒有設定登入密碼，無法使用。"
-                            : "用在同時儲存了密碼和一次性密碼的帳號：登入欄位會鎖住，按啟動遊戲並確認是你本人後，自動填入並直接登入。")
+                            : "用在同時儲存了密碼和一次性密碼的帳號：登入欄位會鎖住，按啟動遊戲並確認是你本人後，自動填入並直接登入。這些帳號的密碼和一次性密碼金鑰會用這台 Mac 的金鑰加密。")
                 }
-                .disabled(method == nil)
+                .disabled(method == nil && !accounts.unlockFirst)
             }
             if let failure = accounts.failure {
                 Section {
@@ -129,6 +131,11 @@ private struct AccountSettings: View {
             Button("移除", role: .destructive) { Task { await accounts.remove(account.id) } }
         } message: { account in
             Text("「\(account.label)」和它儲存的\(account.savedTotp ? "密碼、一次性密碼金鑰" : "密碼")都會從這台 Mac 移除。")
+        }
+        .confirmationDialog("解不開儲存的密碼", isPresented: $accounts.offersForget) {
+            Button("關閉並移除", role: .destructive) { apply { await accounts.forgetSealed() } }
+        } message: {
+            Text("已加密的密碼和一次性密碼金鑰無法還原。可以關閉啟動遊戲時的確認，並移除這些資料，之後再重新儲存。帳號的名稱和電子郵件會保留。")
         }
         .onAppear { takeAddRequest() }
         .onChange(of: accounts.request) { takeAddRequest() }

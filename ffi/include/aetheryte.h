@@ -37,6 +37,7 @@ char *aetheryte_default_game_dir_json(const char *request_json);
 /* Moves Taiwan's pre-0.4.0 folders into the region's first. */
 char *aetheryte_region_layout_json(const char *request_json);
 /* {"op":"get|set|delete","account","kind":"password|totp","value"?} -> {"ok":true,"result":secret|null} */
+/* The kinds "sealed_password" and "sealed_totp" hold what the app encrypted itself. */
 /* {"op":"code","account"} | {"op":"preview","value"} -> {"ok":true,"result":{"code","expiresAt"}|null} */
 /* or {"ok":false,"error","kind":"unavailable|failed|invalid"}; may block while the system asks to unlock. */
 char *aetheryte_secret_json(const char *request_json);

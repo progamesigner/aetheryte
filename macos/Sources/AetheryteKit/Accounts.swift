@@ -55,6 +55,8 @@ public struct Account: Equatable, Identifiable, Sendable {
     public var email: String
     public var savedPassword: Bool
     public var savedTotp = false
+    /// Both secrets are encrypted with the system key; the Keychain holds nothing readable.
+    public var sealed = false
 
     /// What the account menu shows: the name, else the email.
     public var label: String { name.trimmingCharacters(in: .whitespaces).isEmpty ? email : name }
@@ -90,7 +92,7 @@ public final class AccountList: ObservableObject {
             return Account(
                 id: id, region: item["region"] as? String ?? "", name: item["name"] as? String ?? "",
                 email: item["email"] as? String ?? "", savedPassword: item["savedPassword"] as? Bool ?? false,
-                savedTotp: item["savedTotp"] as? Bool ?? false)
+                savedTotp: item["savedTotp"] as? Bool ?? false, sealed: item["sealed"] as? Bool ?? false)
         }
     }
 
@@ -99,7 +101,7 @@ public final class AccountList: ObservableObject {
             accounts.map {
                 [
                     "id": $0.id, "region": $0.region, "name": $0.name, "email": $0.email,
-                    "savedPassword": $0.savedPassword, "savedTotp": $0.savedTotp,
+                    "savedPassword": $0.savedPassword, "savedTotp": $0.savedTotp, "sealed": $0.sealed,
                 ]
             }, forKey: Self.accountsKey)
         reload()
@@ -150,6 +152,8 @@ public final class AccountList: ObservableObject {
 
     public func setSavedTotp(_ id: String, _ saved: Bool) { update(id) { $0.savedTotp = saved } }
 
+    public func setSealed(_ id: String, _ sealed: Bool) { update(id) { $0.sealed = sealed } }
+
     private func update(_ id: String, _ change: (inout Account) -> Void) {
         var accounts = all()
         guard let index = accounts.firstIndex(where: { $0.id == id && $0.region == code }) else { return }
@@ -164,17 +168,29 @@ public final class AccountList: ObservableObject {
     }
 }
 
+/// What the credential store keeps for an account; the raw values are the core's names.
+public enum Secret: String, Sendable {
+    case password, totp
+    case sealedPassword = "sealed_password"
+    case sealedTotp = "sealed_totp"
+
+    var sealed: Secret {
+        switch self {
+        case .password, .sealedPassword: .sealedPassword
+        case .totp, .sealedTotp: .sealedTotp
+        }
+    }
+}
+
 /// The system credential store, through the core; calls may block while macOS asks for access.
 public protocol SecretAPI: Sendable {
-    func password(account: String) -> Result<String?, SecretFailure>
-    func setPassword(account: String, _ password: String) -> Result<Void, SecretFailure>
-    func deletePassword(account: String) -> Result<Void, SecretFailure>
+    func read(_ secret: Secret, of account: String) -> Result<String?, SecretFailure>
+    func write(_ value: String, as secret: Secret, of account: String) -> Result<Void, SecretFailure>
+    func delete(_ secret: Secret, of account: String) -> Result<Void, SecretFailure>
     /// The account's current code without handing its key out; nil when it keeps none.
     func totpCode(account: String) -> Result<OneTimeCode?, SecretFailure>
     /// The code for a key not saved yet; nil when it is no usable key.
     func previewTotp(_ key: String) -> OneTimeCode?
-    func setTotp(account: String, _ key: String) -> Result<Void, SecretFailure>
-    func deleteTotp(account: String) -> Result<Void, SecretFailure>
 }
 
 /// A one-time password and when it expires, in Unix milliseconds as the login page counts.
@@ -196,7 +212,11 @@ public struct SecretFailure: Error, Equatable, Sendable {
     public let kind: String
 
     public var message: String {
-        kind == "unavailable" ? "找不到鑰匙圈，無法讀取或儲存密碼。" : "無法存取鑰匙圈裡的密碼。"
+        switch kind {
+        case "unavailable": "找不到鑰匙圈，無法讀取或儲存密碼。"
+        case "seal": "無法用這台 Mac 的金鑰加密儲存的密碼。"
+        default: "無法存取鑰匙圈裡的密碼。"
+        }
     }
 }
 
@@ -208,15 +228,14 @@ public final class AccountsModel: ObservableObject {
     private let secrets: SecretAPI
     private let controller: LaunchController
     private let unlocker: (any Unlocker)?
+    private let vault: any SecretVault
     private let settings: SettingsStore?
     private static let unlockKey = "unlockBeforeLogin"
-    /// Launcher-wide: saved secrets fill in only after Touch ID or the Mac password, at Launch.
-    @Published public var unlockFirst: Bool {
-        didSet {
-            settings?.set(unlockFirst, forKey: Self.unlockKey)
-            refill()
-        }
-    }
+    private static let vaultKey = "unlockKey"
+    /// Launcher-wide: saved secrets are encrypted, and fill in only after Touch ID or the Mac password.
+    @Published public private(set) var unlockFirst: Bool
+    /// Encrypted secrets could not be read back; the settings offer to turn unlocking off without them.
+    @Published public var offersForget = false
     /// The system prompt is up; another Launch press must not open a second one.
     private var unlocking = false
     /// The locked account whose fields were opened because this Mac cannot ask: its saved secrets
@@ -241,12 +260,13 @@ public final class AccountsModel: ObservableObject {
 
     public init(
         list: AccountList, secrets: SecretAPI, controller: LaunchController, unlocker: (any Unlocker)? = nil,
-        settings: SettingsStore? = nil
+        vault: any SecretVault = SystemVault(), settings: SettingsStore? = nil
     ) {
         self.list = list
         self.secrets = secrets
         self.controller = controller
         self.unlocker = unlocker
+        self.vault = vault
         self.settings = settings
         unlockFirst = settings?.object(forKey: Self.unlockKey) as? Bool ?? false
         controller.onLoggedIn = { [weak list] in list?.remember(email: $0) }
@@ -311,7 +331,7 @@ public final class AccountsModel: ObservableObject {
         guard let account = list.selected, account.savedPassword else { return nil }
         let secrets = secrets
         return Task {
-            let result = await Task.detached { secrets.password(account: account.id) }.value
+            let result = await Task.detached { secrets.read(.password, of: account.id) }.value
             switch result {
             case .success(let password?):
                 guard generation == passwordGeneration, list.selectedID == account.id, controller.phase == .ready
@@ -356,45 +376,203 @@ public final class AccountsModel: ObservableObject {
     /// Launch for a locked account: asks the system first, then fills the saved password and code.
     /// True when Launch may go on; false leaves the page as it is.
     public func unlockForLaunch() async -> Bool {
-        guard let account = list.selected, waitsForUnlock(account), let unlocker else { return true }
+        guard let account = list.selected, waitsForUnlock(account) else { return true }
         guard !unlocking else { return false }
         unlocking = true
         defer { unlocking = false }
+        var filled = false
+        await inOrder { filled = await self.unlockAndFill(account.id) }
+        return filled
+    }
+
+    private func unlockAndFill(_ id: String) async -> Bool {
+        guard let unlocker, let account = list.find(id) else { return false }
         switch await unlocker.unlock(reason: "填入「\(account.label)」儲存的密碼並登入") {
-        case .verified: break
         case .refused: return false
         case .unavailable:
-            // Without a way to ask the account must stay usable: open the fields, fill nothing.
-            typing = account.id
-            fillPassword()
-            unlockNotice = "這台 Mac 現在無法確認是你本人，所以沒有填入儲存的密碼和一次性密碼。欄位已經解鎖，請自己輸入後再按啟動遊戲。"
+            openFields(
+                of: account,
+                because: "這台 Mac 現在無法確認是你本人，所以沒有填入儲存的密碼和一次性密碼。欄位已經解鎖，請自己輸入後再按啟動遊戲。")
             return false
-        }
-        var fill: [String: Any] = ["type": "prefill"]
-        let secrets = secrets
-        if account.savedPassword {
-            switch await Task.detached(operation: { secrets.password(account: account.id) }).value {
-            case .success(let password): fill["password"] = password ?? ""
+        case .verified(let owner):
+            let saved: Saved
+            switch await read(account, as: owner) {
+            case .success(let read): saved = read
+            case .failure(let failure) where failure.kind == "sealed":
+                openFields(
+                    of: account,
+                    because: "儲存的密碼和一次性密碼金鑰解不開，可能是這台 Mac 的金鑰已經失效。欄位已經解鎖，請自己輸入後再按啟動遊戲。要恢復自動填入，請到設定的「帳號」關閉啟動遊戲時的確認，再重新儲存。")
+                return false
             case .failure(let failure):
                 self.failure = failure.message
                 return false
             }
-        }
-        if account.savedTotp {
-            switch await Task.detached(operation: { secrets.totpCode(account: account.id) }).value {
-            case .success(let code?):
+            // The prompt can stay up a while; by then another account or no login may be wanted.
+            guard list.selectedID == account.id, controller.phase == .ready else { return false }
+            var fill: [String: Any] = ["type": "prefill", "password": saved.password ?? ""]
+            if let code = saved.totp.flatMap(secrets.previewTotp) {
                 fill["otp"] = code.code
                 fill["otpExpiresAt"] = code.expiresAt
-            case .success(nil): break
-            case .failure(let failure):
-                self.failure = failure.message
-                return false
             }
+            send(fill)
+            // Saved before 0.4.6, or while encrypting failed.
+            if !account.sealed { await seal(account, saved) }
+            return true
         }
-        // The prompt can stay up a while; by then another account or no login may be wanted.
-        guard list.selectedID == account.id, controller.phase == .ready else { return false }
-        send(fill)
-        return true
+    }
+
+    /// Without a way to read the secrets the account must stay usable: open the fields, fill nothing.
+    private func openFields(of account: Account, because notice: String) {
+        typing = account.id
+        fillPassword()
+        unlockNotice = notice
+    }
+
+    private struct Saved: Sendable {
+        var password: String?
+        var totp: String?
+    }
+
+    /// Runs changes to saved secrets one after another, so none sees another half done.
+    private var lastChange: Task<Void, Never>?
+
+    private func inOrder(_ change: @escaping @MainActor () async -> Void) async {
+        let before = lastChange
+        let task = Task {
+            await before?.value
+            await change()
+        }
+        lastChange = task
+        await task.value
+    }
+
+    private var storedKey: Data? { settings?.string(forKey: Self.vaultKey).flatMap { Data(base64Encoded: $0) } }
+
+    /// An account's saved secrets; the failure kind is "sealed" when they cannot be decrypted.
+    private func read(_ account: Account, as owner: Owner) async -> Result<Saved, SecretFailure> {
+        let (secrets, vault, key) = (secrets, vault, storedKey)
+        return await Task.detached {
+            func value(_ secret: Secret) -> Result<String?, SecretFailure> {
+                guard account.sealed else { return secrets.read(secret, of: account.id) }
+                return secrets.read(secret.sealed, of: account.id).flatMap { sealed in
+                    guard let sealed, let key, let value = try? vault.open(sealed, with: key, as: owner) else {
+                        return .failure(SecretFailure(kind: "sealed"))
+                    }
+                    return .success(value)
+                }
+            }
+            return value(.password).flatMap { password in
+                value(.totp).map { Saved(password: password, totp: $0) }
+            }
+        }.value
+    }
+
+    /// Encrypts with the key other secrets already use, else a new one: an unused one may be dead.
+    private func encrypt(_ values: [String]) async -> [String]? {
+        let (vault, stored, inUse) = (vault, storedKey, list.here.contains(where: \.sealed))
+        let done: (Data, [String])? = await Task.detached {
+            guard let key = inUse ? stored : try? vault.makeKey(),
+                let sealed = try? values.map({ try vault.seal($0, with: key) })
+            else { return nil }
+            return (key, sealed)
+        }.value
+        guard let done else {
+            failure = SecretFailure(kind: "seal").message
+            return nil
+        }
+        settings?.set(done.0.base64EncodedString(), forKey: Self.vaultKey)
+        return done.1
+    }
+
+    /// Replaces an account's readable secrets by encrypted ones, written before the others go.
+    private func seal(_ account: Account, _ saved: Saved) async {
+        guard let password = saved.password, let totp = saved.totp, let sealed = await encrypt([password, totp])
+        else { return }
+        let secrets = secrets
+        let written = await Task.detached {
+            secrets.write(sealed[0], as: .sealedPassword, of: account.id)
+                .flatMap { secrets.write(sealed[1], as: .sealedTotp, of: account.id) }
+        }.value
+        guard record(written, then: { $0.setSealed(account.id, true) }) else { return }
+        await delete([.password, .totp], of: account.id)
+    }
+
+    /// Encrypts the account once it needs unlocking and is not encrypted yet.
+    private func sealIfLocked(_ id: String) async {
+        guard let account = list.find(id), locks(account), !account.sealed else { return }
+        switch await read(account, as: Owner()) {
+        case .success(let saved): await seal(account, saved)
+        case .failure(let failure): self.failure = failure.message
+        }
+    }
+
+    /// Asks the owner, then stores the accounts' secrets readable again. False leaves them encrypted.
+    private func unseal(_ accounts: [Account], reason: String) async -> Bool {
+        guard !accounts.isEmpty else { return true }
+        guard let unlocker else { return false }
+        switch await unlocker.unlock(reason: reason) {
+        case .refused: return false
+        case .unavailable:
+            offersForget = true
+            return false
+        case .verified(let owner):
+            for account in accounts {
+                switch await read(account, as: owner) {
+                case .success(let saved):
+                    let secrets = secrets
+                    let written = await Task.detached {
+                        secrets.write(saved.password ?? "", as: .password, of: account.id)
+                            .flatMap { secrets.write(saved.totp ?? "", as: .totp, of: account.id) }
+                    }.value
+                    guard record(written, then: { $0.setSealed(account.id, false) }) else { return false }
+                    await delete([.sealedPassword, .sealedTotp], of: account.id)
+                case .failure(let failure):
+                    if failure.kind == "sealed" { offersForget = true } else { self.failure = failure.message }
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
+    /// The 帳號 settings switch. Turning it off asks the owner first when it has to decrypt.
+    public func setUnlockFirst(_ on: Bool) async {
+        await inOrder { [self] in
+            guard on != unlockFirst else { return }
+            if !on {
+                let sealed = list.here.filter(\.sealed)
+                guard await unseal(sealed, reason: "停止加密儲存的密碼，之後啟動遊戲不再確認") else { return }
+            }
+            switchUnlocking(on)
+            if on { for account in list.here { await sealIfLocked(account.id) } }
+        }
+    }
+
+    /// Turns unlocking off when the encrypted secrets cannot be read, and forgets those.
+    public func forgetSealed() async {
+        await inOrder { [self] in
+            for account in list.here where account.sealed {
+                list.setSavedPassword(account.id, false)
+                list.setSavedTotp(account.id, false)
+                list.setSealed(account.id, false)
+                await delete([.sealedPassword, .sealedTotp], of: account.id)
+            }
+            settings?.set(nil, forKey: Self.vaultKey)
+            switchUnlocking(false)
+        }
+    }
+
+    private func switchUnlocking(_ on: Bool) {
+        unlockFirst = on
+        settings?.set(on, forKey: Self.unlockKey)
+        refill()
+    }
+
+    private func delete(_ kinds: [Secret], of id: String) async {
+        let secrets = secrets
+        for result in await Task.detached(operation: { kinds.map { secrets.delete($0, of: id) } }).value {
+            record(result) { _ in }
+        }
     }
 
     /// The code for a key typed into the account sheet, to compare with the phone's.
@@ -403,8 +581,8 @@ public final class AccountsModel: ObservableObject {
     /// 新增帳號. An empty password or a nil key saves none.
     public func add(name: String, email: String, password: String, totpKey: String?) async {
         let id = list.add(name: name, email: email).id
-        if !password.isEmpty { await store(password: password, for: id) }
-        if let totpKey { await store(totpKey: totpKey, for: id) }
+        if !password.isEmpty { await store(password, as: .password, for: id) }
+        if let totpKey { await store(totpKey, as: .totp, for: id) }
         refill(ifPicked: id)
     }
 
@@ -416,13 +594,13 @@ public final class AccountsModel: ObservableObject {
     /// Updates the saved password: an empty one keeps it, nil forgets it.
     public func setPassword(_ id: String, _ password: String?) async {
         if password?.isEmpty == true { return }
-        await store(password: password, for: id)
+        await store(password, as: .password, for: id)
         refill(ifPicked: id)
     }
 
     /// Updates the saved one-time password key; nil forgets it.
     public func setTotpKey(_ id: String, _ key: String?) async {
-        await store(totpKey: key, for: id)
+        await store(key, as: .totp, for: id)
         refill(ifPicked: id)
     }
 
@@ -430,40 +608,51 @@ public final class AccountsModel: ObservableObject {
         if list.selectedID == id { refill() }
     }
 
-    private func store(password: String?, for id: String) async {
-        let secrets = secrets
-        let result = await Task.detached {
-            if let password { secrets.setPassword(account: id, password) } else { secrets.deletePassword(account: id) }
-        }.value
-        record(result) { $0.setSavedPassword(id, password != nil) }
-    }
-
-    private func store(totpKey: String?, for id: String) async {
-        let secrets = secrets
-        let result = await Task.detached {
-            if let totpKey { secrets.setTotp(account: id, totpKey) } else { secrets.deleteTotp(account: id) }
-        }.value
-        record(result) { $0.setSavedTotp(id, totpKey != nil) }
+    /// Saves a secret, or forgets it for nil. An encrypted account keeps the other one encrypted
+    /// only while both are saved, since one alone fills in without asking.
+    private func store(_ value: String?, as secret: Secret, for id: String) async {
+        await inOrder { [self] in
+            guard let account = list.find(id) else { return }
+            let mark: (AccountList) -> Void = {
+                if secret == .password { $0.setSavedPassword(id, value != nil) } else { $0.setSavedTotp(id, value != nil) }
+            }
+            let secrets = secrets
+            guard let value else {
+                if account.sealed {
+                    let other = secret == .password ? "一次性密碼金鑰" : "密碼"
+                    guard await unseal([account], reason: "移除後，以不加密的方式保留「\(account.label)」的\(other)") else { return }
+                }
+                record(await Task.detached { secrets.delete(secret, of: id) }.value, then: mark)
+                return
+            }
+            if account.sealed {
+                guard let sealed = await encrypt([value]) else { return }
+                record(await Task.detached { secrets.write(sealed[0], as: secret.sealed, of: id) }.value, then: mark)
+                return
+            }
+            record(await Task.detached { secrets.write(value, as: secret, of: id) }.value, then: mark)
+            await sealIfLocked(id)
+        }
     }
 
     public func remove(_ id: String) async {
-        guard let account = list.find(id) else { return }
-        list.remove(id)
-        let secrets = secrets
-        if account.savedPassword {
-            let result = await Task.detached { secrets.deletePassword(account: id) }.value
-            if case .failure(let failure) = result { self.failure = failure.message }
-        }
-        if account.savedTotp {
-            let result = await Task.detached { secrets.deleteTotp(account: id) }.value
-            if case .failure(let failure) = result { self.failure = failure.message }
+        await inOrder { [self] in
+            guard let account = list.find(id) else { return }
+            list.remove(id)
+            if account.savedPassword { await delete([account.sealed ? .sealedPassword : .password], of: id) }
+            if account.savedTotp { await delete([account.sealed ? .sealedTotp : .totp], of: id) }
         }
     }
 
-    private func record(_ result: Result<Void, SecretFailure>, then mark: (AccountList) -> Void) {
+    @discardableResult
+    private func record(_ result: Result<Void, SecretFailure>, then mark: (AccountList) -> Void) -> Bool {
         switch result {
-        case .success: mark(list)
-        case .failure(let failure): self.failure = failure.message
+        case .success:
+            mark(list)
+            return true
+        case .failure(let failure):
+            self.failure = failure.message
+            return false
         }
     }
 }

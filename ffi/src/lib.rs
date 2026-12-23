@@ -391,6 +391,7 @@ enum SecretRequest {
 /// the system asks to unlock it. `get` answers `{"ok":true,"result":"<secret>"|null}`; `code`
 /// and `preview` answer `{"code","expiresAt"}` (`code`: null without a key). Failures carry a
 /// `kind` of "unavailable", "failed" or, for a key that is not a usable TOTP key, "invalid".
+/// The kinds `sealed_password` and `sealed_totp` hold what the app encrypted itself.
 ///
 /// # Safety
 ///

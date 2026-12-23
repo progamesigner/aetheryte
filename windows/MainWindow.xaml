@@ -712,7 +712,7 @@
                                 <TextBlock
                                     x:Name="UnlockDescription"
                                     Style="{StaticResource SettingsDescriptionStyle}"
-                                    Text="用在同時儲存了密碼和一次性密碼的帳號：登入欄位會鎖住，按啟動遊戲並確認是你本人後，自動填入並直接登入。"
+                                    Text="用在同時儲存了密碼和一次性密碼的帳號：登入欄位會鎖住，按啟動遊戲並確認是你本人後，自動填入並直接登入。這些帳號的密碼和一次性密碼金鑰會用 Windows Hello 的金鑰加密。"
                                     TextWrapping="Wrap" />
                             </StackPanel>
                             <ToggleSwitch

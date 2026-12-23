@@ -3,8 +3,11 @@ using System.Text.Json.Nodes;
 
 namespace Aetheryte.Windows;
 
-/// <summary>A saved game account; its password and one-time password key, if saved, are in the Credential Manager.</summary>
-internal sealed record Account(string Id, string Region, string Name, string Email, bool SavedPassword, bool SavedTotp = false)
+/// <summary>
+/// A saved game account; its password and one-time password key, if saved, are in the Credential
+/// Manager, both encrypted with the Windows Hello key when <see cref="Sealed"/>.
+/// </summary>
+internal sealed record Account(string Id, string Region, string Name, string Email, bool SavedPassword, bool SavedTotp = false, bool Sealed = false)
 {
     /// <summary>What the account menu shows: the name, else the email.</summary>
     public string Label => string.IsNullOrWhiteSpace(Name) ? Email : Name;
@@ -24,7 +27,7 @@ internal sealed class AccountList(ISettingsStore root, ISettingsStore region, st
         .OfType<JsonObject>()
         .Select(o => new Account(
             Text(o, "id"), Text(o, "region"), Text(o, "name"), Text(o, "email"),
-            Flag(o, "savedPassword"), Flag(o, "savedTotp")))
+            Flag(o, "savedPassword"), Flag(o, "savedTotp"), Flag(o, "sealed")))
         .Where(a => a.Id.Length > 0)
         .ToList();
 
@@ -43,6 +46,7 @@ internal sealed class AccountList(ISettingsStore root, ISettingsStore region, st
         ["email"] = a.Email,
         ["savedPassword"] = a.SavedPassword,
         ["savedTotp"] = a.SavedTotp,
+        ["sealed"] = a.Sealed,
     })]));
 
     /// <summary>This region's accounts, in the order they were added.</summary>
@@ -89,6 +93,8 @@ internal sealed class AccountList(ISettingsStore root, ISettingsStore region, st
     public bool SetSavedPassword(string id, bool saved) => Update(id, a => a with { SavedPassword = saved });
 
     public bool SetSavedTotp(string id, bool saved) => Update(id, a => a with { SavedTotp = saved });
+
+    public bool SetSealed(string id, bool on) => Update(id, a => a with { Sealed = on });
 
     private bool Update(string id, Func<Account, Account> change)
     {

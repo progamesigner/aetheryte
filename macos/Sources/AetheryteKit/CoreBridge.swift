@@ -179,16 +179,16 @@ extension CoreBridge: SecretAPI {
         return reply.ok ? .success(reply.result) : .failure(SecretFailure(kind: reply.kind ?? "failed"))
     }
 
-    public func password(account: String) -> Result<String?, SecretFailure> {
-        secret(["op": "get", "account": account, "kind": "password"])
+    public func read(_ kind: Secret, of account: String) -> Result<String?, SecretFailure> {
+        secret(["op": "get", "account": account, "kind": kind.rawValue])
     }
 
-    public func setPassword(account: String, _ password: String) -> Result<Void, SecretFailure> {
-        secret(["op": "set", "account": account, "kind": "password", "value": password]).map { _ in }
+    public func write(_ value: String, as kind: Secret, of account: String) -> Result<Void, SecretFailure> {
+        secret(["op": "set", "account": account, "kind": kind.rawValue, "value": value]).map { _ in }
     }
 
-    public func deletePassword(account: String) -> Result<Void, SecretFailure> {
-        secret(["op": "delete", "account": account, "kind": "password"]).map { _ in }
+    public func delete(_ kind: Secret, of account: String) -> Result<Void, SecretFailure> {
+        secret(["op": "delete", "account": account, "kind": kind.rawValue]).map { _ in }
     }
 
     private struct CodeReply: Decodable { let ok: Bool; let result: OneTimeCode?; let kind: String? }
@@ -205,14 +205,6 @@ extension CoreBridge: SecretAPI {
 
     public func previewTotp(_ key: String) -> OneTimeCode? {
         (try? code(["op": "preview", "value": key]).get()) ?? nil
-    }
-
-    public func setTotp(account: String, _ key: String) -> Result<Void, SecretFailure> {
-        secret(["op": "set", "account": account, "kind": "totp", "value": key]).map { _ in }
-    }
-
-    public func deleteTotp(account: String) -> Result<Void, SecretFailure> {
-        secret(["op": "delete", "account": account, "kind": "totp"]).map { _ in }
     }
 }
 

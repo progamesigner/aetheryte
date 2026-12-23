@@ -35,6 +35,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Taiwan's settings; the only region so far.</summary>
     private readonly RegionSettings _region;
     private readonly AccountList _accounts;
+    private readonly SavedSecrets _secrets;
     private readonly LaunchController _controller;
     private readonly Dictionary<string, SyncSide> _choices = [];
     private readonly UISettings _uiSettings = new();
@@ -84,6 +85,7 @@ public sealed partial class MainWindow : Window
         RegionSettings.MoveLegacy(_settings);
         _region = new RegionSettings(_settings, RegionSettings.Taiwan);
         _accounts = new AccountList(_settings, _region, RegionSettings.Taiwan);
+        _secrets = new SavedSecrets(_accounts, _settings, SecretAsync, new HelloKey());
         var layout = RegionLayout.For("taiwan", AppPaths.Current, CoreBridge.RegionLayoutJson);
         _controller = new LaunchController(
             _core,

@@ -14,7 +14,9 @@ one-time password. Open the settings and go to 帳號 (accounts) to add or chang
 
 The keychain is the Keychain on macOS, Credential Manager on Windows, and a Secret Service
 keyring such as GNOME Keyring or KWallet on Linux. Entries are filed under the service name
-`Aetheryte`. Aetheryte's settings never hold a password or a key.
+`Aetheryte`. Aetheryte's settings never hold a password or a one-time password key. With the
+[confirmation setting](#confirming-it-is-you-before-the-login-fills-in) on, the keychain holds
+both only in encrypted form.
 
 On Linux, saving needs a running keyring. Without one the launcher says it cannot find the
 keyring and saves nothing; you can still type your password each time.
@@ -55,8 +57,26 @@ or with Windows Hello when you press 啟動遊戲. It is off by default and appl
 save both a password and a one-time password key. Their login fields stay locked until you
 confirm, then fill in and log in.
 
+While the setting is on, the password and the one-time password key of those accounts are
+encrypted, and decrypting them takes your confirmation. On macOS the encryption key belongs to the
+Mac's Secure Enclave; on Windows it is protected by a Windows Hello key. Aetheryte's settings keep
+a copy of the encryption key that is useless without them. An account that saves only one of the
+two fills in without asking, so it is not encrypted this way.
+
+- If the setting was already on before version 0.4.6, an account is encrypted the first time you
+  confirm at 啟動遊戲.
+- Turning the setting off, or removing only the password or only the key, asks you to confirm
+  first, because what stays is stored without this encryption again.
+- Turn the setting off before you go back to a version older than 0.4.6. Older versions cannot read
+  the encrypted password.
+
 If the system cannot confirm you at that moment, nothing is filled in and the fields unlock so
-you can type the login yourself. Linux has no such setting.
+you can type the login yourself. The same happens when the encrypted password can no longer be
+decrypted, for example after you reset Windows Hello or copy the settings to another computer. To
+fill in automatically again, turn the setting off in 帳號, agree to remove what cannot be read, and
+save the password and key again.
+
+Linux has no such setting, because it has no Touch ID or Windows Hello.
 
 ## What leaves your computer
 

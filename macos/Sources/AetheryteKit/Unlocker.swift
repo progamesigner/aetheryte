@@ -6,9 +6,16 @@ public enum UnlockMethod: Equatable, Sendable {
     case password
 }
 
+/// Proof that the system just confirmed the owner; the vault opens secrets with it unasked.
+public struct Owner: @unchecked Sendable, Equatable {
+    let context: LAContext?
+
+    public init(context: LAContext? = nil) { self.context = context }
+}
+
 /// What the system prompt ended in.
 public enum UnlockResult: Equatable, Sendable {
-    case verified
+    case verified(Owner)
     /// Cancelled, or not verified this time.
     case refused
     /// This Mac cannot ask at all now, as with no login password set.
@@ -32,9 +39,10 @@ public struct SystemUnlocker: Unlocker {
     }
 
     public func unlock(reason: String) async -> UnlockResult {
+        let context = LAContext()
         do {
-            return try await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
-                ? .verified : .refused
+            return try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+                ? .verified(Owner(context: context)) : .refused
         } catch let error as LAError where error.code == .passcodeNotSet || error.code == .notInteractive {
             return .unavailable
         } catch {

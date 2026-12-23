@@ -1,69 +1,80 @@
+import CryptoKit
+import LocalAuthentication
 import XCTest
 
 @testable import AetheryteKit
 
-/// Remembers passwords in memory; `failing` makes every call fail with that kind.
+/// Remembers secrets in memory; `failing` makes every change and password read fail with that kind.
 final class FakeSecrets: SecretAPI, @unchecked Sendable {
     private let lock = NSLock()
-    private var passwords: [String: String] = [:]
+    private var kept: [Secret: [String: String]] = [:]
     var failing: String?
     /// Holds password reads until left, so a test can act while one is in flight.
     let reads = DispatchGroup()
 
-    func password(account: String) -> Result<String?, SecretFailure> {
+    func read(_ secret: Secret, of account: String) -> Result<String?, SecretFailure> {
         reads.wait()
-        return lock.withLock { failing.map { .failure(SecretFailure(kind: $0)) } ?? .success(passwords[account]) }
+        return lock.withLock {
+            failing.map { .failure(SecretFailure(kind: $0)) } ?? .success(kept[secret]?[account])
+        }
     }
 
-    func setPassword(account: String, _ password: String) -> Result<Void, SecretFailure> {
+    func write(_ value: String, as secret: Secret, of account: String) -> Result<Void, SecretFailure> {
+        change { $0[secret, default: [:]][account] = value }
+    }
+
+    func delete(_ secret: Secret, of account: String) -> Result<Void, SecretFailure> {
+        change { $0[secret, default: [:]][account] = nil }
+    }
+
+    private func change(_ body: (inout [Secret: [String: String]]) -> Void) -> Result<Void, SecretFailure> {
         lock.withLock {
             if let failing { return .failure(SecretFailure(kind: failing)) }
-            passwords[account] = password
+            body(&kept)
             return .success(())
         }
     }
 
-    func deletePassword(account: String) -> Result<Void, SecretFailure> {
-        lock.withLock {
-            if let failing { return .failure(SecretFailure(kind: failing)) }
-            passwords[account] = nil
-            return .success(())
-        }
-    }
-
-    var stored: [String: String] { lock.withLock { passwords } }
-
-    private var keys: [String: String] = [:]
-    var storedKeys: [String: String] { lock.withLock { keys } }
+    func all(_ secret: Secret) -> [String: String] { lock.withLock { kept[secret] ?? [:] } }
+    var stored: [String: String] { all(.password) }
+    var storedKeys: [String: String] { all(.totp) }
 
     func totpCode(account: String) -> Result<OneTimeCode?, SecretFailure> {
-        lock.withLock { .success(keys[account].map { _ in OneTimeCode(code: "123456", expiresAt: 0) }) }
+        .success(storedKeys[account].map { _ in OneTimeCode(code: "123456", expiresAt: 0) })
     }
 
     func previewTotp(_ key: String) -> OneTimeCode? {
         key.hasPrefix("GOOD") ? OneTimeCode(code: "654321", expiresAt: 0) : nil
     }
+}
 
-    func setTotp(account: String, _ key: String) -> Result<Void, SecretFailure> {
-        lock.withLock {
-            if let failing { return .failure(SecretFailure(kind: failing)) }
-            keys[account] = key
-            return .success(())
-        }
+/// Marks what it sealed with the key's number; `lost` makes every key useless.
+final class FakeVault: SecretVault, @unchecked Sendable {
+    struct Lost: Error {}
+    var lost = false
+    private(set) var made = 0
+
+    func makeKey() throws -> Data {
+        if lost { throw Lost() }
+        made += 1
+        return Data("key\(made)".utf8)
     }
 
-    func deleteTotp(account: String) -> Result<Void, SecretFailure> {
-        lock.withLock {
-            if let failing { return .failure(SecretFailure(kind: failing)) }
-            keys[account] = nil
-            return .success(())
-        }
+    func seal(_ value: String, with key: Data) throws -> String {
+        if lost { throw Lost() }
+        return "\(String(decoding: key, as: UTF8.self))|" + String(value.reversed())
+    }
+
+    func open(_ sealed: String, with key: Data, as owner: Owner) throws -> String {
+        let parts = sealed.split(separator: "|")
+        guard !lost, parts.count == 2, parts[0] == String(decoding: key, as: UTF8.self) else { throw Lost() }
+        return String(parts[1].reversed())
     }
 }
 
 /// Answers every unlock with `answer` and counts the prompts.
 final class FakeUnlocker: Unlocker, @unchecked Sendable {
-    var answer = UnlockResult.verified
+    var answer = UnlockResult.verified(Owner())
     private(set) var asked = 0
 
     func method() -> UnlockMethod? { .touchID }
@@ -271,7 +282,7 @@ final class AccountsTests: XCTestCase {
     }
 
     /// A model whose controller is ready to log in, with one account that saved a password and key.
-    private func lockedSetup(secrets: FakeSecrets = FakeSecrets()) async throws
+    private func lockedSetup(secrets: FakeSecrets = FakeSecrets(), vault: FakeVault = FakeVault()) async throws
         -> (AccountsModel, FakeUnlocker, MemorySettings)
     {
         let root = MemorySettings()
@@ -292,7 +303,7 @@ final class AccountsTests: XCTestCase {
         let unlocker = FakeUnlocker()
         let model = AccountsModel(
             list: AccountList(root: root, region: RegionSettings(root: root, region: "tw"), code: "tw"),
-            secrets: secrets, controller: controller, unlocker: unlocker, settings: root)
+            secrets: secrets, controller: controller, unlocker: unlocker, vault: vault, settings: root)
         await model.add(name: "", email: "a@example.com", password: "hunter2", totpKey: "GOOD")
         return (model, unlocker, root)
     }
@@ -304,8 +315,10 @@ final class AccountsTests: XCTestCase {
         let reading = model.fillPassword()
         var sent: [[String: Any]] = []
         model.send = { sent.append($0) }
-        model.unlockFirst = true
+        let turningOn = Task { await model.setUnlockFirst(true) }
+        while !model.unlockFirst { await Task.yield() }
         secrets.reads.leave()
+        await turningOn.value
         await reading?.value
         XCTAssertFalse(sent.contains { $0["password"] as? String == "hunter2" })
     }
@@ -314,7 +327,7 @@ final class AccountsTests: XCTestCase {
         let (model, unlocker, root) = try await lockedSetup()
         var sent: [[String: Any]] = []
         model.send = { sent.append($0) }
-        model.unlockFirst = true
+        await model.setUnlockFirst(true)
         XCTAssertEqual(root.object(forKey: "unlockBeforeLogin") as? Bool, true)
         await model.fillPassword()?.value
         XCTAssertEqual(model.launchUnlock, .touchID)
@@ -322,18 +335,18 @@ final class AccountsTests: XCTestCase {
         XCTAssertFalse(model.locks(Account(id: "x", region: "tw", name: "", email: "", savedPassword: true)))
         XCTAssertTrue(model.locks(picked))
         XCTAssertTrue(sent.contains { $0["pending"] as? Bool == true })
-        XCTAssertFalse(sent.contains { $0["password"] as? String == "hunter2" || $0["otp"] as? String == "123456" })
+        XCTAssertFalse(sent.contains { $0["password"] as? String == "hunter2" || $0["otp"] as? String == "654321" })
 
         unlocker.answer = .refused
         let refused = await model.unlockForLaunch()
         XCTAssertFalse(refused)
         XCTAssertFalse(sent.contains { $0["password"] as? String == "hunter2" })
 
-        unlocker.answer = .verified
+        unlocker.answer = .verified(Owner())
         let unlocked = await model.unlockForLaunch()
         XCTAssertTrue(unlocked)
         XCTAssertEqual(sent.last?["password"] as? String, "hunter2")
-        XCTAssertEqual(sent.last?["otp"] as? String, "123456")
+        XCTAssertEqual(sent.last?["otp"] as? String, "654321")
         XCTAssertEqual(unlocker.asked, 2)
     }
 
@@ -341,14 +354,14 @@ final class AccountsTests: XCTestCase {
         let (model, unlocker, _) = try await lockedSetup()
         var sent: [[String: Any]] = []
         model.send = { sent.append($0) }
-        model.unlockFirst = true
+        await model.setUnlockFirst(true)
         unlocker.answer = .unavailable
         let first = await model.unlockForLaunch()
         XCTAssertFalse(first)
         XCTAssertEqual(sent.last?["pending"] as? Bool, false)
         XCTAssertNil(model.launchUnlock)
         XCTAssertNotNil(model.unlockNotice)
-        XCTAssertFalse(sent.contains { $0["password"] as? String == "hunter2" || $0["otp"] as? String == "123456" })
+        XCTAssertFalse(sent.contains { $0["password"] as? String == "hunter2" || $0["otp"] as? String == "654321" })
 
         // What was typed goes out without asking again, until the account is picked anew.
         let typed = await model.unlockForLaunch()
@@ -369,5 +382,147 @@ final class AccountsTests: XCTestCase {
         let launched = await model.unlockForLaunch()
         XCTAssertTrue(launched)
         XCTAssertEqual(unlocker.asked, 0)
+    }
+
+    private func assertSealed(_ id: String, _ model: AccountsModel, _ secrets: FakeSecrets, key: Int = 1) {
+        XCTAssertEqual(model.list.find(id)?.sealed, true)
+        XCTAssertEqual(secrets.stored, [:])
+        XCTAssertEqual(secrets.storedKeys, [:])
+        XCTAssertEqual(secrets.all(.sealedPassword)[id], "key\(key)|2retnuh")
+        XCTAssertEqual(secrets.all(.sealedTotp)[id], "key\(key)|DOOG")
+    }
+
+    func testTurningUnlockingOnEncryptsWithoutAskingAndOffDecryptsAfterAsking() async throws {
+        let secrets = FakeSecrets()
+        let (model, unlocker, root) = try await lockedSetup(secrets: secrets)
+        let id = try XCTUnwrap(model.list.selectedID)
+        await model.add(name: "", email: "b@example.com", password: "plain", totpKey: nil)
+        let other = try XCTUnwrap(model.list.selectedID)
+
+        await model.setUnlockFirst(true)
+        XCTAssertEqual(unlocker.asked, 0)
+        XCTAssertEqual(model.list.find(id)?.sealed, true)
+        XCTAssertEqual(secrets.stored, [other: "plain"], "it fills in without asking, so it stays readable")
+        XCTAssertEqual(secrets.storedKeys, [:])
+
+        unlocker.answer = .refused
+        await model.setUnlockFirst(false)
+        XCTAssertTrue(model.unlockFirst)
+        XCTAssertEqual(model.list.find(id)?.sealed, true)
+
+        unlocker.answer = .verified(Owner())
+        await model.setUnlockFirst(false)
+        XCTAssertFalse(model.unlockFirst)
+        XCTAssertEqual(root.object(forKey: "unlockBeforeLogin") as? Bool, false)
+        XCTAssertEqual(model.list.find(id)?.sealed, false)
+        XCTAssertEqual(secrets.stored, [id: "hunter2", other: "plain"])
+        XCTAssertEqual(secrets.storedKeys, [id: "GOOD"])
+        XCTAssertEqual(secrets.all(.sealedPassword), [:])
+        XCTAssertEqual(secrets.all(.sealedTotp), [:])
+    }
+
+    func testSecretsSavedBefore046AreEncryptedAtTheNextUnlock() async throws {
+        let secrets = FakeSecrets()
+        let vault = FakeVault()
+        let (model, _, _) = try await lockedSetup(secrets: secrets, vault: vault)
+        let id = try XCTUnwrap(model.list.selectedID)
+        vault.lost = true
+        await model.setUnlockFirst(true)
+        XCTAssertEqual(model.list.find(id)?.sealed, false)
+        XCTAssertEqual(secrets.stored, [id: "hunter2"], "nothing is lost when encrypting fails")
+
+        vault.lost = false
+        var sent: [[String: Any]] = []
+        model.send = { sent.append($0) }
+        let unlocked = await model.unlockForLaunch()
+        XCTAssertTrue(unlocked)
+        XCTAssertEqual(sent.last?["password"] as? String, "hunter2")
+        assertSealed(id, model, secrets)
+    }
+
+    func testChangingOneSecretKeepsBothEncryptedAndForgettingOneDecryptsTheOther() async throws {
+        let secrets = FakeSecrets()
+        let (model, unlocker, _) = try await lockedSetup(secrets: secrets)
+        let id = try XCTUnwrap(model.list.selectedID)
+        await model.setUnlockFirst(true)
+        await model.setPassword(id, "new")
+        XCTAssertEqual(secrets.all(.sealedPassword), [id: "key1|wen"])
+        XCTAssertEqual(secrets.stored, [:])
+        XCTAssertEqual(unlocker.asked, 0)
+
+        unlocker.answer = .refused
+        await model.setTotpKey(id, nil)
+        XCTAssertEqual(model.list.find(id)?.savedTotp, true)
+        XCTAssertEqual(secrets.all(.sealedTotp), [id: "key1|DOOG"])
+
+        unlocker.answer = .verified(Owner())
+        await model.setTotpKey(id, nil)
+        XCTAssertEqual(model.list.find(id)?.savedTotp, false)
+        XCTAssertEqual(model.list.find(id)?.sealed, false)
+        XCTAssertEqual(secrets.stored, [id: "new"])
+        XCTAssertEqual(secrets.storedKeys, [:])
+        XCTAssertEqual(secrets.all(.sealedPassword), [:])
+        XCTAssertEqual(secrets.all(.sealedTotp), [:])
+
+        // Saving a key again makes it an account that unlocks, so both are encrypted again.
+        await model.setTotpKey(id, "GOOD")
+        XCTAssertEqual(secrets.all(.sealedPassword), [id: "key2|wen"])
+        XCTAssertEqual(secrets.stored, [:])
+    }
+
+    func testALostKeyOpensTheFieldsAndUnlockingCanBeTurnedOffWithoutTheSecrets() async throws {
+        let secrets = FakeSecrets()
+        let vault = FakeVault()
+        let (model, _, root) = try await lockedSetup(secrets: secrets, vault: vault)
+        let id = try XCTUnwrap(model.list.selectedID)
+        await model.setUnlockFirst(true)
+        var sent: [[String: Any]] = []
+        model.send = { sent.append($0) }
+        vault.lost = true
+        let launched = await model.unlockForLaunch()
+        XCTAssertFalse(launched)
+        XCTAssertNotNil(model.unlockNotice)
+        XCTAssertEqual(sent.last?["pending"] as? Bool, false)
+        XCTAssertEqual(secrets.all(.sealedPassword).count, 1, "nothing is removed without asking")
+
+        await model.setUnlockFirst(false)
+        XCTAssertTrue(model.unlockFirst && model.offersForget)
+        await model.forgetSealed()
+        XCTAssertFalse(model.unlockFirst)
+        XCTAssertNil(root.object(forKey: "unlockKey"))
+        XCTAssertEqual(
+            model.list.find(id), Account(id: id, region: "tw", name: "", email: "a@example.com", savedPassword: false))
+        XCTAssertEqual(secrets.all(.sealedPassword), [:])
+        XCTAssertEqual(secrets.all(.sealedTotp), [:])
+
+        vault.lost = false
+        await model.setPassword(id, "hunter2")
+        await model.setTotpKey(id, "GOOD")
+        await model.setUnlockFirst(true)
+        assertSealed(id, model, secrets, key: 2)
+    }
+
+    func testRemovingAnEncryptedAccountRemovesItsSecretsWithoutAsking() async throws {
+        let secrets = FakeSecrets()
+        let (model, unlocker, _) = try await lockedSetup(secrets: secrets)
+        await model.setUnlockFirst(true)
+        await model.remove(try XCTUnwrap(model.list.selectedID))
+        XCTAssertEqual(secrets.all(.sealedPassword), [:])
+        XCTAssertEqual(secrets.all(.sealedTotp), [:])
+        XCTAssertEqual(unlocker.asked, 0)
+    }
+
+    /// Runs only where there is a Secure Enclave and a login password, as on a real Mac.
+    func testTheSystemKeyEncryptsUnaskedAndRefusesToDecryptWithoutTheOwner() throws {
+        let context = LAContext()
+        try XCTSkipUnless(SecureEnclave.isAvailable && context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil))
+        context.interactionNotAllowed = true
+        let vault = SystemVault()
+        let key = try vault.makeKey()
+        let sealed = try vault.seal("hunter2", with: key)
+        XCTAssertNotEqual(sealed, try vault.seal("hunter2", with: key))
+        XCTAssertFalse(Data(base64Encoded: sealed)!.range(of: Data("hunter2".utf8)) != nil)
+        XCTAssertThrowsError(try vault.open(sealed, with: key, as: Owner(context: context)))
+        XCTAssertThrowsError(try vault.seal("x", with: Data("not a key".utf8)))
     }
 }
