@@ -360,7 +360,9 @@ private struct TotpRiskSheet: View {
 
 private struct GameSettings: View {
     @ObservedObject var controller: LaunchController
-    @State private var creatingProfile = false
+    @State private var naming: ProfileNaming?
+    @State private var deleting: String?
+    @State private var deleteFailure: String?
 
     var body: some View {
         Form {
@@ -387,14 +389,31 @@ private struct GameSettings: View {
                 }
                 LabeledContent {
                     // Disabled on its own, so the ⓘ in the label still explains the link.
-                    Picker("設定檔", selection: profileSelection) {
-                        Text("預設").tag("")
-                        ForEach(profileNames, id: \.self) { Text($0).tag($0) }
+                    Menu(controller.profile ?? "預設") {
+                        Picker("設定檔", selection: profileSelection) {
+                            Text("預設").tag("")
+                            ForEach(controller.profiles(), id: \.self) { Text($0).tag($0) }
+                        }
+                        .pickerStyle(.inline)
+                        .labelsHidden()
                         Divider()
-                        Text("新增設定檔…").tag(Self.newProfileTag)
+                        Button("新增設定檔…") { naming = .new }
+                        if !controller.profiles().isEmpty {
+                            Menu("重新命名") {
+                                ForEach(controller.profiles(), id: \.self) { name in
+                                    Button("\(name)…") { naming = .rename(name) }
+                                }
+                            }
+                            Menu("刪除") {
+                                ForEach(controller.profiles(), id: \.self) { name in
+                                    Button("\(name)…") { deleting = name }
+                                }
+                            }
+                        }
                     }
-                    .labelsHidden()
                     .fixedSize()
+                    .accessibilityLabel("設定檔")
+                    .accessibilityValue(controller.profile ?? "預設")
                     .disabled(controller.linkProfile != nil)
                 } label: {
                     HStack(spacing: 4) {
@@ -427,26 +446,44 @@ private struct GameSettings: View {
         .formStyle(.grouped)
         .disabled(!controller.canChangeSettings)
         .fixedSize(horizontal: false, vertical: true)
-        .sheet(isPresented: $creatingProfile) {
-            NewProfileSheet { controller.createProfile($0) }
+        .sheet(item: $naming) { naming in
+            switch naming {
+            case .new:
+                ProfileNameSheet(title: "新增設定檔", action: "建立") { controller.createProfile($0) }
+            case .rename(let old):
+                ProfileNameSheet(title: "重新命名「\(old)」", action: "重新命名", note: renameNote, name: old) {
+                    controller.renameProfile(old, to: $0)
+                }
+            }
         }
+        .confirmationDialog(
+            "刪除設定檔「\(deleting ?? "")」？",
+            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting
+        ) { name in
+            Button("刪除", role: .destructive) { deleteFailure = controller.deleteProfile(name) }
+        } message: { _ in
+            Text(deleteNote)
+        }
+        .alert(
+            deleteFailure ?? "", isPresented: Binding(get: { deleteFailure != nil }, set: { if !$0 { deleteFailure = nil } })
+        ) {}
     }
 
-    /// Picked like a profile, but opens the dialog instead; no folder can have this name.
-    private static let newProfileTag = "\u{0}new"
+    private var renameNote: String {
+        let links = "用舊名稱的連結或捷徑也要一起改。"
+        return controller.syncDir.isEmpty ? links : links + "之後會用新名稱同步，其他電腦上的設定檔不會跟著改名。"
+    }
 
-    /// The profiles on disk, plus a link's profile whose folder the game has not created yet.
-    private var profileNames: [String] {
-        var names = controller.profiles()
-        if let current = controller.profile, !names.contains(current) { names.append(current) }
-        return names
+    private var deleteNote: String {
+        let local = "這台 Mac 上的按鍵、介面與角色設定、截圖和聊天記錄會移到垃圾桶。"
+        return controller.syncDir.isEmpty ? local : local + "同步資料夾裡的資料會保留，之後新增同名的設定檔就會取回。"
     }
 
     private var profileSelection: Binding<String> {
         Binding {
             controller.profile ?? ""
-        } set: { tag in
-            if tag == Self.newProfileTag { creatingProfile = true } else { controller.selectedProfile = tag }
+        } set: {
+            controller.selectedProfile = $0
         }
     }
 
@@ -463,17 +500,25 @@ private struct GameSettings: View {
     }
 }
 
-/// 新增設定檔: the name becomes the folder under ~/.aetheryte/profiles.
-private struct NewProfileSheet: View {
-    /// Creates and selects the profile; returns why the name is refused.
-    let create: (String) -> String?
+private enum ProfileNaming: Identifiable, Hashable {
+    case new, rename(String)
+    var id: Self { self }
+}
+
+/// 新增設定檔 and 重新命名: the name is the profile's folder name.
+private struct ProfileNameSheet: View {
+    let title: String
+    let action: String
+    var note: String?
+    @State var name = ""
+    /// Returns why the name is refused.
+    let apply: (String) -> String?
     @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
     @State private var problem: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("新增設定檔").font(.headline)
+            Text(title).font(.headline)
             Form {
                 TextField("名稱", text: $name)
                     .onChange(of: name) { _, new in
@@ -485,11 +530,17 @@ private struct NewProfileSheet: View {
             Text(problem ?? "英數字、- 或 _，最多 32 字")
                 .font(.caption)
                 .foregroundStyle(problem == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+            if let note {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Spacer()
                 Button("取消", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("建立", action: submit)
+                Button(action, action: submit)
                     .keyboardShortcut(.defaultAction)
                     .disabled(name.isEmpty)
             }
@@ -500,7 +551,7 @@ private struct NewProfileSheet: View {
 
     private func submit() {
         guard !name.isEmpty else { return }
-        if let refused = create(name) { problem = refused } else { dismiss() }
+        if let refused = apply(name) { problem = refused } else { dismiss() }
     }
 }
 

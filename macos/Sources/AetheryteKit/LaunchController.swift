@@ -205,16 +205,9 @@ public final class LaunchController: ObservableObject {
 
     /// Creates the profile's ffxivConfig folder and selects it; returns why the name is refused.
     public func createProfile(_ name: String) -> String? {
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
-        guard (1...32).contains(name.count), name.unicodeScalars.allSatisfy(allowed.contains) else {
-            return "名稱只能使用英數字、- 或 _"
-        }
-        // Compared without case: the Mac's file system would put both names in one folder.
-        guard name.lowercased() != Self.defaultSyncName else { return "default 是保留名稱" }
-        guard !profiles().contains(where: { $0.lowercased() == name.lowercased() }) else {
-            return "已經有同名的設定檔"
-        }
+        if let refused = nameProblem(name) { return refused }
         do {
+            try forgetSync(name)
             try FileManager.default.createDirectory(
                 at: layout.profiles.appendingPathComponent(name).appendingPathComponent("ffxivConfig"),
                 withIntermediateDirectories: true)
@@ -223,6 +216,66 @@ public final class LaunchController: ObservableObject {
         }
         selectedProfile = name
         return nil
+    }
+
+    /// Why a profile cannot take this name; `old` is the one being renamed, whose own name is free.
+    private func nameProblem(_ name: String, renaming old: String? = nil) -> String? {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+        guard (1...32).contains(name.count), name.unicodeScalars.allSatisfy(allowed.contains) else {
+            return "名稱只能使用英數字、- 或 _"
+        }
+        // Compared without case: the Mac's file system would put both names in one folder.
+        guard name.lowercased() != Self.defaultSyncName else { return "default 是保留名稱" }
+        guard !profiles().contains(where: { $0 != old && $0.lowercased() == name.lowercased() }) else {
+            return "已經有同名的設定檔"
+        }
+        return nil
+    }
+
+    /// A link's profile holds for its run, and a running flow uses the folders.
+    private var profilesWritable: Bool { settingsWritable && linkProfile == nil }
+    private static let profilesBusy = "現在無法變更設定檔，請稍後再試"
+
+    /// Renames the profile's folder and keeps it selected if it was; returns why it is refused.
+    public func renameProfile(_ old: String, to new: String) -> String? {
+        guard profilesWritable else { return Self.profilesBusy }
+        if old == new { return nil }
+        if let refused = nameProblem(new, renaming: old) { return refused }
+        do {
+            try forgetSync(old)
+            try forgetSync(new)
+            try FileManager.default.moveItem(
+                at: layout.profiles.appendingPathComponent(old), to: layout.profiles.appendingPathComponent(new))
+        } catch {
+            return "無法重新命名設定檔：\(error.localizedDescription)"
+        }
+        objectWillChange.send()
+        if isSelected(old) { selectedProfile = new }
+        return nil
+    }
+
+    /// Moves the profile's folder to the Trash, and picks 預設 if it was selected; returns why it failed.
+    public func deleteProfile(
+        _ name: String, trash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    ) -> String? {
+        guard profilesWritable else { return Self.profilesBusy }
+        do {
+            try forgetSync(name)
+            try trash(layout.profiles.appendingPathComponent(name))
+        } catch {
+            return "無法刪除設定檔：\(error.localizedDescription)"
+        }
+        objectWillChange.send()
+        if isSelected(name) { selectedProfile = "" }
+        return nil
+    }
+
+    private func isSelected(_ name: String) -> Bool { storedProfile.lowercased() == name.lowercased() }
+
+    /// A record left behind would make the next sync under this name upload its files as deleted.
+    private func forgetSync(_ name: String) throws {
+        let record = layout.syncState.appendingPathComponent("\(name).json")
+        do { try FileManager.default.removeItem(at: record) } catch CocoaError.fileNoSuchFile {}
     }
 
     /// The sync name of the default settings folder.

@@ -689,6 +689,85 @@ public sealed class LaunchControllerTests : IDisposable
         Assert.False(controller.CreateProfile("main"));
     }
 
+    /// <summary>Profiles with a settings file each, all with a sync record, on 預設 or the saved one.</summary>
+    private async Task<(LaunchController, MemorySettings)> ManagedProfiles(string saved, params string[] names)
+    {
+        Directory.CreateDirectory(SyncStateDir);
+        foreach (var name in names)
+        {
+            Directory.CreateDirectory(Path.Combine(ProfilesDir, name, "ffxivConfig"));
+            File.WriteAllText(Path.Combine(ProfilesDir, name, "ffxivConfig", "FFXIV.cfg"), name);
+            File.WriteAllText(Path.Combine(SyncStateDir, $"{name}.json"), "{}");
+        }
+        var settings = new MemorySettings();
+        settings.SetString(LaunchController.ProfileKey, saved);
+        var controller = MakeController(new FakeCore { Profile = null }, GameDir(), settings: settings);
+        controller.Start([]);
+        await WaitFor(() => controller.Phase == LaunchPhase.Ready);
+        return (controller, settings);
+    }
+
+    private IEnumerable<string> SyncRecords() => Directory.GetFiles(SyncStateDir).Select(f => Path.GetFileName(f)!).Order();
+
+    [Fact]
+    public async Task RenamingAProfileMovesItsFilesForgetsBothSyncRecordsAndKeepsItSelected()
+    {
+        var (controller, settings) = await ManagedProfiles("main", "alt", "main");
+        File.WriteAllText(Path.Combine(SyncStateDir, "raider.json"), "{}");
+        Assert.Equal("已經有同名的設定檔", controller.RenameProfile("main", "ALT"));
+        Assert.Equal("default 是保留名稱", controller.RenameProfile("main", "Default"));
+        Assert.Equal(["alt.json", "main.json", "raider.json"], SyncRecords());
+
+        Assert.Null(controller.RenameProfile("main", "raider"));
+        await WaitFor(() => controller.Phase == LaunchPhase.Ready);
+        Assert.Equal(["alt", "raider"], controller.Profiles());
+        Assert.Equal("main", File.ReadAllText(Path.Combine(ProfilesDir, "raider", "ffxivConfig", "FFXIV.cfg")));
+        Assert.Equal(["alt.json"], SyncRecords());
+        Assert.Equal("raider", controller.Profile);
+
+        // Only the letter case changes.
+        Assert.Null(controller.RenameProfile("raider", "Raider"));
+        await WaitFor(() => controller.Phase == LaunchPhase.Ready);
+        Assert.Null(controller.RenameProfile("alt", "crafter"));
+        Assert.Equal(["crafter", "Raider"], controller.Profiles());
+        Assert.Equal("Raider", settings.GetString(LaunchController.ProfileKey));
+    }
+
+    [Fact]
+    public async Task DeletingAProfileRecyclesItsFolderAndPicksTheDefaultIfItWasSelected()
+    {
+        var (controller, settings) = await ManagedProfiles("main", "alt", "main");
+        Assert.Equal("無法刪除設定檔：full", controller.DeleteProfile("main", _ => throw new IOException("full")));
+        Assert.Equal("main", controller.Profile);
+        Assert.Equal(["alt", "main"], controller.Profiles());
+
+        Assert.Null(controller.DeleteProfile("alt", folder => Directory.Delete(folder, recursive: true)));
+        Assert.Equal("main", controller.Profile);
+        Assert.Null(controller.DeleteProfile("main", folder => Directory.Delete(folder, recursive: true)));
+        Assert.Null(controller.Profile);
+        Assert.Equal("", settings.GetString(LaunchController.ProfileKey));
+        Assert.Empty(controller.Profiles());
+        Assert.Empty(SyncRecords());
+
+        // A folder deleted by hand leaves its record; adding the name again must not reuse it.
+        await WaitFor(() => controller.Phase == LaunchPhase.Ready);
+        File.WriteAllText(Path.Combine(SyncStateDir, "main.json"), "{}");
+        Assert.True(controller.CreateProfile("main"));
+        Assert.Empty(SyncRecords());
+    }
+
+    [Fact]
+    public async Task ALinkKeepsProfilesAsTheyAre()
+    {
+        Directory.CreateDirectory(Path.Combine(ProfilesDir, "alt"));
+        var controller = MakeController(new FakeCore { Profile = "raider" }, GameDir());
+        controller.Start(["--profile", "raider"]);
+        await WaitFor(() => controller.Phase == LaunchPhase.Ready);
+        Assert.NotNull(controller.RenameProfile("alt", "b"));
+        Assert.NotNull(controller.DeleteProfile("alt", _ => Assert.Fail("recycled")));
+        Assert.Equal(["alt"], controller.Profiles());
+    }
+
     [Fact]
     public async Task ChangingTheProfileOrDefaultFolderPullsAgainAndIsRefusedWhileBusy()
     {

@@ -1,6 +1,7 @@
 //! Decisions the window makes from its state, kept free of GTK so they can be unit tested.
 
 use aetheryte_core::feeds::{NewsCategory, NewsItem, World};
+use aetheryte_core::layout::RegionLayout;
 use aetheryte_core::patch::version::Repository;
 use serde_json::{Value, json};
 
@@ -541,7 +542,7 @@ pub const DEFAULT_KEY: &str = "default";
 
 /// The game's UserPath: the profile's ffxivConfig, else the default settings folder.
 pub fn user_folder(
-    layout: &aetheryte_core::layout::RegionLayout,
+    layout: &RegionLayout,
     profile: Option<&str>,
     default_dir: &str,
 ) -> std::path::PathBuf {
@@ -576,7 +577,7 @@ pub fn listed_profiles(names: impl IntoIterator<Item = String>) -> Vec<String> {
     names
 }
 
-/// Why a name typed in 新增設定檔 cannot be used; an empty name is left to the caller.
+/// Why a typed profile name cannot be used; an empty name is left to the caller.
 pub fn check_new_profile(name: &str, existing: &[String]) -> Result<(), &'static str> {
     if is_default(name) {
         Err("default 是保留名稱")
@@ -589,6 +590,37 @@ pub fn check_new_profile(name: &str, existing: &[String]) -> Result<(), &'static
         Err("已經有同名的設定檔")
     } else {
         Ok(())
+    }
+}
+
+/// Renames a profile's folder; the sync folder keeps what it has under the old name.
+pub fn rename_profile(layout: &RegionLayout, from: &str, to: &str) -> std::io::Result<()> {
+    forget_sync(layout, from)?;
+    forget_sync(layout, to)?;
+    std::fs::rename(layout.profiles.join(from), layout.profiles.join(to))
+}
+
+/// A record left behind would make the next sync under this name upload its files as deleted.
+pub fn forget_sync(layout: &RegionLayout, profile: &str) -> std::io::Result<()> {
+    match std::fs::remove_file(layout.sync_state.join(format!("{profile}.json"))) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+pub fn rename_note(syncs: bool) -> &'static str {
+    if syncs {
+        "用舊名稱的連結或捷徑也要一起改。之後會用新名稱同步，其他電腦上的設定檔不會跟著改名。"
+    } else {
+        "用舊名稱的連結或捷徑也要一起改。"
+    }
+}
+
+pub fn delete_note(syncs: bool) -> &'static str {
+    if syncs {
+        "這台電腦上的按鍵、介面與角色設定、截圖和聊天記錄會移到垃圾桶。同步資料夾裡的資料會保留，之後新增同名的設定檔就會取回。"
+    } else {
+        "這台電腦上的按鍵、介面與角色設定、截圖和聊天記錄會移到垃圾桶。"
     }
 }
 
@@ -1276,7 +1308,7 @@ mod tests {
     #[test]
     fn the_game_always_gets_a_user_folder() {
         use std::path::Path;
-        let layout = aetheryte_core::layout::RegionLayout {
+        let layout = RegionLayout {
             profiles: "/home/u/.aetheryte/tw/profiles".into(),
             default_user_dir: "/data/tw/ffxivConfig".into(),
             sync_state: "/data/tw/sync".into(),
@@ -1338,6 +1370,33 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn renaming_a_profile_moves_its_files_and_forgets_both_sync_records() {
+        let dir = std::env::temp_dir().join(format!("aetheryte-rename-{}", std::process::id()));
+        let layout = RegionLayout {
+            profiles: dir.join("profiles"),
+            default_user_dir: dir.join("default"),
+            sync_state: dir.join("sync"),
+        };
+        std::fs::create_dir_all(layout.profiles.join("main/ffxivConfig")).unwrap();
+        std::fs::write(layout.profiles.join("main/ffxivConfig/FFXIV.cfg"), "main").unwrap();
+        std::fs::create_dir_all(&layout.sync_state).unwrap();
+        for name in ["main", "raider", "alt"] {
+            std::fs::write(layout.sync_state.join(format!("{name}.json")), "{}").unwrap();
+        }
+        rename_profile(&layout, "main", "raider").unwrap();
+        let moved = std::fs::read(layout.profiles.join("raider/ffxivConfig/FFXIV.cfg"));
+        let main_left = layout.profiles.join("main").exists();
+        let records: Vec<_> = std::fs::read_dir(&layout.sync_state)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(moved.unwrap(), b"main");
+        assert!(!main_left);
+        assert_eq!(records, ["alt.json"]);
     }
 
     #[test]

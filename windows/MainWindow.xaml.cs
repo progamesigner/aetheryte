@@ -760,13 +760,56 @@ public sealed partial class MainWindow : Window
         }
         ProfileMenu.Items.Add(new MenuFlyoutSeparator());
         var add = new MenuFlyoutItem { Text = "新增設定檔…" };
-        add.Click += async (_, _) => await NewProfileAsync();
+        add.Click += async (_, _) => await NameProfileAsync(null);
         ProfileMenu.Items.Add(add);
+        if (_controller.Profiles().Count == 0) return;
+        ProfileMenu.Items.Add(PerProfile("重新命名", NameProfileAsync));
+        ProfileMenu.Items.Add(PerProfile("刪除", DeleteProfileAsync));
     }
 
-    private async Task NewProfileAsync()
+    /// <summary>A submenu that does something to the profile picked in it.</summary>
+    private MenuFlyoutSubItem PerProfile(string label, Func<string, Task> act)
     {
-        var name = new TextBox { Header = "名稱", MaxLength = 32 };
+        var menu = new MenuFlyoutSubItem { Text = label };
+        foreach (var name in _controller.Profiles())
+        {
+            var item = new MenuFlyoutItem { Text = $"{name}…" };
+            item.Click += async (_, _) => await act(name);
+            menu.Items.Add(item);
+        }
+        return menu;
+    }
+
+    private async Task DeleteProfileAsync(string name)
+    {
+        var note = "這台電腦上的按鍵、介面與角色設定、截圖和聊天記錄會移到資源回收筒。";
+        if (_controller.SyncDir.Length > 0) note += "同步資料夾裡的資料會保留，之後新增同名的設定檔就會取回。";
+        var text = new TextBlock { Text = note, TextWrapping = TextWrapping.Wrap };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            RequestedTheme = RootGrid.ActualTheme,
+            Title = $"刪除設定檔「{name}」？",
+            Content = text,
+            PrimaryButtonText = "刪除",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            var hwnd = WindowNative.GetWindowHandle(this);
+            if (_controller.DeleteProfile(name, folder => RecycleBin.Send(folder, hwnd)) is not { } problem) return;
+            args.Cancel = true;
+            text.Text = problem;
+        };
+        await _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask());
+    }
+
+    /// <summary>Renames the profile <paramref name="old"/>, or adds one when it is null.</summary>
+    private async Task NameProfileAsync(string? old)
+    {
+        var name = new TextBox { Header = "名稱", MaxLength = 32, Text = old ?? "" };
+        name.SelectAll();
         var error = new TextBlock
         {
             Foreground = (Brush)Application.Current.Resources["SystemFillColorCriticalBrush"],
@@ -778,20 +821,27 @@ public sealed partial class MainWindow : Window
             Text = "英數字、- 或 _，最多 32 字",
             Style = (Style)RootGrid.Resources["SettingsDescriptionStyle"],
         };
+        if (old is not null)
+        {
+            hint.Text += "\n用舊名稱的連結或捷徑也要一起改。";
+            if (_controller.SyncDir.Length > 0) hint.Text += "之後會用新名稱同步，其他電腦上的設定檔不會跟著改名。";
+        }
         var dialog = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,
             RequestedTheme = RootGrid.ActualTheme,
-            Title = "新增設定檔",
+            Title = old is null ? "新增設定檔" : $"重新命名「{old}」",
             Content = new StackPanel { Spacing = 6, Children = { name, hint, error } },
-            PrimaryButtonText = "建立",
+            PrimaryButtonText = old is null ? "建立" : "重新命名",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
         };
         dialog.PrimaryButtonClick += (_, args) =>
         {
-            var problem = _controller.ProfileNameError(name.Text.Trim());
-            if (problem is null && _controller.CreateProfile(name.Text.Trim())) return;
+            var problem = old is null
+                ? _controller.ProfileNameError(name.Text.Trim())
+                : _controller.RenameProfile(old, name.Text.Trim());
+            if (problem is null && (old is not null || _controller.CreateProfile(name.Text.Trim()))) return;
             // Kept open with the reason; a refusal without one means the launcher just became busy.
             args.Cancel = problem is not null;
             error.Text = problem ?? "";

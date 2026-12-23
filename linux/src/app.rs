@@ -98,6 +98,13 @@ pub enum Msg {
     Profile(String),
     NewProfile,
     CreateProfile(String),
+    AskRenameProfile(String),
+    RenameProfile {
+        from: String,
+        to: String,
+    },
+    AskDeleteProfile(String),
+    DeleteProfile(String),
     /// The tray icon was registered (Some) or there is no panel to show it (None).
     Tray(Option<crate::tray::Handle>),
     /// The panel hosting tray icons went away or came back.
@@ -196,6 +203,10 @@ impl std::fmt::Debug for Msg {
             Self::Profile(_) => "Profile",
             Self::NewProfile => "NewProfile",
             Self::CreateProfile(_) => "CreateProfile",
+            Self::AskRenameProfile(_) => "AskRenameProfile",
+            Self::RenameProfile { .. } => "RenameProfile",
+            Self::AskDeleteProfile(_) => "AskDeleteProfile",
+            Self::DeleteProfile(_) => "DeleteProfile",
             Self::Tray(_) => "Tray",
             Self::TrayAvailable(_) => "TrayAvailable",
             Self::TrayToggle => "TrayToggle",
@@ -1176,13 +1187,79 @@ impl Component for App {
                     return;
                 }
                 let folder = self.layout.profiles.join(&name).join("ffxivConfig");
-                if let Err(error) = std::fs::create_dir_all(&folder) {
+                let created = logic::forget_sync(&self.layout, &name)
+                    .and_then(|()| std::fs::create_dir_all(&folder));
+                if let Err(error) = created {
                     widgets
                         .toasts
                         .add_toast(adw::Toast::new(&format!("無法建立設定檔：{error}")));
                     return;
                 }
                 sender.input(Msg::Profile(name));
+            }
+            Msg::AskRenameProfile(name) => {
+                if let Some(prefs) = &widgets.prefs {
+                    let others = profile_names(&self.layout.profiles)
+                        .into_iter()
+                        .filter(|other| *other != name)
+                        .collect();
+                    let syncs = !self.config.here().sync_dir.is_empty();
+                    ui::rename_profile(sender.input_sender(), &name, others, syncs)
+                        .present(Some(&prefs.dialog));
+                }
+            }
+            Msg::RenameProfile { from, to } => {
+                let mut others = profile_names(&self.layout.profiles);
+                others.retain(|other| *other != from);
+                if !self.can_change_profiles()
+                    || from == to
+                    || to.is_empty()
+                    || logic::check_new_profile(&to, &others).is_err()
+                {
+                    return;
+                }
+                if let Err(error) = logic::rename_profile(&self.layout, &from, &to) {
+                    widgets
+                        .toasts
+                        .add_toast(adw::Toast::new(&format!("無法重新命名設定檔：{error}")));
+                    return;
+                }
+                if self.config.here().profile == from {
+                    sender.input(Msg::Profile(to));
+                } else {
+                    self.refresh_prefs(widgets);
+                }
+            }
+            Msg::AskDeleteProfile(name) => {
+                if let Some(prefs) = &widgets.prefs {
+                    let syncs = !self.config.here().sync_dir.is_empty();
+                    ui::delete_profile(sender.input_sender(), &name, syncs)
+                        .present(Some(&prefs.dialog));
+                }
+            }
+            Msg::DeleteProfile(name) => {
+                if !self.can_change_profiles() {
+                    return;
+                }
+                let folder = gio::File::for_path(self.layout.profiles.join(&name));
+                let trashed = logic::forget_sync(&self.layout, &name)
+                    .map_err(|error| error.to_string())
+                    .and_then(|()| {
+                        folder
+                            .trash(None::<&gio::Cancellable>)
+                            .map_err(|error| error.to_string())
+                    });
+                if let Err(error) = trashed {
+                    widgets
+                        .toasts
+                        .add_toast(adw::Toast::new(&format!("無法刪除設定檔：{error}")));
+                    return;
+                }
+                if self.config.here().profile == name {
+                    sender.input(Msg::Profile(String::new()));
+                } else {
+                    self.refresh_prefs(widgets);
+                }
             }
         }
     }
@@ -1220,6 +1297,11 @@ impl App {
 
     fn can_change_settings(&self) -> bool {
         !self.phase.busy() && !self.after_game
+    }
+
+    /// A link's profile holds for its run, and a running flow uses the folders.
+    fn can_change_profiles(&self) -> bool {
+        self.can_change_settings() && self.machine.active_profile().is_none()
     }
 
     /// Back to CheckingUpdate with the same profile, as a fresh start would.

@@ -230,7 +230,7 @@ impl Prefs {
         }
     }
 
-    /// Rebuilds the picker: 預設, each profile, then 新增設定檔… in its own section.
+    /// Rebuilds the picker: 預設 and each profile, then adding, renaming and deleting them.
     pub fn set_profiles(&self, names: &[String], current: Option<&str>) {
         let menu = gio::Menu::new();
         let choices = gio::Menu::new();
@@ -244,6 +244,21 @@ impl Prefs {
         menu.append_section(None, &choices);
         let add = gio::Menu::new();
         add.append(Some("新增設定檔…"), Some("prefs.new-profile"));
+        for (label, action) in [
+            ("重新命名", "prefs.rename-profile"),
+            ("刪除", "prefs.delete-profile"),
+        ] {
+            if names.is_empty() {
+                break;
+            }
+            let each = gio::Menu::new();
+            for name in names {
+                let item = gio::MenuItem::new(Some(&format!("{name}…")), None);
+                item.set_action_and_target_value(Some(action), Some(&name.to_variant()));
+                each.append_item(&item);
+            }
+            add.append_submenu(Some(label), &each);
+        }
         menu.append_section(None, &add);
         self.profile_button.set_menu_model(Some(&menu));
         self.profile_button.set_label(current.unwrap_or("預設"));
@@ -1091,6 +1106,19 @@ pub fn preferences(input: &relm4::Sender<Msg>, prefix: &str, proton: &str, umu: 
     let sender = input.clone();
     new_profile.connect_activate(move |_, _| sender.emit(Msg::NewProfile));
     actions.add_action(&new_profile);
+    for (name, message) in [
+        ("rename-profile", Msg::AskRenameProfile as fn(String) -> Msg),
+        ("delete-profile", Msg::AskDeleteProfile),
+    ] {
+        let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
+        let sender = input.clone();
+        action.connect_activate(move |_, profile| {
+            if let Some(profile) = profile.and_then(|profile| profile.get::<String>()) {
+                sender.emit(message(profile));
+            }
+        });
+        actions.add_action(&action);
+    }
     for (name, part) in [
         ("account-name", AccountPart::Name),
         ("account-password", AccountPart::Password),
@@ -1557,16 +1585,76 @@ pub fn remove_account_dialog(input: &relm4::Sender<Msg>, account: &Account) -> a
     dialog
 }
 
-/// 新增設定檔: the name is checked as it is typed; 建立 sends Msg::CreateProfile.
 pub fn new_profile(input: &relm4::Sender<Msg>, existing: Vec<String>) -> adw::AlertDialog {
+    let sender = input.clone();
+    profile_name_dialog(
+        "新增設定檔",
+        None,
+        "建立",
+        "",
+        existing,
+        move |name| sender.emit(Msg::CreateProfile(name)),
+    )
+}
+
+pub fn rename_profile(
+    input: &relm4::Sender<Msg>,
+    from: &str,
+    others: Vec<String>,
+    syncs: bool,
+) -> adw::AlertDialog {
+    let sender = input.clone();
+    let old = from.to_owned();
+    profile_name_dialog(
+        &format!("重新命名「{from}」"),
+        Some(crate::logic::rename_note(syncs)),
+        "重新命名",
+        from,
+        others,
+        move |to| {
+            sender.emit(Msg::RenameProfile {
+                from: old.clone(),
+                to,
+            })
+        },
+    )
+}
+
+/// Asks before a profile's folder goes to the trash.
+pub fn delete_profile(input: &relm4::Sender<Msg>, name: &str, syncs: bool) -> adw::AlertDialog {
+    let dialog = adw::AlertDialog::new(
+        Some(&format!("刪除設定檔「{name}」？")),
+        Some(crate::logic::delete_note(syncs)),
+    );
+    dialog.add_responses(&[("cancel", "取消"), ("delete", "刪除")]);
+    dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    dialog.set_close_response("cancel");
+    let sender = input.clone();
+    let name = name.to_owned();
+    dialog.connect_response(Some("delete"), move |_, _| {
+        sender.emit(Msg::DeleteProfile(name.clone()))
+    });
+    dialog
+}
+
+/// Asks for a profile name, checked as it is typed; `apply` gets it once confirmed.
+fn profile_name_dialog(
+    title: &str,
+    body: Option<&str>,
+    action: &str,
+    initial: &str,
+    existing: Vec<String>,
+    apply: impl Fn(String) + 'static,
+) -> adw::AlertDialog {
     const HINT: &str = "英數字、- 或 _，最多 32 字";
-    let dialog = adw::AlertDialog::new(Some("新增設定檔"), None);
-    dialog.add_responses(&[("cancel", "取消"), ("create", "建立")]);
+    let dialog = adw::AlertDialog::new(Some(title), body);
+    dialog.add_responses(&[("cancel", "取消"), ("create", action)]);
     dialog.set_response_appearance("create", adw::ResponseAppearance::Suggested);
     dialog.set_default_response(Some("create"));
     dialog.set_close_response("cancel");
     dialog.set_response_enabled("create", false);
     let name = adw::EntryRow::builder()
+        .text(initial)
         .title("名稱")
         .max_length(32)
         .activates_default(true)
@@ -1597,10 +1685,7 @@ pub fn new_profile(input: &relm4::Sender<Msg>, existing: Vec<String>) -> adw::Al
         }
         alert.set_response_enabled("create", !text.is_empty() && result.is_ok());
     });
-    let sender = input.clone();
-    dialog.connect_response(Some("create"), move |_, _| {
-        sender.emit(Msg::CreateProfile(name.text().to_string()))
-    });
+    dialog.connect_response(Some("create"), move |_, _| apply(name.text().to_string()));
     dialog
 }
 

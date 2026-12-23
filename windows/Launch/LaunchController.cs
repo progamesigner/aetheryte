@@ -243,15 +243,15 @@ internal sealed class LaunchController
             .Order(StringComparer.OrdinalIgnoreCase)];
     }
 
-    /// <summary>Why a new profile cannot have this name; null when it can.</summary>
-    public string? ProfileNameError(string name)
+    /// <summary>Why a profile cannot take this name, null when it can; the one being renamed may keep its own.</summary>
+    public string? ProfileNameError(string name, string? renaming = null)
     {
         if (name.Length is 0 or > 32 || !name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
         {
             return "名稱只能使用英數字、- 或 _";
         }
         if (IsReserved(name)) return "default 是保留名稱";
-        if (Directory.Exists(Path.Combine(_profilesDir, name))) return "已經有同名的設定檔";
+        if (!SameName(name, renaming) && Directory.Exists(Path.Combine(_profilesDir, name))) return "已經有同名的設定檔";
         return null;
     }
 
@@ -261,6 +261,7 @@ internal sealed class LaunchController
         if (!CanChangeSettings || ProfileFromLink || ProfileNameError(name) is not null) return false;
         try
         {
+            ForgetSync(name);
             Directory.CreateDirectory(ProfileUserPath(name));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -270,7 +271,58 @@ internal sealed class LaunchController
         return ChangeProfile(name);
     }
 
-    private static bool IsReserved(string name) => string.Equals(name, DefaultProfileName, StringComparison.OrdinalIgnoreCase);
+    private const string ProfilesBusy = "現在無法變更設定檔，請稍後再試";
+
+    /// <summary>Renames the profile's folder and keeps it selected if it was; returns why it is refused.</summary>
+    public string? RenameProfile(string old, string name)
+    {
+        if (!CanChangeSettings || ProfileFromLink) return ProfilesBusy;
+        if (old == name) return null;
+        if (ProfileNameError(name, renaming: old) is { } refused) return refused;
+        try
+        {
+            ForgetSync(old);
+            ForgetSync(name);
+            Directory.Move(Path.Combine(_profilesDir, old), Path.Combine(_profilesDir, name));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return $"無法重新命名設定檔：{e.Message}";
+        }
+        if (SameName(_savedProfile, old)) ChangeProfile(name);
+        return null;
+    }
+
+    /// <summary>
+    /// Hands the profile's folder to <paramref name="recycle"/>, and picks 預設 if it was selected;
+    /// returns why it failed.
+    /// </summary>
+    public string? DeleteProfile(string name, Action<string> recycle)
+    {
+        if (!CanChangeSettings || ProfileFromLink) return ProfilesBusy;
+        try
+        {
+            ForgetSync(name);
+            recycle(Path.Combine(_profilesDir, name));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return $"無法刪除設定檔：{e.Message}";
+        }
+        if (SameName(_savedProfile, name)) ChangeProfile(null);
+        return null;
+    }
+
+    /// <summary>A record left behind would make the next sync under this name upload its files as deleted.</summary>
+    private void ForgetSync(string name)
+    {
+        var record = Path.Combine(_syncStateDir, $"{name}.json");
+        if (File.Exists(record)) File.Delete(record);
+    }
+
+    private static bool SameName(string a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsReserved(string name) => SameName(name, DefaultProfileName);
 
     private static string? NullIfEmpty(string value) => value.Length == 0 ? null : value;
 

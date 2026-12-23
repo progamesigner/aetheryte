@@ -1042,6 +1042,86 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: "profile"), name)
     }
 
+    /// Profiles with a settings file each, and a sync record for every name in `records`.
+    private func managedProfiles(_ names: [String], records: [String]) throws -> RegionLayout {
+        let dir = try profilesFolder(names.map { "profiles/\($0)/ffxivConfig" } + ["sync"])
+        for name in names {
+            try Data(name.utf8).write(to: dir.appendingPathComponent("profiles/\(name)/ffxivConfig/FFXIV.cfg"))
+        }
+        for name in records { try Data("{}".utf8).write(to: dir.appendingPathComponent("sync/\(name).json")) }
+        return RegionLayout(
+            profiles: dir.appendingPathComponent("profiles"), defaultUserDir: dir.appendingPathComponent("default"),
+            syncState: dir.appendingPathComponent("sync"))
+    }
+
+    private func names(in dir: URL) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()
+    }
+
+    func testRenamingAProfileMovesItsFilesForgetsBothSyncRecordsAndKeepsItSelected() throws {
+        let layout = try managedProfiles(["alt", "main"], records: ["alt", "main", "raider"])
+        let defaults = MemorySettings()
+        defaults.set("main", forKey: "profile")
+        let controller = LaunchController(
+            core: FakeCore(), defaults: defaults, dataDir: URL(fileURLWithPath: "/tmp/aetheryte-data"), layout: layout)
+        XCTAssertEqual(controller.renameProfile("main", to: "ALT"), "已經有同名的設定檔")
+        XCTAssertEqual(controller.renameProfile("main", to: "Default"), "default 是保留名稱")
+        XCTAssertEqual(try names(in: layout.syncState), ["alt.json", "main.json", "raider.json"])
+
+        XCTAssertNil(controller.renameProfile("main", to: "raider"))
+        XCTAssertEqual(controller.profiles(), ["alt", "raider"])
+        XCTAssertEqual(
+            try String(contentsOf: layout.profiles.appendingPathComponent("raider/ffxivConfig/FFXIV.cfg"), encoding: .utf8),
+            "main")
+        XCTAssertEqual(try names(in: layout.syncState), ["alt.json"])
+        XCTAssertEqual(defaults.string(forKey: "profile"), "raider")
+
+        XCTAssertNil(controller.renameProfile("raider", to: "Raider"), "only the letter case changes")
+        XCTAssertNil(controller.renameProfile("alt", to: "crafter"))
+        XCTAssertEqual(try names(in: layout.profiles), ["Raider", "crafter"])
+        XCTAssertEqual(controller.selectedProfile, "Raider", "another profile's new name leaves the choice alone")
+    }
+
+    func testDeletingAProfileTrashesItsFolderAndPicksTheDefaultIfItWasSelected() throws {
+        let layout = try managedProfiles(["alt", "main"], records: ["alt", "main"])
+        let defaults = MemorySettings()
+        defaults.set("main", forKey: "profile")
+        let controller = LaunchController(
+            core: FakeCore(), defaults: defaults, dataDir: URL(fileURLWithPath: "/tmp/aetheryte-data"), layout: layout)
+        var trashed: [String] = []
+        let trash: (URL) throws -> Void = {
+            trashed.append($0.lastPathComponent)
+            try FileManager.default.removeItem(at: $0)
+        }
+        XCTAssertNotNil(controller.deleteProfile("main", trash: { _ in throw CocoaError(.fileWriteNoPermission) }))
+        XCTAssertEqual(controller.selectedProfile, "main")
+        XCTAssertEqual(controller.profiles(), ["alt", "main"])
+
+        XCTAssertNil(controller.deleteProfile("alt", trash: trash))
+        XCTAssertEqual(controller.selectedProfile, "main")
+        XCTAssertNil(controller.deleteProfile("main", trash: trash))
+        XCTAssertEqual(trashed, ["alt", "main"])
+        XCTAssertEqual(defaults.string(forKey: "profile"), "")
+        XCTAssertEqual(try names(in: layout.syncState), [])
+
+        // A folder deleted by hand leaves its record; adding the name again must not reuse it.
+        try Data("{}".utf8).write(to: layout.syncState.appendingPathComponent("main.json"))
+        XCTAssertNil(controller.createProfile("main"))
+        XCTAssertEqual(try names(in: layout.syncState), [])
+    }
+
+    func testALinkOrARunningFlowKeepsProfilesAsTheyAre() async throws {
+        let defaults = MemorySettings()
+        let dir = try profilesFolder(["alt"])
+        let controller = makeController(FakeCore(), gameDir: try gameDir(), defaults: defaults, profilesDir: dir)
+        controller.start(arguments: ["--profile", "raider"])
+        XCTAssertNotNil(controller.renameProfile("alt", to: "b"))
+        await waitFor { controller.phase == .ready }
+        XCTAssertNotNil(controller.renameProfile("alt", to: "b"))
+        XCTAssertNotNil(controller.deleteProfile("alt", trash: { _ in XCTFail("trashed") }))
+        XCTAssertEqual(controller.profiles(), ["alt"])
+    }
+
     func testANewProfileOrDefaultFolderPullsAfreshLikeANewSyncFolder() async throws {
         for change in ["profile", "defaultUserDir"] {
             for state in settledStates {
