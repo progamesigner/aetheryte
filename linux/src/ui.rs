@@ -893,6 +893,8 @@ pub fn build(
         &adw::Clamp::builder()
             .maximum_size(360)
             .tightening_threshold(360)
+            // Set, not left alone: the progress text's hexpand would otherwise widen the card.
+            .hexpand(false)
             .child(&card)
             .build(),
     );
