@@ -66,6 +66,7 @@ flatpak install --user aetheryte-<version>-linux-x86_64.flatpak
 | 把遊戲設定分成幾份，或在兩台電腦上用同一份 | [Profiles and sync](docs/profiles-and-sync.md) |
 | 更換啟動器的語言 | [Languages](docs/languages.md) |
 | 更換啟動器的配色 | [Themes](docs/themes.md) |
+| 限制幀率，或在 Mac 上更換解析度 | [Graphics settings](docs/graphics.md) |
 | 找到我的設定、遊戲紀錄檔，或 Wine 和 Proton 的檔案 | [Files and the compatibility layer](docs/files.md) |
 | 了解啟動器怎麼驗證更新，或手動更新 | [Launcher updates](docs/updates.md) |
 | 建置啟動器、執行檢查，或不用真的遊戲來試更新流程 | [Development](docs/development.md) |

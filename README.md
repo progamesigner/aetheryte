@@ -107,6 +107,7 @@ itself. If something fails, it comes back and says why.
 | Keep separate game settings, or use the same ones on two computers | [Profiles and sync](docs/profiles-and-sync.md) |
 | Change the launcher's language | [Languages](docs/languages.md) |
 | Change the launcher's colours | [Themes](docs/themes.md) |
+| Limit the frame rate, or change the resolution on a Mac | [Graphics settings](docs/graphics.md) |
 | Find my settings, the game log or the Wine and Proton files | [Files and the compatibility layer](docs/files.md) |
 | Know how a launcher update is checked, or update a copy by hand | [Launcher updates](docs/updates.md) |
 | Build the launcher, run the checks or try patching without the real game | [Development](docs/development.md) |

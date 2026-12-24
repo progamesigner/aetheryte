@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use aetheryte_core::graphics::Graphics;
 use serde::{Deserialize, Serialize};
 
 /// The only region with a launcher so far; the UI offers no other.
@@ -20,6 +21,8 @@ pub struct Config {
     /// The last update check that read a verified manifest, in ISO 8601 UTC.
     #[serde(rename = "lastUpdateCheck")]
     pub last_update_check: String,
+    /// Kept for this computer only; every region and profile uses it.
+    pub graphics: Graphics,
     // Before 0.4.0 Taiwan's settings sat at the top; load moves them under regions.tw.
     #[serde(skip_serializing)]
     game_dir: String,
@@ -207,6 +210,16 @@ mod tests {
         // Saved and loaded again, nothing moves twice.
         let again = Config::load(Some(&serde_json::to_vec(&config).unwrap()));
         assert_eq!(again.here(), config.here());
+    }
+
+    #[test]
+    fn graphics_start_unchanged_and_are_kept() {
+        let mut config = Config::load(Some(br#"{"region":"tw"}"#));
+        assert_eq!(config.graphics, Graphics::default());
+        config.graphics.frame_limit = 60;
+        config.graphics.hud = true;
+        let again = Config::load(Some(&serde_json::to_vec(&config).unwrap()));
+        assert_eq!(again.graphics, config.graphics);
     }
 
     #[test]

@@ -206,11 +206,11 @@ final class LaunchControllerTests: XCTestCase {
 
     private func makeController(
         _ core: FakeCore, gameDir: String, syncDir: String = "", defaults: MemorySettings = MemorySettings(),
-        profilesDir: URL = URL(fileURLWithPath: "/tmp/profiles")
+        profilesDir: URL = URL(fileURLWithPath: "/tmp/profiles"), appDefaults: MemorySettings? = nil
     ) -> LaunchController {
         defaults.set(syncDir, forKey: "syncDir")
         let controller = LaunchController(
-            core: core, defaults: defaults,
+            core: core, defaults: defaults, appDefaults: appDefaults,
             dataDir: URL(fileURLWithPath: "/tmp/aetheryte-data"),
             layout: Self.layout(profiles: profilesDir))
         controller.gameDir = gameDir
@@ -243,6 +243,33 @@ final class LaunchControllerTests: XCTestCase {
         let object = try! JSONSerialization.jsonObject(with: Data(JSON.encode(run).utf8)) as! [String: Any]
         XCTAssertEqual(object["data_dir"] as? String, "/d")
         XCTAssertEqual(object["runtime"] as? [String: String], ["kind": "wine_mac", "arch": "x86_64_rosetta"])
+        XCTAssertEqual(
+            JSON.encode(run.graphics).sortedJSON,
+            #"{"frame_limit":0,"hud":false,"resolution":"standard"}"#.sortedJSON)
+    }
+
+    func testFrameLimitsDivideTheRefreshRate() {
+        XCTAssertEqual(GraphicsSettings.frameLimits(refreshRates: [60], current: 0), [30, 60])
+        XCTAssertEqual(GraphicsSettings.frameLimits(refreshRates: [120], current: 0), [30, 40, 60, 120])
+        XCTAssertEqual(GraphicsSettings.frameLimits(refreshRates: [60, 144], current: 40), [30, 36, 40, 48, 60, 72, 144])
+        XCTAssertEqual(GraphicsSettings.frameLimits(refreshRates: [], current: 0), [])
+    }
+
+    func testTheGameGetsTheSavedGraphics() async throws {
+        let core = FakeCore()
+        let settings = MemorySettings()
+        let first = makeController(core, gameDir: try gameDir(), appDefaults: settings)
+        XCTAssertEqual(first.graphics, GraphicsSettings())
+        first.graphics.frameLimit = 60
+        first.graphics.resolution = .retina
+        first.graphics.hud = true
+
+        let controller = makeController(core, gameDir: try gameDir(), appDefaults: settings)
+        controller.start(arguments: [])
+        await waitFor { controller.phase == .ready }
+        _ = await login(controller)
+        await waitFor { self.finished == 1 }
+        XCTAssertEqual(core.lastRun?.graphics, first.graphics)
     }
 
     func testRunsGameAndReturnsCoreToAwaitingLogin() async throws {

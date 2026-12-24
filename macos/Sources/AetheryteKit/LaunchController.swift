@@ -120,6 +120,11 @@ public final class LaunchController: ObservableObject {
         }
     }
 
+    /// Read when the game starts, so a change needs no new preparation.
+    @Published public var graphics: GraphicsSettings {
+        didSet { if graphics != oldValue { appDefaults.set(JSON.encode(graphics), forKey: Self.graphicsKey) } }
+    }
+
     /// Before the first start nothing runs yet, so the initial values are taken as they are.
     private var settingsWritable: Bool { !started || canChangeSettings }
 
@@ -148,6 +153,7 @@ public final class LaunchController: ObservableObject {
     private static let gameDirKey = "gameDir"
     private static let syncDirKey = "syncDir"
     private static let archKey = "wineArch"
+    private static let graphicsKey = "graphics"
     private static let profileKey = "profile"
     private static let defaultUserDirKey = "defaultUserDir"
 
@@ -165,6 +171,8 @@ public final class LaunchController: ObservableObject {
         storedSyncDir = defaults.string(forKey: Self.syncDirKey) ?? ""
         storedProfile = defaults.string(forKey: Self.profileKey) ?? ""
         storedDefaultUserDir = defaults.string(forKey: Self.defaultUserDirKey) ?? ""
+        graphics = self.appDefaults.string(forKey: Self.graphicsKey)
+            .flatMap { JSON.decode(GraphicsSettings.self, from: $0) } ?? GraphicsSettings()
         storedArch = self.appDefaults.string(forKey: Self.archKey).flatMap(MacArch.init(rawValue:)) ?? .x86_64Rosetta
     }
 
@@ -729,7 +737,8 @@ public final class LaunchController: ObservableObject {
             userPath: gameSettingsFolder.path,
             sessionId: session.sessionId,
             arch: arch,
-            dataDir: dataDir.path)
+            dataDir: dataDir.path,
+            graphics: graphics)
         phase = .gameRunning(pid: nil)
         gameSessionActive = true
         Task { await runGame(run) }

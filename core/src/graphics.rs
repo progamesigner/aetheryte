@@ -1,0 +1,108 @@
+//! What the player may change about the picture under Wine and Proton; the default changes nothing.
+
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+
+/// Under Wine on a Retina display; Proton has no counterpart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Resolution {
+    /// Drawn in points, and stretched to the display's pixels by macOS.
+    #[default]
+    Standard,
+    /// Drawn in points, and scaled to the display's pixels by MetalFX.
+    Metalfx,
+    /// Drawn in the display's own pixels.
+    Retina,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Graphics {
+    /// Frames per second; 0 sets no limit.
+    pub frame_limit: u32,
+    pub resolution: Resolution,
+    pub hud: bool,
+}
+
+impl Graphics {
+    /// For DXMT, which draws Direct3D with Metal.
+    pub fn apply_wine(&self, command: &mut Command) {
+        if self.frame_limit > 0 {
+            command.env(
+                "DXMT_CONFIG",
+                format!("d3d11.preferredMaxFrameRate={};", self.frame_limit),
+            );
+        }
+        if self.resolution == Resolution::Metalfx {
+            command.env("DXMT_METALFX_SPATIAL_SWAPCHAIN", "1");
+        }
+        if self.hud {
+            command.env("MTL_HUD_ENABLED", "1");
+        }
+    }
+
+    /// For DXVK, which draws Direct3D with Vulkan.
+    pub fn apply_proton(&self, command: &mut Command) {
+        if self.frame_limit > 0 {
+            command.env(
+                "DXVK_CONFIG",
+                format!("dxvk.maxFrameRate={};", self.frame_limit),
+            );
+        }
+        if self.hud {
+            command.env("DXVK_HUD", "fps,frametimes");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(apply: impl Fn(&mut Command)) -> Vec<String> {
+        let mut command = Command::new("game");
+        apply(&mut command);
+        command
+            .get_envs()
+            .map(|(key, value)| {
+                format!(
+                    "{}={}",
+                    key.to_string_lossy(),
+                    value.unwrap().to_string_lossy()
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_default_changes_nothing() {
+        let graphics: Graphics = serde_json::from_str("{}").unwrap();
+        assert_eq!(graphics, Graphics::default());
+        assert!(env(|command| graphics.apply_wine(command)).is_empty());
+        assert!(env(|command| graphics.apply_proton(command)).is_empty());
+    }
+
+    #[test]
+    fn each_setting_reaches_the_layer_that_draws() {
+        let graphics: Graphics =
+            serde_json::from_str(r#"{"frame_limit":60,"resolution":"metalfx","hud":true}"#)
+                .unwrap();
+        assert_eq!(
+            env(|command| graphics.apply_wine(command)),
+            [
+                "DXMT_CONFIG=d3d11.preferredMaxFrameRate=60;",
+                "DXMT_METALFX_SPATIAL_SWAPCHAIN=1",
+                "MTL_HUD_ENABLED=1",
+            ]
+        );
+        assert_eq!(
+            env(|command| graphics.apply_proton(command)),
+            [
+                "DXVK_CONFIG=dxvk.maxFrameRate=60;",
+                "DXVK_HUD=fps,frametimes"
+            ]
+        );
+    }
+}

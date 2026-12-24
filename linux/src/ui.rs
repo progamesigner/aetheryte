@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use aetheryte_core::feeds::NewsCategory;
+use aetheryte_core::graphics::Graphics;
 use aetheryte_core::scatter::{self, Layout, Rect, Spot};
 use aetheryte_core::secrets::SecretKind;
 use aetheryte_core::text::Language;
@@ -1491,6 +1492,48 @@ fn language_group(input: &relm4::Sender<Msg>, saved: &str) -> adw::PreferencesGr
     group
 }
 
+/// The frame rates offered; DXVK can hold any, and 0 sets no limit.
+const FRAME_LIMITS: [u32; 9] = [0, 30, 40, 60, 90, 120, 144, 165, 240];
+
+fn graphics_group(input: &relm4::Sender<Msg>, graphics: Graphics) -> adw::PreferencesGroup {
+    let names = gtk::StringList::new(&[""]);
+    for limit in &FRAME_LIMITS[1..] {
+        names.append(&format!("{limit} FPS"));
+    }
+    let limits = adw::ComboRow::builder().model(&names).build();
+    titled(&limits, "graphics.frame_limit");
+    let index = FRAME_LIMITS
+        .iter()
+        .position(|limit| *limit == graphics.frame_limit)
+        .unwrap_or(0);
+    limits.set_selected(index as u32);
+    let sender = input.clone();
+    let picked = limits.connect_selected_notify(move |row| {
+        if let Some(limit) = FRAME_LIMITS.get(row.selected() as usize) {
+            sender.emit(Msg::PickFrameLimit(*limit));
+        }
+    });
+    live(&limits, move |row| {
+        // Replacing the first name moves the selection; that is no choice of the player's.
+        row.block_signal(&picked);
+        let selected = row.selected();
+        names.splice(0, 1, &[t("graphics.frame_none")]);
+        row.set_selected(selected);
+        row.unblock_signal(&picked);
+    });
+
+    let hud = adw::SwitchRow::builder().active(graphics.hud).build();
+    titled(&hud, "graphics.hud");
+    live(&hud, |hud| hud.set_subtitle(t("graphics.hud_about")));
+    let sender = input.clone();
+    hud.connect_active_notify(move |row| sender.emit(Msg::ShowHud(row.is_active())));
+
+    let group = preferences_group("graphics.title", Some("graphics.applies"));
+    group.add(&limits);
+    group.add(&hud);
+    group
+}
+
 /// Settings apply as soon as they change; there is no save button.
 pub fn preferences(
     input: &relm4::Sender<Msg>,
@@ -1499,6 +1542,7 @@ pub fn preferences(
     umu: &'static str,
     theme: &Theme,
     language: &str,
+    graphics: Graphics,
 ) -> Prefs {
     let dialog = adw::PreferencesDialog::builder()
         .search_enabled(true)
@@ -1659,6 +1703,7 @@ pub fn preferences(
     prefix_row.add_suffix(&open);
     runtime.add(&prefix_row);
     compat.add(&runtime);
+    compat.add(&graphics_group(input, graphics));
     dialog.add(&compat);
 
     let sender = input.clone();

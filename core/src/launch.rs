@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
+use crate::graphics::{Graphics, Resolution};
 use crate::proton::{ProtonError, ProtonLayout};
 use crate::region::{Region, UnsupportedRegion};
 use crate::runtime::Runtime;
@@ -32,6 +33,8 @@ pub struct LaunchSpec {
     /// App data folder holding the Wine runtime and prefix; required for `WineMac` and `Proton`.
     #[serde(default)]
     pub data_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub graphics: Graphics,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -198,6 +201,7 @@ fn game_command(spec: &LaunchSpec) -> Result<(Command, Option<WineLayout>), Laun
             let mut cmd = layout.command(&resolved.executable);
             // The game alone keeps Wine's err: lines for game.log; fixme: lines are noise.
             cmd.env("WINEDEBUG", "fixme-all");
+            spec.graphics.apply_wine(&mut cmd);
             (cmd, Some(layout))
         }
         Runtime::Proton => {
@@ -205,10 +209,9 @@ fn game_command(spec: &LaunchSpec) -> Result<(Command, Option<WineLayout>), Laun
                 .data_dir
                 .as_deref()
                 .ok_or(LaunchError::MissingDataDir)?;
-            (
-                ProtonLayout::new(data_dir).command(&resolved.executable)?,
-                None,
-            )
+            let mut cmd = ProtonLayout::new(data_dir).command(&resolved.executable)?;
+            spec.graphics.apply_proton(&mut cmd);
+            (cmd, None)
         }
     };
     cmd.current_dir(&resolved.working_dir).args(&resolved.args);
@@ -221,6 +224,9 @@ fn game_command(spec: &LaunchSpec) -> Result<(Command, Option<WineLayout>), Laun
 /// `game.prev.log`); a log that cannot be opened never stops the launch.
 pub fn run_game(spec: &LaunchSpec, on_started: &mut dyn FnMut(u32)) -> Result<i32, LaunchError> {
     let (mut cmd, layout) = game_command(spec)?;
+    if let Some(layout) = &layout {
+        layout.set_retina(spec.graphics.resolution == Resolution::Retina)?;
+    }
     let log = match (&spec.runtime, spec.data_dir.as_deref()) {
         (Runtime::Native, _) | (_, None) => None,
         (_, Some(data_dir)) => GameLog::open(data_dir, spec.session_id.trim(), &cmd).ok(),
@@ -490,6 +496,7 @@ mod tests {
                 arch: crate::runtime::MacArch::X86_64Rosetta,
             },
             data_dir: Some(data.clone()),
+            graphics: Graphics::default(),
         };
         let mut started = None;
         assert_eq!(run_game(&spec, &mut |pid| started = Some(pid)).unwrap(), 3);
@@ -523,6 +530,48 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn the_prefix_follows_the_resolution_before_the_game_starts() {
+        let directory = tempfile::tempdir().unwrap();
+        // Records what Wine is asked to run, and keeps the registry as `reg add` would.
+        let data = fake_wine(
+            directory.path(),
+            "#!/bin/sh\necho \"$1 $2 $7\" >> \"$WINEPREFIX/calls\"\n\
+             [ \"$1\" = reg ] && printf '[Software\\\\\\\\Wine\\\\\\\\Mac Driver] 1\\n\"RetinaMode\"=\"%s\"\\n' \"$7\" > \"$WINEPREFIX/user.reg\"\n\
+             exit 0\n",
+        );
+        let game_dir = directory.path().join("game");
+        fs::create_dir_all(game_dir.join("game")).unwrap();
+        fs::write(game_dir.join("game/ffxiv_dx11.exe"), "").unwrap();
+        let mut spec = LaunchSpec {
+            region: Region::Taiwan,
+            game_dir,
+            user_path: None,
+            session_id: "SID".into(),
+            runtime: Runtime::WineMac {
+                arch: crate::runtime::MacArch::X86_64Rosetta,
+            },
+            data_dir: Some(data.clone()),
+            graphics: Graphics::default(),
+        };
+        let mut calls = |resolution| {
+            let calls = data.join("wineprefix/calls");
+            let _ = fs::remove_file(&calls);
+            spec.graphics.resolution = resolution;
+            run_game(&spec, &mut |_| {}).unwrap();
+            let calls = fs::read_to_string(calls).unwrap();
+            calls
+                .lines()
+                .map(|line| line.starts_with("reg add ").then(|| line[8..].to_owned()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(calls(Resolution::Standard), [None]);
+        assert_eq!(calls(Resolution::Retina), [Some("y".into()), None]);
+        assert_eq!(calls(Resolution::Retina), [None]);
+        assert_eq!(calls(Resolution::Metalfx), [Some("n".into()), None]);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn logs_proton_output_and_exit_code_without_the_session_id() {
         use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
@@ -543,6 +592,7 @@ mod tests {
             session_id: "SECRET-SID-123".into(),
             runtime: Runtime::Proton,
             data_dir: Some(data.clone()),
+            graphics: Graphics::default(),
         };
         let mut started = None;
         assert_eq!(run_game(&spec, &mut |pid| started = Some(pid)).unwrap(), 3);
@@ -590,6 +640,7 @@ mod tests {
             session_id: "SID".into(),
             runtime: Runtime::Proton,
             data_dir: Some(directory.path().into()),
+            graphics: Graphics::default(),
         };
         let (command, wine) = game_command(&spec).unwrap();
         assert!(wine.is_none());
@@ -649,6 +700,7 @@ mod tests {
             session_id: "SID".into(),
             runtime: Runtime::Proton,
             data_dir: Some(directory.path().into()),
+            graphics: Graphics::default(),
         };
         let mut started = Vec::new();
         let code = run_game(&spec, &mut |pid| started.push(pid)).unwrap();
@@ -666,6 +718,7 @@ mod tests {
             session_id: "SID".into(),
             runtime: Runtime::Native,
             data_dir: None,
+            graphics: Graphics::default(),
         })
         .unwrap_err();
         assert!(matches!(err, LaunchError::ExecutableNotFound(_)));

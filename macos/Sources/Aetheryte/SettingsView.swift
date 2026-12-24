@@ -659,6 +659,11 @@ private struct ProfileNameSheet: View {
 private struct RuntimeSettings: View {
     @ObservedObject var controller: LaunchController
 
+    private var frameLimits: [Int] {
+        GraphicsSettings.frameLimits(
+            refreshRates: NSScreen.screens.map(\.maximumFramesPerSecond), current: controller.graphics.frameLimit)
+    }
+
     var body: some View {
         Form {
             Section {
@@ -668,12 +673,34 @@ private struct RuntimeSettings: View {
                 } label: {
                     InfoLabel(title: t("runtime.wine_version"), text: t("runtime.change_about"))
                 }
+                .disabled(!controller.canChangeSettings)
             } header: {
                 Text(t("runtime.title"))
             }
+            Section {
+                Picker(selection: $controller.graphics.frameLimit) {
+                    Text(t("graphics.frame_none")).tag(0)
+                    ForEach(frameLimits, id: \.self) { Text(verbatim: "\($0) FPS").tag($0) }
+                } label: {
+                    InfoLabel(title: t("graphics.frame_limit"), text: t("graphics.frame_about"))
+                }
+                Picker(selection: $controller.graphics.resolution) {
+                    Text(t("graphics.resolution_standard")).tag(GraphicsSettings.Resolution.standard)
+                    Text(t("graphics.resolution_metalfx")).tag(GraphicsSettings.Resolution.metalfx)
+                    Text(t("graphics.resolution_retina")).tag(GraphicsSettings.Resolution.retina)
+                } label: {
+                    InfoLabel(title: t("graphics.resolution"), text: t("graphics.resolution_about"))
+                }
+                Toggle(isOn: $controller.graphics.hud) {
+                    InfoLabel(title: t("graphics.hud"), text: t("graphics.hud_about"))
+                }
+            } header: {
+                Text(t("graphics.title"))
+            } footer: {
+                Footnote(text: t("graphics.applies"))
+            }
         }
         .modifier(ThemedForm())
-        .disabled(!controller.canChangeSettings)
         .fixedSize(horizontal: false, vertical: true)
     }
 }

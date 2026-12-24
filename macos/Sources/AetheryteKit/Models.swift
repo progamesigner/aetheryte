@@ -131,6 +131,29 @@ public struct InstallProgress: Decodable, Equatable, Sendable {
     public let total: Int64?
 }
 
+/// What the game is drawn with, the same for every region and profile on this Mac.
+public struct GraphicsSettings: Codable, Equatable, Sendable {
+    public enum Resolution: String, Codable, CaseIterable, Sendable {
+        case standard, metalfx, retina
+    }
+
+    /// Frames per second; 0 sets no limit.
+    public var frameLimit = 0
+    public var resolution = Resolution.standard
+    public var hud = false
+
+    public init() {}
+
+    /// The limits macOS can keep: a display shows each frame for a whole number of refreshes.
+    public static func frameLimits(refreshRates: [Int], current: Int) -> [Int] {
+        let even = refreshRates.flatMap { rate in
+            (1...4).filter { rate.isMultiple(of: $0) }.map { rate / $0 }.filter { $0 >= 30 }
+        }
+        // One picked on another display stays in the list, so the menu can show it.
+        return Set(even + [current]).subtracting([0]).sorted()
+    }
+}
+
 /// Matches the Rust `GameRun` spec: Wine needs the app data folder that holds runtime and prefix.
 public struct GameRunRequest: Encodable, Sendable {
     public struct Runtime: Encodable, Sendable {
@@ -143,13 +166,18 @@ public struct GameRunRequest: Encodable, Sendable {
     public var sessionId: String
     public var runtime: Runtime
     public var dataDir: String
+    public var graphics: GraphicsSettings
 
-    public init(gameDir: String, userPath: String?, sessionId: String, arch: MacArch, dataDir: String) {
+    public init(
+        gameDir: String, userPath: String?, sessionId: String, arch: MacArch, dataDir: String,
+        graphics: GraphicsSettings = GraphicsSettings()
+    ) {
         self.gameDir = gameDir
         self.userPath = userPath
         self.sessionId = sessionId
         self.runtime = Runtime(arch: arch)
         self.dataDir = dataDir
+        self.graphics = graphics
     }
 }
 

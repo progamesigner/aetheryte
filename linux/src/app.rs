@@ -73,6 +73,9 @@ pub enum Msg {
     PickTheme(&'static str),
     /// None follows the system.
     PickLanguage(Option<Language>),
+    /// Frames per second; 0 sets no limit.
+    PickFrameLimit(u32),
+    ShowHud(bool),
     ReloadPage,
     /// The web view started a new load; the old page and its login are gone.
     PageLoading,
@@ -177,6 +180,8 @@ impl std::fmt::Debug for Msg {
             Self::Theme => "Theme",
             Self::PickTheme(_) => "PickTheme",
             Self::PickLanguage(_) => "PickLanguage",
+            Self::PickFrameLimit(_) => "PickFrameLimit",
+            Self::ShowHud(_) => "ShowHud",
             Self::ReloadPage => "ReloadPage",
             Self::PageLoading => "PageLoading",
             Self::UpdateChecked(_) => "UpdateChecked",
@@ -577,6 +582,7 @@ impl Component for App {
                         session_id: session.session_id,
                         runtime: Runtime::Proton,
                         data_dir: Some(self.data.clone()),
+                        graphics: self.config.graphics,
                     };
                     self.set_phase(widgets, Phase::Launching);
                     self.set_status(widgets, logic::login_status(Phase::Launching));
@@ -765,6 +771,14 @@ impl Component for App {
                     self.reword(widgets, &sender);
                 }
             }
+            Msg::PickFrameLimit(limit) => {
+                self.config.graphics.frame_limit = limit;
+                save(&self.data, &self.config, widgets);
+            }
+            Msg::ShowHud(shown) => {
+                self.config.graphics.hud = shown;
+                save(&self.data, &self.config, widgets);
+            }
             Msg::PageLoading => self.page_gone(widgets),
             Msg::ReloadPage => {
                 self.page_gone(widgets);
@@ -934,6 +948,7 @@ impl Component for App {
                     logic::release_tag(proton::UMU.url),
                     self.theme(),
                     &self.config.language,
+                    self.config.graphics,
                 );
                 prefs.dialog.present(Some(root));
                 widgets.prefs = Some(prefs);

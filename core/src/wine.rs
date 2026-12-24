@@ -109,6 +109,19 @@ impl WineLayout {
         cmd
     }
 
+    /// Makes the prefix draw in the display's own pixels or in points; it keeps the choice.
+    pub fn set_retina(&self, on: bool) -> Result<(), WineError> {
+        let registry = fs::read(self.prefix.join("user.reg")).unwrap_or_default();
+        if retina(&String::from_utf8_lossy(&registry)) == on {
+            return Ok(());
+        }
+        let mut cmd = self.command("reg");
+        cmd.args(["add", r"HKCU\Software\Wine\Mac Driver", "/v", "RetinaMode"])
+            .args(["/d", if on { "y" } else { "n" }, "/f"]);
+        run_with_timeout(&mut cmd, Duration::from_secs(60), "reg add")?;
+        self.wait_server(Duration::from_secs(60))
+    }
+
     /// Blocks until every Wine process in the prefix has exited and the registry is saved.
     pub fn wait_server(&self, timeout: Duration) -> Result<(), WineError> {
         let mut cmd = Command::new(self.root.join("bin/wineserver"));
@@ -372,6 +385,16 @@ fn run_with_timeout(
     }
 }
 
+/// Whether the Mac driver's key in a prefix's `user.reg` turns Retina mode on.
+fn retina(registry: &str) -> bool {
+    registry
+        .lines()
+        .skip_while(|line| !line.starts_with(r"[Software\\Wine\\Mac Driver]"))
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .any(|line| line.starts_with("\"RetinaMode\"=\"y"))
+}
+
 fn read_marker(path: &Path) -> Option<&'static str> {
     let text = fs::read_to_string(path).ok()?;
     [X86_64_BUILD.archive, ARM64EC_BUILD.archive]
@@ -493,6 +516,17 @@ mod tests {
         let err = install_archive(&layout, &X86_64_BUILD, &archive).unwrap_err();
         assert!(matches!(err, WineError::InvalidArchive));
         assert!(!layout.root.exists());
+    }
+
+    #[test]
+    fn reads_retina_mode_from_the_mac_drivers_key_only() {
+        let key = r"[Software\\Wine\\Mac Driver] 1734990000";
+        assert!(retina(&format!("{key}\n#time=1\n\"RetinaMode\"=\"y\"\n")));
+        assert!(!retina(&format!("{key}\n\"RetinaMode\"=\"n\"\n")));
+        assert!(!retina(&format!(
+            "{key}\n\n[Other] 1\n\"RetinaMode\"=\"y\"\n"
+        )));
+        assert!(!retina(""));
     }
 
     #[test]

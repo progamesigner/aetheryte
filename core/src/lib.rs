@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod feeds;
+pub mod graphics;
 pub mod launch;
 pub mod layout;
 pub mod machine;
