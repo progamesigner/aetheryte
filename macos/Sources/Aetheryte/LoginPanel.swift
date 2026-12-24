@@ -128,7 +128,8 @@ struct LoginPanel: View {
                     .disabled(controller.gameDir.isEmpty)
                 Button(t("login.open_settings_folder")) { openSettingsFolder() }
             } label: {
-                Image(systemName: "ellipsis")
+                // As text it is a full line tall; a bare symbol makes this button shorter than Launch.
+                Text(Image(systemName: "ellipsis"))
             }
             .menuIndicator(.hidden)
             .fixedSize()
