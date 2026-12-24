@@ -8,8 +8,9 @@ public struct StatusMenuModel: Equatable, Sendable {
         self.toggle = toggle
     }
 
+    @MainActor
     public init(gameSession: Bool, syncing: Bool, windowShown: Bool) {
-        status = gameSession ? (syncing ? "正在同步角色設定…" : "遊戲執行中") : nil
-        toggle = windowShown ? "隱藏 Aetheryte" : "顯示 Aetheryte"
+        status = gameSession ? (syncing ? t("sync.running") : t("running.title")) : nil
+        toggle = windowShown ? t("app.hide") : t("app.show")
     }
 }

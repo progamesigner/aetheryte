@@ -142,49 +142,49 @@ private struct MainToolbar: ToolbarContent {
         }
         if let links = feeds.links {
             Menu {
-                linkItem("會員中心", "person.crop.circle", links.member)
-                linkItem("商城", "bag", links.store)
-                linkItem("購買遊戲", "cart", links.upgrade)
+                linkItem(t("links.account"), "person.crop.circle", links.member)
+                linkItem(t("links.store"), "bag", links.store)
+                linkItem(t("links.buy"), "cart", links.upgrade)
             } label: {
                 Image(nsImage: TitleBarGlyph.image(TitleBarGlyph.officialMenu, .stroke, size: 16, color: nil))
             }
             .menuStyle(.borderlessButton)
             .tint(.primary)
             .modifier(TitleBarButton(width: 44))
-            .help("官方網站：會員中心、商城、購買遊戲")
-            .accessibilityLabel("官方網站")
+            .help(t("links.label"))
+            .accessibilityLabel(t("links.title"))
         }
         SettingsLink {
             Image(systemName: "gearshape")
         }
         .modifier(TitleBarButton())
-        .help("設定")
-        .accessibilityLabel("設定")
+        .help(t("app.settings"))
+        .accessibilityLabel(t("app.settings"))
     }
 
     private var regionMenu: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
             Menu {
-                Toggle("台灣", isOn: .constant(true))
-                ForEach(["國際版（日本、北美、歐洲、大洋洲）", "韓國", "中國"], id: \.self) { name in
-                    Button("\(name)（尚未支援）") {}.disabled(true)
+                Toggle(t("region.taiwan"), isOn: .constant(true))
+                ForEach([t("region.global"), t("region.korea"), t("region.china")], id: \.self) { name in
+                    Button("\(name) · \(t("region.unsupported"))") {}.disabled(true)
                 }
             } label: {
-                Label("台灣", systemImage: "globe").labelStyle(.titleAndIcon)
+                Label(t("region.taiwan"), systemImage: "globe").labelStyle(.titleAndIcon)
             }
             .menuStyle(.borderlessButton)
             .padding(.horizontal, 8)
             .modifier(TitleBarPill())
-            .help("區域")
+            .help(t("region.title"))
         }
         .hidingSharedBackground()
     }
 
     private var worldsLabel: String {
         switch feeds.worldsSummary {
-        case .loading, .normal: "伺服器狀態"
-        case .unavailable: "伺服器狀態：無法載入"
-        case .maintenance: "伺服器狀態：有伺服器維護中"
+        case .loading, .normal: t("worlds.title")
+        case .unavailable: t("worlds.unavailable_label")
+        case .maintenance: t("worlds.maintenance_label")
         }
     }
 
@@ -271,12 +271,11 @@ private enum WorldColors {
 private struct WorldsPopover: View {
     let worlds: [World]?
     let updated: Date?
-    private static let statusNames = ["維護中", "一般", "特別優待", "優待", "擁擠"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text("伺服器狀態").font(.headline)
+                Text(t("worlds.title")).font(.headline)
                 Spacer()
                 if let updated {
                     TimelineView(.everyMinute) { context in
@@ -285,7 +284,7 @@ private struct WorldsPopover: View {
                 }
             }
             if worlds == nil {
-                Text("目前無法載入伺服器狀態。")
+                Text(t("worlds.unavailable"))
                     .secondaryText()
                     .frame(maxWidth: .infinity, minHeight: 60)
             }
@@ -300,16 +299,16 @@ private struct WorldsPopover: View {
                             .foregroundStyle(WorldColors.text(world.status))
                         createIcon(canCreate)
                             .frame(width: 22)
-                            .help(canCreate ? "可建立新角色" : "不可建立新角色")
-                            .accessibilityLabel(canCreate ? "可建立新角色" : "不可建立新角色")
+                            .help(canCreate ? t("worlds.creation_open") : t("worlds.creation_closed"))
+                            .accessibilityLabel(canCreate ? t("worlds.creation_open") : t("worlds.creation_closed"))
                     }
                     .frame(minHeight: 34)
                     Divider()
                 }
             }
             HStack(spacing: 18) {
-                Label { Text("可建立新角色") } icon: { createIcon(true) }
-                Label { Text("不可建立新角色") } icon: { createIcon(false) }
+                Label { Text(t("worlds.creation_open")) } icon: { createIcon(true) }
+                Label { Text(t("worlds.creation_closed")) } icon: { createIcon(false) }
             }
             .font(.caption)
             .secondaryText()
@@ -328,12 +327,19 @@ private struct WorldsPopover: View {
     }
 
     private func statusName(_ status: Int) -> String {
-        Self.statusNames.indices.contains(status) ? Self.statusNames[status] : "未知"
+        switch status {
+        case 0: t("worlds.maintenance")
+        case 1: t("worlds.normal")
+        case 2: t("worlds.preferred_plus")
+        case 3: t("worlds.preferred")
+        case 4: t("worlds.congested")
+        default: t("common.unknown")
+        }
     }
 
     private func ago(_ date: Date, now: Date) -> String {
         let minutes = max(0, Int(now.timeIntervalSince(date)) / 60)
-        return minutes == 0 ? "剛剛更新" : "\(minutes) 分鐘前更新"
+        return minutes == 0 ? t("worlds.updated_now") : t("worlds.updated_minutes", ["n": String(minutes)])
     }
 }
 
@@ -372,8 +378,8 @@ private struct BannerView: View {
                 .id(banner.image)
                 .transition(.opacity)
                 .accessibilityAddTraits(.isLink)
-                .accessibilityLabel("官方公告橫幅 \(index % banners.count + 1) / \(banners.count)")
-                .accessibilityAction(named: paused ? "繼續輪播" : "暫停輪播") { paused.toggle() }
+                .accessibilityLabel(t("banner.position", ["n": String(index % banners.count + 1), "total": String(banners.count)]))
+                .accessibilityAction(named: paused ? t("banner.resume") : t("banner.pause")) { paused.toggle() }
             }
         }
         .frame(maxWidth: .infinity)
@@ -404,9 +410,9 @@ private struct BannerView: View {
         let arrowsShown = hovering || focus != nil
         return ZStack {
             HStack {
-                arrow("chevron.left", "上一則橫幅", by: -1, .previous)
+                arrow("chevron.left", t("banner.previous"), by: -1, .previous)
                 Spacer()
-                arrow("chevron.right", "下一則橫幅", by: 1, .next)
+                arrow("chevron.right", t("banner.next"), by: 1, .next)
             }
             .padding(.horizontal, 14)
             .opacity(arrowsShown ? 1 : 0)
@@ -425,8 +431,8 @@ private struct BannerView: View {
                     }
                     .buttonStyle(.plain)
                     .focused($focus, equals: .pause)
-                    .help(paused ? "繼續輪播" : "暫停輪播")
-                    .accessibilityLabel(paused ? "繼續輪播" : "暫停輪播")
+                    .help(paused ? t("banner.resume") : t("banner.pause"))
+                    .accessibilityLabel(paused ? t("banner.resume") : t("banner.pause"))
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 12)
@@ -462,16 +468,15 @@ private struct NewsView: View {
     @State private var category = "all"
     @Environment(\.openURL) private var openURL
     @Environment(\.look) private var look
-    private static let tags = ["event": "活動", "update": "更新", "maint": "維護", "other": "其他"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
-                Picker("分類", selection: $category) {
-                    Text("全部").tag("all")
-                    Text("活動").tag("event")
-                    Text("更新").tag("update")
-                    Text("維護").tag("maint")
+                Picker(t("news.categories"), selection: $category) {
+                    Text(t("news.all")).tag("all")
+                    Text(t("news.event")).tag("event")
+                    Text(t("news.update")).tag("update")
+                    Text(t("news.maintenance")).tag("maint")
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -480,7 +485,7 @@ private struct NewsView: View {
                 .disabled(feeds.news == nil)
                 Spacer()
                 if let more = URL(string: feeds.links?.news ?? "https://www.ffxiv.com.tw/web/news/") {
-                    Link("更多消息 ↗", destination: more).font(.callout).foregroundStyle(look.link)
+                    Link(t("news.more"), destination: more).font(.callout).foregroundStyle(look.link)
                 }
             }
             if let news = feeds.news {
@@ -492,7 +497,7 @@ private struct NewsView: View {
                     let row = max(NewsRow.minHeight, (height - gap * CGFloat(fit - 1)) / CGFloat(fit))
                     VStack(spacing: gap) {
                         ForEach(Array(items(news).prefix(fit).enumerated()), id: \.offset) { _, item in
-                            NewsRow(item: item, tag: Self.tags[item.category] ?? "其他", height: row) {
+                            NewsRow(item: item, height: row) {
                                 if let url = URL(string: item.link) { openURL(url) }
                             }
                         }
@@ -531,7 +536,7 @@ private struct BannerDots: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("橫幅 \(i + 1)")
+                .accessibilityLabel(t("banner.position", ["n": String(i + 1), "total": String(count)]))
                 .accessibilityAddTraits(current ? .isSelected : [])
             }
         }
@@ -542,7 +547,6 @@ private struct NewsRow: View {
     static let minHeight: CGFloat = 36
     static let spacing: CGFloat = 2
     let item: NewsFeed.Item
-    let tag: String
     let height: CGFloat
     let open: () -> Void
     @State private var hover = false
@@ -551,11 +555,14 @@ private struct NewsRow: View {
     var body: some View {
         Button(action: open) {
             HStack(spacing: 12) {
-                Text(tag)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(tagColor)
-                    .frame(width: 44, alignment: .leading)
-                Text((item.pinned ? "置頂 · " : "") + item.title)
+                // As wide as the longest tag of the language, so the titles line up.
+                ZStack(alignment: .leading) {
+                    ForEach(["event", "update", "maint", "other"], id: \.self) { Text(tag($0)).hidden() }
+                    Text(tag(item.category)).foregroundStyle(tagColor)
+                }
+                .font(.caption.weight(.semibold))
+                .frame(minWidth: 44, alignment: .leading)
+                Text(item.pinned ? t("news.pinned", ["title": item.title]) : item.title)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -573,6 +580,15 @@ private struct NewsRow: View {
         .buttonStyle(.plain)
         .onHover { hover = $0 }
         .help(item.title)
+    }
+
+    private func tag(_ category: String) -> String {
+        switch category {
+        case "event": t("news.event")
+        case "update": t("news.update")
+        case "maint": t("news.maintenance")
+        default: t("news.other")
+        }
     }
 
     private var tagColor: Color {

@@ -25,7 +25,7 @@ public final class LaunchController: ObservableObject {
         case gameRunning(pid: UInt32?)
         /// A conflict found after the game ends finishes the session once it is resolved.
         case conflict([ConflictFile], afterGame: Bool)
-        case failed(String)
+        case failed(Message)
     }
 
     /// What the panel's main button offers; the view maps each case to its label.
@@ -41,7 +41,7 @@ public final class LaunchController: ObservableObject {
         /// Launch was accepted and `request_submit` sent; the page has not started reCAPTCHA yet.
         case requested
         case verifying, signingIn
-        case failed(String)
+        case failed(Message)
     }
 
     @Published public private(set) var phase: Phase = .checkingRuntime
@@ -128,12 +128,12 @@ public final class LaunchController: ObservableObject {
     /// A game that exits sooner than this never really ran: the launcher stays open and says so.
     public var minimumGameRun: TimeInterval = 10
     /// Why the last game run counts as failed; shown, instead of quitting, once its push is done.
-    private var gameProblem: String?
+    private var gameProblem: Message?
     /// From starting the game until it exited and its settings are pushed: quitting, or closing
     /// the window, asks first.
     @Published public private(set) var gameSessionActive = false
     /// A finished game needs the user (conflict or failure) while the window may be hidden.
-    public var onAttention: ((String) -> Void)?
+    public var onAttention: ((Message) -> Void)?
 
     private let core: CoreAPI
     private let defaults: SettingsStore
@@ -204,7 +204,7 @@ public final class LaunchController: ObservableObject {
     }
 
     /// Creates the profile's ffxivConfig folder and selects it; returns why the name is refused.
-    public func createProfile(_ name: String) -> String? {
+    public func createProfile(_ name: String) -> Message? {
         if let refused = nameProblem(name) { return refused }
         do {
             try forgetSync(name)
@@ -212,32 +212,32 @@ public final class LaunchController: ObservableObject {
                 at: layout.profiles.appendingPathComponent(name).appendingPathComponent("ffxivConfig"),
                 withIntermediateDirectories: true)
         } catch {
-            return "無法建立設定檔：\(error.localizedDescription)"
+            return .key("profile.create_failed", ["error": .text(error.localizedDescription)])
         }
         selectedProfile = name
         return nil
     }
 
     /// Why a profile cannot take this name; `old` is the one being renamed, whose own name is free.
-    private func nameProblem(_ name: String, renaming old: String? = nil) -> String? {
+    private func nameProblem(_ name: String, renaming old: String? = nil) -> Message? {
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
         guard (1...32).contains(name.count), name.unicodeScalars.allSatisfy(allowed.contains) else {
-            return "名稱只能使用英數字、- 或 _"
+            return .key("profile.name_bad")
         }
         // Compared without case: the Mac's file system would put both names in one folder.
-        guard name.lowercased() != Self.defaultSyncName else { return "default 是保留名稱" }
+        guard name.lowercased() != Self.defaultSyncName else { return .key("profile.name_reserved") }
         guard !profiles().contains(where: { $0 != old && $0.lowercased() == name.lowercased() }) else {
-            return "已經有同名的設定檔"
+            return .key("profile.name_taken")
         }
         return nil
     }
 
     /// A link's profile holds for its run, and a running flow uses the folders.
     private var profilesWritable: Bool { settingsWritable && linkProfile == nil }
-    private static let profilesBusy = "現在無法變更設定檔，請稍後再試"
+    private static let profilesBusy = Message.key("profile.busy")
 
     /// Renames the profile's folder and keeps it selected if it was; returns why it is refused.
-    public func renameProfile(_ old: String, to new: String) -> String? {
+    public func renameProfile(_ old: String, to new: String) -> Message? {
         guard profilesWritable else { return Self.profilesBusy }
         if old == new { return nil }
         if let refused = nameProblem(new, renaming: old) { return refused }
@@ -247,7 +247,7 @@ public final class LaunchController: ObservableObject {
             try FileManager.default.moveItem(
                 at: layout.profiles.appendingPathComponent(old), to: layout.profiles.appendingPathComponent(new))
         } catch {
-            return "無法重新命名設定檔：\(error.localizedDescription)"
+            return .key("profile.rename_failed", ["error": .text(error.localizedDescription)])
         }
         objectWillChange.send()
         if isSelected(old) { selectedProfile = new }
@@ -257,13 +257,13 @@ public final class LaunchController: ObservableObject {
     /// Moves the profile's folder to the Trash, and picks 預設 if it was selected; returns why it failed.
     public func deleteProfile(
         _ name: String, trash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
-    ) -> String? {
+    ) -> Message? {
         guard profilesWritable else { return Self.profilesBusy }
         do {
             try forgetSync(name)
             try trash(layout.profiles.appendingPathComponent(name))
         } catch {
-            return "無法刪除設定檔：\(error.localizedDescription)"
+            return .key("profile.delete_failed", ["error": .text(error.localizedDescription)])
         }
         objectWillChange.send()
         if isSelected(name) { selectedProfile = "" }
@@ -291,12 +291,12 @@ public final class LaunchController: ObservableObject {
         switch phase {
         case .ready:
             switch loginStage {
-            case .requested?, .verifying?: "安全驗證…"
-            case .signingIn?: "登入伺服器…"
-            case nil, .failed?: recaptchaLoaded == nil ? "正在載入安全驗證…" : nil
+            case .requested?, .verifying?: t("login.verifying")
+            case .signingIn?: t("login.connecting")
+            case nil, .failed?: recaptchaLoaded == nil ? t("login.verify_loading") : nil
             }
-        case .loggingIn: "登入伺服器…"
-        case .gameRunning(pid: nil): "正在啟動遊戲…"
+        case .loggingIn: t("login.connecting")
+        case .gameRunning(pid: nil): t("login.starting")
         default: nil
         }
     }
@@ -406,7 +406,7 @@ public final class LaunchController: ObservableObject {
     public var verifyTimeout: Duration = .seconds(120)
     /// An attempt timed out: the host answers it with `login_result` ok false and this message,
     /// which ends the page's submitting state and keeps what the user typed.
-    public var onLoginTimeout: ((String) -> Void)?
+    public var onLoginTimeout: ((Message) -> Void)?
 
     /// The game's server accepted the login of this email.
     public var onLoggedIn: ((String) -> Void)?
@@ -423,7 +423,7 @@ public final class LaunchController: ObservableObject {
         Task { [weak self] in
             try? await Task.sleep(for: timeout)
             guard let self, currentAttempt == attempt, loginStage == stage else { return }
-            let message = "安全驗證逾時，請再試一次"
+            let message = Message.key("login.verify_timeout")
             currentAttempt = nil
             loginStage = .failed(message)
             onLoginTimeout?(message)
@@ -431,7 +431,7 @@ public final class LaunchController: ObservableObject {
     }
 
     /// `submit_error`: the attempt ended in the page without a login; the page shows its own message.
-    public func loginEnded(attempt: Int, message: String?) {
+    public func loginEnded(attempt: Int, message: Message?) {
         guard attempt == currentAttempt else { return }
         currentAttempt = nil
         loginStage = message.map { .failed($0) }
@@ -527,7 +527,7 @@ public final class LaunchController: ObservableObject {
         Task {
             let result = await Self.background { core.wineStatus(request) }
             guard let status = result.status else {
-                phase = .failed(result.error ?? "無法取得 Wine 狀態")
+                phase = .failed(result.error ?? .key("runtime.wine_status"))
                 return
             }
             wineStatus = status
@@ -539,11 +539,11 @@ public final class LaunchController: ObservableObject {
                     await install(request)
                 }
             case .rosettaMissing:
-                phase = .failed("需要 Rosetta 2：請在終端機執行 softwareupdate --install-rosetta")
+                phase = .failed(.key("runtime.rosetta"))
             case .macosTooOld:
-                phase = .failed("ARM64EC 執行環境需要 macOS 27 以上，請改用 x86_64（Rosetta）")
+                phase = .failed(.key("runtime.arm_needs"))
             case .unsupportedHost:
-                phase = .failed("這台 Mac 不支援所選的執行環境")
+                phase = .failed(.key("runtime.unsupported"))
             }
         }
     }
@@ -561,7 +561,7 @@ public final class LaunchController: ObservableObject {
             wineStatus = core.wineStatus(request).status
             await updateGame()
         } else {
-            phase = .failed("Wine 安裝失敗：\(result.error ?? "未知錯誤")")
+            phase = .failed(Self.because("runtime.wine_failed", result.error))
         }
     }
 
@@ -623,9 +623,9 @@ public final class LaunchController: ObservableObject {
     }
 
     /// Leaves the core in CheckingUpdate so Retry can run the whole preparation again.
-    private func updateFailed(kind: String, _ error: String?) {
-        let message = "遊戲更新失敗：\(error ?? "未知錯誤")"
-        core.dispatch(.fail(kind: kind, message: message))
+    private func updateFailed(kind: String, _ error: Message?) {
+        let message = Self.because("patch.failed", error)
+        core.dispatch(.fail(kind: kind, message: message.shown))
         rearm()
         phase = .failed(message)
     }
@@ -683,20 +683,20 @@ public final class LaunchController: ObservableObject {
             phase = .ready
         default:
             syncFailedBeforeLogin = true
-            phase = .failed("角色設定同步失敗：\(result.error ?? "未知錯誤")")
+            phase = .failed(Self.because("sync.failed", result.error))
         }
     }
 
     /// Handles the web page's `submit_login`; returns the message for `login_result`.
     public func submitLogin(
         _ request: LoginRequest, attempt: Int
-    ) async -> (ok: Bool, message: String?) {
+    ) async -> (ok: Bool, message: Message?) {
         guard attempt == currentAttempt, phase == .ready, loginStage == .verifying else {
-            return (false, "執行環境尚未就緒")
+            return (false, .key("runtime.not_ready"))
         }
         currentAttempt = nil
         guard FileManager.default.isReadableFile(atPath: gameExecutable.path) else {
-            let message = "找不到遊戲執行檔：\(gameExecutable.path)"
+            let message = Message.key("login.exe_missing", ["path": .text(gameExecutable.path)])
             loginStage = .failed(message)
             return (false, message)
         }
@@ -711,7 +711,7 @@ public final class LaunchController: ObservableObject {
             return (false, nil)
         }
         guard response.ok, let session = response.session else {
-            let message = response.error ?? "登入失敗"
+            let message = response.error ?? .key("login.failed")
             loginStage = .failed(message)
             phase = .ready
             return (false, message)
@@ -754,12 +754,12 @@ public final class LaunchController: ObservableObject {
             core.dispatch(.gameExited(exitCode: code))
             // Only a run that ends right away failed: the TC client quits normally with exit code 1.
             if Date().timeIntervalSince(launchedAt) < minimumGameRun {
-                gameProblem = "遊戲啟動後立即結束（結束代碼 \(code)），請再試一次。"
+                gameProblem = .key("login.quick_exit", ["code": .text(String(code))])
             }
             await pushSettings()
         } else {
             gameSessionActive = false
-            fail(kind: "runtime", result.error ?? "遊戲啟動失敗")
+            fail(kind: "runtime", Self.because("login.start_failed", result.error))
         }
     }
 
@@ -774,12 +774,12 @@ public final class LaunchController: ObservableObject {
         switch result.result {
         case .conflict(let files)?:
             phase = .conflict(files, afterGame: true)
-            onAttention?("角色設定在其他電腦上也改過，請選擇要保留的版本")
+            onAttention?(.key("sync.conflict"))
         case _? where result.ok:
             finish()
         default:
             pushPending = true
-            fail(kind: "sync", "角色設定同步失敗：\(result.error ?? "未知錯誤")", rearm: false)
+            fail(kind: "sync", Self.because("sync.failed", result.error), rearm: false)
         }
     }
 
@@ -800,7 +800,7 @@ public final class LaunchController: ObservableObject {
                 if afterGame { finish() } else { phase = .ready }
             default:
                 pushPending = afterGame
-                let message = "角色設定同步失敗：\(result.error ?? "未知錯誤")"
+                let message = Self.because("sync.failed", result.error)
                 if afterGame { fail(kind: "sync", message, rearm: false) } else {
                     syncFailedBeforeLogin = true
                     phase = .failed(message)
@@ -828,12 +828,17 @@ public final class LaunchController: ObservableObject {
     }
 
     /// A failed push keeps the core in Error so `retry` returns it to Syncing.
-    private func fail(kind: String, _ message: String, rearm: Bool = true) {
-        core.dispatch(.fail(kind: kind, message: message))
+    private func fail(kind: String, _ message: Message, rearm: Bool = true) {
+        core.dispatch(.fail(kind: kind, message: message.shown))
         if rearm { self.rearm() }
         phase = .failed(message)
         finishedRuns += 1
         onAttention?(message)
+    }
+
+    /// A failure that ends with its reason.
+    private static func because(_ key: String, _ error: Message?) -> Message {
+        .key(key, ["error": error ?? .key("common.unknown_error")])
     }
 
     private static func background<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {

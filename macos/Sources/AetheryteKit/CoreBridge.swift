@@ -2,7 +2,7 @@ import CAetheryte
 import Foundation
 
 public struct CoreBridgeError: Error, LocalizedError {
-    public var errorDescription: String? { "無法初始化 aetheryte_ffi" }
+    public var errorDescription: String? { "aetheryte_ffi did not start" }
 }
 
 /// Thin wrapper over the C ABI; the Rust side serializes access with its own mutex.
@@ -15,6 +15,14 @@ public final class CoreBridge: CoreAPI, @unchecked Sendable {
 
     public static func themeSpots(_ layout: ThemeLayout) -> [ThemeSpot] {
         ThemeSpot.decode(take(aetheryte_theme_spots_json(JSON.encode(layout))))
+    }
+
+    static func texts(saved: String, system: String) -> Words.Reply {
+        let request = JSON.encode(["saved": saved, "system": system, "platform": "mac"])
+        struct Reply: Decodable { let result: Words.Reply }
+        guard let reply = JSON.decode(Reply.self, from: take(aetheryte_texts_json(request)))
+        else { fatalError("the core gave no texts") }
+        return reply.result
     }
 
     private let handle: OpaquePointer
@@ -39,8 +47,7 @@ public final class CoreBridge: CoreAPI, @unchecked Sendable {
 
     public func login(_ request: LoginRequest) -> LoginResponse {
         let out = Self.take(aetheryte_login_json(JSON.encode(request)))
-        return JSON.decode(LoginResponse.self, from: out)
-            ?? JSON.decode(LoginResponse.self, from: #"{"ok":false,"error":"無法解析登入回應"}"#)!
+        return Self.reply(LoginResponse.self, out)
     }
 
     public func wineStatus(_ request: WineRequest) -> CallResult {
@@ -86,8 +93,7 @@ public final class CoreBridge: CoreAPI, @unchecked Sendable {
 
     public func patchCheck(_ request: PatchRequest) -> PatchCheckResult {
         let out = Self.take(aetheryte_patch_check_json(JSON.encode(request)))
-        return JSON.decode(PatchCheckResult.self, from: out)
-            ?? JSON.decode(PatchCheckResult.self, from: #"{"ok":false,"error":"無法解析版本檢查回應"}"#)!
+        return Self.reply(PatchCheckResult.self, out)
     }
 
     public func defaultGameDir() -> String? {
@@ -142,8 +148,7 @@ public final class CoreBridge: CoreAPI, @unchecked Sendable {
     }
 
     private static func syncResult(_ text: String) -> SyncResult {
-        JSON.decode(SyncResult.self, from: text)
-            ?? JSON.decode(SyncResult.self, from: #"{"ok":false,"error":"無法解析同步回應"}"#)!
+        reply(SyncResult.self, text)
     }
 
     private final class Sink {
@@ -165,9 +170,14 @@ public final class CoreBridge: CoreAPI, @unchecked Sendable {
         return take(call(callback, context))
     }
 
+    /// A reply this app cannot read counts as a failed call.
+    fileprivate static func reply<T: Decodable>(_ type: T.Type, _ text: String) -> T {
+        let unreadable = #"{"ok":false,"error":{"key":"error.internal","args":{"detail":"unreadable reply"}}}"#
+        return JSON.decode(type, from: text) ?? JSON.decode(type, from: unreadable)!
+    }
+
     fileprivate static func result(_ text: String) -> CallResult {
-        JSON.decode(CallResult.self, from: text)
-            ?? JSON.decode(CallResult.self, from: #"{"ok":false,"error":"無法解析核心回應"}"#)!
+        reply(CallResult.self, text)
     }
 
     fileprivate static func take(_ ptr: UnsafeMutablePointer<CChar>?) -> String {

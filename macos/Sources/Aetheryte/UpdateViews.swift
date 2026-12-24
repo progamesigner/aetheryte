@@ -69,15 +69,15 @@ struct UpdatePill: View {
     private var text: String {
         switch updates.stage {
         case .none: ""
-        case .available(let info): "\(info.version) 可更新"
-        case .downloading(_, let progress): "下載中 \(Int(progress.fraction * 100))%"
-        case .ready: "重新啟動以更新"
+        case .available(let info): t("update.pill", ["version": info.version])
+        case .downloading(_, let progress): t("update.downloading", ["percent": String(Int(progress.fraction * 100))])
+        case .ready: t("update.restart")
         }
     }
 
     private var accessibility: String {
         switch updates.stage {
-        case .available(let info): "有新版本 \(info.version)"
+        case .available(let info): t("update.released", ["version": info.version])
         default: text
         }
     }
@@ -142,7 +142,7 @@ private struct UpdateNotes: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("更新內容")
+        .accessibilityLabel(t("update.notes"))
     }
 }
 
@@ -169,10 +169,10 @@ private struct UpdatePopover: View {
                     Text(subtitle).font(.caption).secondaryText().monospacedDigit()
                 }
             }
-            if case .available(let info) = updates.stage, !info.highlights.isEmpty {
+            if case .available(let info) = updates.stage, !highlights(info).isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("更新內容").font(.caption.weight(.semibold)).secondaryText()
-                    UpdateNotes(lines: info.highlights)
+                    Text(t("update.notes")).font(.caption.weight(.semibold)).secondaryText()
+                    UpdateNotes(lines: highlights(info))
                     notesLink(info)
                 }
             } else if case .available(let info) = updates.stage {
@@ -181,7 +181,10 @@ private struct UpdatePopover: View {
             if case .downloading(_, let progress) = updates.stage {
                 VStack(alignment: .leading, spacing: 6) {
                     ProgressView(value: progress.fraction)
-                    Text("已下載 \(Self.size(progress.downloaded)) / \(Self.size(progress.total))，可以照常登入、玩遊戲。")
+                    Text(
+                        t(
+                            "update.progress",
+                            ["done": Self.size(progress.downloaded), "total": Self.size(progress.total)]))
                         .font(.caption).secondaryText().monospacedDigit()
                 }
             }
@@ -205,6 +208,8 @@ private struct UpdatePopover: View {
         .frame(width: 320)
     }
 
+    private func highlights(_ info: UpdateInfo) -> [String] { info.highlights(in: Words.shared.language) }
+
     private var isReady: Bool {
         if case .ready = updates.stage { true } else { false }
     }
@@ -212,17 +217,19 @@ private struct UpdatePopover: View {
     private var title: String {
         switch updates.stage {
         case .none: ""
-        case .available(let info), .downloading(let info, _): "Aetheryte \(info.version) 已推出"
-        case .ready(let info, _): "Aetheryte \(info.version) 已下載"
+        case .available(let info), .downloading(let info, _): t("update.released", ["version": info.version])
+        case .ready(let info, _): t("update.ready", ["version": info.version])
         }
     }
 
     private var subtitle: String {
         switch updates.stage {
-        case .ready: return "重新啟動後套用"
+        case .ready: return t("update.ready_about")
         case .available(let info), .downloading(let info, _):
-            guard let file = info.file, updates.mode == .install else { return "目前 \(updates.currentVersion)" }
-            return "目前 \(updates.currentVersion) · 約 \(Self.size(file.size))"
+            guard let file = info.file, updates.mode == .install else {
+                return t("update.current", ["version": updates.currentVersion])
+            }
+            return t("update.current_size", ["version": updates.currentVersion, "size": Self.size(file.size)])
         case .none: return ""
         }
     }
@@ -230,17 +237,17 @@ private struct UpdatePopover: View {
     private var note: String? {
         switch updates.stage {
         case .available:
-            if let failure = updates.failure { return failure }
+            if let failure = updates.failure { return failure.shown }
             switch updates.mode {
             case .install: return nil
-            case .moveToApplications: return "先把 Aetheryte 拖到「應用程式」資料夾，才能自動更新。"
-            case .manual: return "這個資料夾沒有寫入權限，請到下載頁面取得新版。"
+            case .moveToApplications: return t("update.move_app")
+            case .manual: return t("update.not_writable")
             }
         case .ready:
             switch blocker {
-            case .game: return "遊戲執行中不會打擾你，結束遊戲、關閉 Aetheryte 後會自動安裝。"
-            case .work: return "目前的工作完成後才能重新啟動。"
-            case nil: return "不急著重新啟動也沒關係，下次關閉 Aetheryte 時會自動安裝。"
+            case .game: return t("update.after_game")
+            case .work: return t("update.after_task")
+            case nil: return t("update.restart_later")
             }
         default: return nil
         }
@@ -250,19 +257,19 @@ private struct UpdatePopover: View {
     private var buttons: some View {
         switch updates.stage {
         case .available(let info):
-            Button("稍後") { updates.later(); close() }
+            Button(t("common.later")) { updates.later(); close() }
             if updates.mode == .install {
-                Button("下載並更新") { Task { await updates.download() } }
+                Button(t("update.install")) { Task { await updates.download() } }
                     .keyboardShortcut(.defaultAction)
             } else {
-                Button("前往下載") { open(info.notesUrl); close() }
+                Button(t("update.goto")) { open(info.notesUrl); close() }
                     .keyboardShortcut(.defaultAction)
             }
         case .downloading:
-            Button("在背景下載") { close() }.keyboardShortcut(.defaultAction)
+            Button(t("update.background")) { close() }.keyboardShortcut(.defaultAction)
         case .ready:
-            Button("稍後") { updates.later(); close() }
-            Button("立即重新啟動") {
+            Button(t("common.later")) { updates.later(); close() }
+            Button(t("update.restart_now")) {
                 updates.restart()
                 NSApp.terminate(nil)
             }
@@ -274,7 +281,7 @@ private struct UpdatePopover: View {
     }
 
     private func notesLink(_ info: UpdateInfo) -> some View {
-        Button("完整更新說明 ↗") { open(info.notesUrl) }
+        Button(t("update.notes_full")) { open(info.notesUrl) }
             .buttonStyle(.link)
             .font(.caption)
     }

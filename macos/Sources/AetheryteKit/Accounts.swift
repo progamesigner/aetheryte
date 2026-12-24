@@ -211,11 +211,11 @@ public struct SecretFailure: Error, Equatable, Sendable {
     /// The core's kind: "unavailable", "failed" or "invalid".
     public let kind: String
 
-    public var message: String {
+    public var message: Message {
         switch kind {
-        case "unavailable": "找不到鑰匙圈，無法讀取或儲存密碼。"
-        case "seal": "無法用這台 Mac 的金鑰加密儲存的密碼。"
-        default: "無法存取鑰匙圈裡的密碼。"
+        case "unavailable": .key("secrets.missing")
+        case "seal": .key("unlock.encrypt_failed")
+        default: .key("secrets.denied")
         }
     }
 }
@@ -242,11 +242,11 @@ public final class AccountsModel: ObservableObject {
     /// stay unread and what is typed is sent. Picking an account or the setting resets it.
     private var typing: String?
     /// Says why the fields opened without filling in; the login panel shows it once.
-    @Published public var unlockNotice: String?
+    @Published public var unlockNotice: Message?
     /// Posts a host→page message; the login bridge sets it.
     public var send: ([String: Any]) -> Void = { _ in }
     /// The last Keychain or settings failure, for the 帳號 settings to show.
-    @Published public var failure: String?
+    @Published public var failure: Message?
     /// The account menu asked Settings to open on 帳號, adding an account when `adding`.
     @Published public var request: Request?
 
@@ -387,12 +387,12 @@ public final class AccountsModel: ObservableObject {
 
     private func unlockAndFill(_ id: String) async -> Bool {
         guard let unlocker, let account = list.find(id) else { return false }
-        switch await unlocker.unlock(reason: "填入「\(account.label)」儲存的密碼並登入") {
+        switch await unlocker.unlock(reason: t("unlock.reason_login", ["name": account.label])) {
         case .refused: return false
         case .unavailable:
             openFields(
                 of: account,
-                because: "這台 Mac 現在無法確認是你本人，所以沒有填入儲存的密碼和一次性密碼。欄位已經解鎖，請自己輸入後再按啟動遊戲。")
+                because: .key("unlock.unavailable"))
             return false
         case .verified(let owner):
             let saved: Saved
@@ -401,7 +401,7 @@ public final class AccountsModel: ObservableObject {
             case .failure(let failure) where failure.kind == "sealed":
                 openFields(
                     of: account,
-                    because: "儲存的密碼和一次性密碼金鑰解不開，可能是這台 Mac 的金鑰已經失效。欄位已經解鎖，請自己輸入後再按啟動遊戲。要恢復自動填入，請到設定的「帳號」關閉啟動遊戲時的確認，再重新儲存。")
+                    because: .key("unlock.lost"))
                 return false
             case .failure(let failure):
                 self.failure = failure.message
@@ -422,7 +422,7 @@ public final class AccountsModel: ObservableObject {
     }
 
     /// Without a way to read the secrets the account must stay usable: open the fields, fill nothing.
-    private func openFields(of account: Account, because notice: String) {
+    private func openFields(of account: Account, because notice: Message) {
         typing = account.id
         fillPassword()
         unlockNotice = notice
@@ -541,7 +541,7 @@ public final class AccountsModel: ObservableObject {
             guard on != unlockFirst else { return }
             if !on {
                 let sealed = list.here.filter(\.sealed)
-                guard await unseal(sealed, reason: "停止加密儲存的密碼，之後啟動遊戲不再確認") else { return }
+                guard await unseal(sealed, reason: t("unlock.reason_off")) else { return }
             }
             switchUnlocking(on)
             if on { for account in list.here { await sealIfLocked(account.id) } }
@@ -619,8 +619,10 @@ public final class AccountsModel: ObservableObject {
             let secrets = secrets
             guard let value else {
                 if account.sealed {
-                    let other = secret == .password ? "一次性密碼金鑰" : "密碼"
-                    guard await unseal([account], reason: "移除後，以不加密的方式保留「\(account.label)」的\(other)") else { return }
+                    // Lower case for English, where it stands in the middle of a sentence.
+                    let other = t(secret == .password ? "totp.key_label" : "account.password").lowercased()
+                    let reason = t("unlock.reason_keep", ["name": account.label, "other": other])
+                    guard await unseal([account], reason: reason) else { return }
                 }
                 record(await Task.detached { secrets.delete(secret, of: id) }.value, then: mark)
                 return

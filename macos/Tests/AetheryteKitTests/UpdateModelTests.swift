@@ -144,7 +144,9 @@ final class UpdateModelTests: XCTestCase {
         let updates = model(core, replacer)
         await updates.check()
         XCTAssertEqual(updates.stage, .available(release))
-        XCTAssertEqual(release.highlights, ["新功能"])
+        XCTAssertEqual(release.highlights(in: "zh-TW"), ["新功能"])
+        XCTAssertEqual(release.highlights(in: "en"), ["New"])
+        XCTAssertEqual(release.highlights(in: "ja"), ["New"], "a language without notes gets the first")
 
         await updates.download()
         guard case .ready(let info, let newApp) = updates.stage else {

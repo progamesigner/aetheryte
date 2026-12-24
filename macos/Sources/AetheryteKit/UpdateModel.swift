@@ -27,9 +27,8 @@ public struct UpdateInfo: Decodable, Equatable, Sendable {
         self.file = file
     }
 
-    /// The launcher's own language first.
-    public var highlights: [String] {
-        notes["zh-TW"] ?? notes.keys.sorted().first.flatMap { notes[$0] } ?? []
+    public func highlights(in language: String) -> [String] {
+        notes[language] ?? notes.keys.sorted().first.flatMap { notes[$0] } ?? []
     }
 }
 
@@ -70,8 +69,8 @@ public protocol AppReplacer: Sendable {
 }
 
 public struct UpdateRefusal: Error, Equatable, Sendable {
-    public let reason: String
-    public init(_ reason: String) { self.reason = reason }
+    public let reason: Message
+    public init(_ reason: Message) { self.reason = reason }
 }
 
 /// The title bar's update pill and its popover; checks, downloads and installs on quit.
@@ -97,7 +96,7 @@ public final class UpdateModel: ObservableObject {
     @Published public private(set) var stage: Stage = .none
     /// "稍後" folds the pill to an icon until the next launch.
     @Published public var collapsed = false
-    @Published public private(set) var failure: String?
+    @Published public private(set) var failure: Message?
     @Published public private(set) var checking = false
     /// The last check that read a verified manifest; kept across launches.
     @Published public private(set) var lastChecked: Date?
@@ -169,7 +168,7 @@ public final class UpdateModel: ObservableObject {
     public func download() async {
         guard case .available(let info) = stage, mode == .install else { return }
         guard let file = info.file else {
-            failure = "這個版本沒有 macOS 的更新檔。"
+            failure = .key("update.no_file")
             return
         }
         failure = nil
@@ -185,7 +184,7 @@ public final class UpdateModel: ObservableObject {
             }
         }
         guard reply.ok else {
-            fail(info, "下載失敗，請稍後再試。")
+            fail(info, .key("update.download_failed"))
             return
         }
         let replacer = replacer
@@ -204,7 +203,7 @@ public final class UpdateModel: ObservableObject {
         stage = .downloading(info, progress)
     }
 
-    private func fail(_ info: UpdateInfo, _ message: String) {
+    private func fail(_ info: UpdateInfo, _ message: Message) {
         stage = .available(info)
         failure = message
     }
@@ -244,15 +243,15 @@ public struct BundleReplacer: AppReplacer {
         let files = FileManager.default
         try? files.removeItem(at: dir)
         guard Self.run("/usr/bin/ditto", ["-x", "-k", zip.path, dir.path]) == 0 else {
-            return .failure(UpdateRefusal("無法解壓縮更新檔。"))
+            return .failure(UpdateRefusal(.key("update.unpack_failed")))
         }
         let new = dir.appendingPathComponent("Aetheryte.app")
         guard let info = Bundle(url: new)?.infoDictionary,
               info["CFBundleIdentifier"] as? String == bundleID,
               info["CFBundleShortVersionString"] as? String == version
-        else { return .failure(UpdateRefusal("更新檔裡的 app 不是這個版本的 Aetheryte。")) }
+        else { return .failure(UpdateRefusal(.key("update.wrong_app"))) }
         guard Self.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", new.path]) == 0 else {
-            return .failure(UpdateRefusal("更新檔的程式碼簽章驗證失敗。"))
+            return .failure(UpdateRefusal(.key("update.bad_code_sign")))
         }
         return .success(new)
     }

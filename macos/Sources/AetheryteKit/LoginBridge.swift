@@ -7,7 +7,7 @@ public final class LoginBridge {
     public let controller: LaunchController
     /// Posts a host→page message.
     public var send: ([String: Any]) -> Void = { _ in }
-    /// A fresh page said ready: send theme and locale (the bridge sends lock and prefill).
+    /// A fresh page said ready: send the theme (the bridge sends the rest).
     public var onReady: () -> Void = {}
     public var onSize: (Double) -> Void = { _ in }
     public var onOpenURL: (URL) -> Void = { _ in }
@@ -26,7 +26,7 @@ public final class LoginBridge {
         self.controller = controller
         // Ends the page's submitting state; a late answer for the dropped attempt is ignored here.
         controller.onLoginTimeout = { [weak self] in
-            self?.send(["type": "login_result", "ok": false, "message": $0])
+            self?.send(["type": "login_result", "ok": false, "message": $0.shown])
         }
     }
 
@@ -46,6 +46,7 @@ public final class LoginBridge {
             pageReady = true
             pageLocked = nil
             onReady()
+            sendLocale()
             syncLock()
             // A fresh page starts empty: give it the picked account, else the one it last showed.
             let email = accounts?.list.selected?.email ?? controller.accountEmail
@@ -68,8 +69,8 @@ public final class LoginBridge {
         case "submit_error":
             // The page already shows its own error; it is never echoed back.
             guard let attempt = object["attempt"] as? Int else { break }
-            var message = object["message"] as? String
-            if message == nil, object["reason"] as? String == "recaptcha" { message = "安全驗證失敗" }
+            var message = (object["message"] as? String).map(Message.text)
+            if message == nil, object["reason"] as? String == "recaptcha" { message = .key("login.verify_failed") }
             controller.loginEnded(attempt: attempt, message: message)
         case "submit_login":
             // An answer to an older attempt gets no reply: login_result would end the current one.
@@ -85,7 +86,7 @@ public final class LoginBridge {
                 // A reloaded page never asked; it starts clean.
                 guard generation == controller.pageGeneration else { return }
                 var reply: [String: Any] = ["type": "login_result", "ok": result.ok]
-                if let message = result.message { reply["message"] = message }
+                if let message = result.message { reply["message"] = message.shown }
                 send(reply)
             }
         default:
@@ -105,6 +106,14 @@ public final class LoginBridge {
     public func setLocked(_ value: Bool) {
         wantLocked = value
         syncLock()
+    }
+
+    /// The page's language, with the host's error it may show in the new words.
+    public func sendLocale() {
+        guard pageReady else { return }
+        var message: [String: Any] = ["type": "locale", "value": Words.shared.language]
+        if case .failed(let error)? = controller.loginStage { message["error"] = error.shown }
+        send(message)
     }
 
     /// Clears the page, which also unlocks it: the host's record follows, then re-locks if wanted.

@@ -12,19 +12,19 @@ struct SettingsView: View {
     var body: some View {
         TabView(selection: $tab) {
             GeneralSettings()
-                .tabItem { Label("一般", systemImage: "paintpalette") }
+                .tabItem { Label(t("settings.general"), systemImage: "paintpalette") }
                 .tag("general")
             AccountSettings(accounts: accounts, list: accounts.list, email: controller.accountEmail)
-                .tabItem { Label("帳號", systemImage: "person.2") }
+                .tabItem { Label(t("account.title"), systemImage: "person.2") }
                 .tag("accounts")
             GameSettings(controller: controller)
                 .tag("game")
-                .tabItem { Label("遊戲", systemImage: "gamecontroller") }
+                .tabItem { Label(t("game.title"), systemImage: "gamecontroller") }
             RuntimeSettings(controller: controller)
-                .tabItem { Label("相容層", systemImage: "cube.transparent") }
+                .tabItem { Label(t("runtime.title"), systemImage: "cube.transparent") }
                 .tag("runtime")
             AboutSettings(updates: updates)
-                .tabItem { Label("關於", systemImage: "info.circle") }
+                .tabItem { Label(t("app.about"), systemImage: "info.circle") }
                 .tag("about")
         }
         .frame(width: 560)
@@ -46,9 +46,18 @@ private struct GeneralSettings: View {
 
     var body: some View {
         Form {
-            section("一般主題", .general, columns: 3)
-            section("遊戲主題", .game, columns: 4)
-            section("節慶主題", .festival, columns: 5, note: "底色跟隨系統的淺色或深色。")
+            Section {
+                Picker(
+                    t("settings.language"),
+                    selection: Binding(get: { Words.shared.saved }, set: { Words.shared.pick($0) })
+                ) {
+                    Text(t("settings.language_system")).tag("")
+                    ForEach(Words.shared.languages) { Text($0.name).tag($0.tag) }
+                }
+            }
+            section(t("theme.group_general"), .general, columns: 3)
+            section(t("theme.group_game"), .game, columns: 4)
+            section(t("theme.group_festival"), .festival, columns: 5, note: t("theme.festival_note"))
         }
         .formStyle(.grouped)
         .modifier(ThemedForm())
@@ -93,9 +102,10 @@ private struct ThemeCard: View {
                     .frame(height: 34)
                     .clipShape(RoundedRectangle(cornerRadius: 5))
                 }
-                Text(theme.name).font(.callout.weight(.medium))
+                Text(t(theme.name)).font(.callout.weight(.medium))
+                    .multilineTextAlignment(.center)
                 if theme.art == nil {
-                    Text(theme.description).font(.caption).secondaryText()
+                    Text(t(theme.description)).font(.caption).secondaryText()
                         .multilineTextAlignment(.center)
                 }
             }
@@ -107,8 +117,8 @@ private struct ThemeCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(theme.name)
-        .accessibilityHint(theme.description)
+        .accessibilityLabel(t(theme.name))
+        .accessibilityHint(t(theme.description))
         .accessibilityAddTraits(picked ? .isSelected : [])
     }
 }
@@ -134,8 +144,10 @@ private struct AccountSettings: View {
         Form {
             Section {
                 if list.here.isEmpty {
-                    Text("還沒有帳號。新增帳號後，就能在登入區切換，也能儲存密碼。")
-                        .secondaryText()
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(t("account.none"))
+                        Text(t("account.none_about")).font(.caption).secondaryText()
+                    }
                 }
                 // A plain row: inside LabeledContent both buttons act as one, and 移除 ran 編輯.
                 ForEach(list.here) { account in
@@ -143,48 +155,48 @@ private struct AccountSettings: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(account.label)
                             Text(
-                                "\(account.email) · \(account.savedPassword ? "已儲存密碼" : "未儲存密碼")"
-                                    + (account.savedTotp ? " · 一次性密碼存在這台 Mac" : ""))
+                                "\(account.email) · \(t(account.savedPassword ? "account.password_saved" : "account.password_unsaved"))"
+                                    + (account.savedTotp ? t("totp.stored_note") : ""))
                                 .font(.caption)
                                 .secondaryText()
                         }
                         Spacer()
-                        Menu("編輯") {
-                            Button("編輯名稱與電子郵件…") { editing = .name(account) }
-                            Button(account.savedPassword ? "更改密碼…" : "儲存密碼…") { editing = .password(account) }
-                            Button(account.savedTotp ? "更新一次性密碼金鑰…" : "產生一次性密碼…") { editing = .totp(account) }
+                        Menu(t("common.edit")) {
+                            Button(t("account.edit") + "…") { editing = .name(account) }
+                            Button(t(account.savedPassword ? "account.password_change" : "account.password_save") + "…") { editing = .password(account) }
+                            Button(t(account.savedTotp ? "totp.key_update" : "totp.generate") + "…") { editing = .totp(account) }
                         }
                         .fixedSize()
-                        .accessibilityLabel("編輯 \(account.label)")
-                        Button("移除…") { removing = account }
-                            .accessibilityLabel("移除 \(account.label)")
+                        .accessibilityLabel(t("common.edit_named", ["name": account.label]))
+                        Button(t("common.remove_more")) { removing = account }
+                            .accessibilityLabel(t("common.remove_named", ["name": account.label]))
                     }
                 }
             } header: {
                 HStack {
-                    Text("台灣")
+                    Text(t("region.taiwan"))
                     Spacer()
-                    Button("新增帳號…") { editing = .add(email: list.selected == nil ? email : "") }
+                    Button(t("account.add_more")) { editing = .add(email: list.selected == nil ? email : "") }
                 }
             } footer: {
-                Footnote(text: "密碼存在這台 Mac 的鑰匙圈，Aetheryte 的設定裡只有名稱和電子郵件。")
+                Footnote(text: t("account.stored"))
             }
             Section {
                 let method = accounts.unlockMethod
                 Toggle(
                     isOn: Binding(get: { accounts.unlockFirst }, set: { on in apply { await accounts.setUnlockFirst(on) } })
                 ) {
-                    Text(method == .password ? "按啟動遊戲時先輸入 Mac 的密碼確認" : "按啟動遊戲時先用 Touch ID 確認")
+                    Text(method == .password ? t("unlock.switch_password") : t("unlock.switch"))
                     Text(
                         method == nil
-                            ? "這台 Mac 沒有設定登入密碼，無法使用。"
-                            : "用在同時儲存了密碼和一次性密碼的帳號：登入欄位會鎖住，按啟動遊戲並確認是你本人後，自動填入並直接登入。這些帳號的密碼和一次性密碼金鑰會用這台 Mac 的金鑰加密。")
+                            ? t("unlock.not_set")
+                            : t("unlock.about"))
                 }
                 .disabled(method == nil && !accounts.unlockFirst)
             }
             if let failure = accounts.failure {
                 Section {
-                    Label(failure, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                    Label(failure.shown, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
                 }
             }
         }
@@ -211,17 +223,20 @@ private struct AccountSettings: View {
             }
         }
         .confirmationDialog(
-            "移除帳號？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            t("account.remove_title"), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
             presenting: removing
         ) { account in
-            Button("移除", role: .destructive) { Task { await accounts.remove(account.id) } }
+            Button(t("common.remove"), role: .destructive) { Task { await accounts.remove(account.id) } }
         } message: { account in
-            Text("「\(account.label)」和它儲存的\(account.savedTotp ? "密碼、一次性密碼金鑰" : "密碼")都會從這台 Mac 移除。")
+            Text(
+                t(
+                    account.savedTotp ? "account.remove_password_totp" : "account.remove_password",
+                    ["name": account.label]))
         }
-        .confirmationDialog("解不開儲存的密碼", isPresented: $accounts.offersForget) {
-            Button("關閉並移除", role: .destructive) { apply { await accounts.forgetSealed() } }
+        .confirmationDialog(t("unlock.forget_title"), isPresented: $accounts.offersForget) {
+            Button(t("unlock.forget_confirm"), role: .destructive) { apply { await accounts.forgetSealed() } }
         } message: {
-            Text("已加密的密碼和一次性密碼金鑰無法還原。可以關閉啟動遊戲時的確認，並移除這些資料，之後再重新儲存。帳號的名稱和電子郵件會保留。")
+            Text(t("unlock.forget"))
         }
         .onAppear { takeAddRequest() }
         .onChange(of: accounts.request) { takeAddRequest() }
@@ -280,7 +295,7 @@ private struct AccountSheet<Fields: View>: View {
                     }
                 }
                 Spacer()
-                Button("取消", role: .cancel) { dismiss() }
+                Button(t("common.cancel"), role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button(confirm) {
                     onConfirm()
@@ -308,23 +323,23 @@ private struct AddAccountSheet: View {
 
     var body: some View {
         AccountSheet(
-            title: "新增帳號", confirm: "新增", ready: email.contains("@") && (!totp || preview(key) != nil),
+            title: t("account.add"), confirm: t("common.add"), ready: email.contains("@") && (!totp || preview(key) != nil),
             onConfirm: { onAdd(name, email, password, totp ? key : nil) }
         ) {
             Form {
-                TextField("名稱（選填）", text: $name)
-                TextField("電子郵件", text: $email)
+                TextField(t("account.name_optional"), text: $name)
+                TextField(t("account.email"), text: $email)
                     .textContentType(.username)
-                SecureField("密碼（選填）", text: $password)
+                SecureField(t("account.password_optional"), text: $password)
                     .textContentType(.password)
             }
-            Footnote(text: "填了密碼就會存在這台 Mac 的鑰匙圈，選這個帳號時自動填入。留空就不儲存。")
+            Footnote(text: t("account.password_hint"))
             // Turning it on asks first; only 開啟 in the risk sheet turns it on.
             Toggle(
-                "讓 Aetheryte 產生一次性密碼",
+                t("totp.enable"),
                 isOn: Binding(get: { totp }, set: { on in if on { askingRisk = true } else { totp = false } }))
-            Footnote(text: "預設關閉。開啟後，密碼和一次性密碼都存在這台 Mac。")
-            if totp { TotpKeyField(title: "金鑰（otpauth:// 連結或 Base32）", key: $key, preview: preview) }
+            Footnote(text: t("totp.off_about"))
+            if totp { TotpKeyField(title: t("totp.key"), key: $key, preview: preview) }
         }
         .sheet(isPresented: $askingRisk) {
             TotpRiskSheet { totp = true }
@@ -345,12 +360,12 @@ private struct NameSheet: View {
 
     var body: some View {
         AccountSheet(
-            title: "編輯名稱與電子郵件", confirm: "儲存", ready: email.contains("@"),
+            title: t("account.edit"), confirm: t("common.save"), ready: email.contains("@"),
             onConfirm: { onSave(name, email) }
         ) {
             Form {
-                TextField("名稱（選填）", text: $name)
-                TextField("電子郵件", text: $email)
+                TextField(t("account.name_optional"), text: $name)
+                TextField(t("account.email"), text: $email)
                     .textContentType(.username)
             }
         }
@@ -365,18 +380,18 @@ private struct PasswordSheet: View {
 
     var body: some View {
         AccountSheet(
-            title: saved ? "更改密碼" : "儲存密碼", confirm: "儲存", ready: !password.isEmpty,
-            remove: saved ? ("移除儲存的密碼", { onSave(nil) }) : nil,
+            title: saved ? t("account.password_change") : t("account.password_save"), confirm: t("common.save"), ready: !password.isEmpty,
+            remove: saved ? (t("account.password_remove"), { onSave(nil) }) : nil,
             onConfirm: { onSave(password) }
         ) {
             Form {
-                SecureField(saved ? "新密碼" : "密碼", text: $password)
+                SecureField(saved ? t("account.password_new") : t("account.password"), text: $password)
                     .textContentType(.password)
             }
             Footnote(
                 text: saved
-                    ? "只更新這台 Mac 儲存的密碼，不會更改遊戲帳號本身的密碼。"
-                    : "密碼存在這台 Mac 的鑰匙圈，選這個帳號時自動填入。")
+                    ? t("account.password_change_about")
+                    : t("account.password_autofill"))
         }
     }
 }
@@ -392,12 +407,12 @@ private struct TotpSheet: View {
     var body: some View {
         if saved || accepted {
             AccountSheet(
-                title: saved ? "更新一次性密碼金鑰" : "產生一次性密碼", confirm: "儲存", ready: preview(key) != nil,
-                remove: saved ? ("移除金鑰", { onSave(nil) }) : nil,
+                title: saved ? t("totp.key_update") : t("totp.generate"), confirm: t("common.save"), ready: preview(key) != nil,
+                remove: saved ? (t("totp.key_remove"), { onSave(nil) }) : nil,
                 onConfirm: { onSave(key) }
             ) {
                 TotpKeyField(
-                    title: saved ? "新金鑰（otpauth:// 連結或 Base32）" : "金鑰（otpauth:// 連結或 Base32）", key: $key,
+                    title: saved ? t("totp.key_new") : t("totp.key"), key: $key,
                     preview: preview)
             }
         } else {
@@ -418,13 +433,13 @@ private struct TotpKeyField: View {
             // Only this line redraws every second, so the key field keeps its focus.
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 HStack(alignment: .firstTextBaseline) {
-                    Text("目前的一次性密碼").font(.caption)
+                    Text(t("login.otp_ready")).font(.caption)
                     Text(preview(key)?.spaced ?? "").font(.title3.monospacedDigit().weight(.semibold))
-                    Text("跟手機上的一樣嗎？").font(.caption).secondaryText()
+                    Text(t("totp.compare")).font(.caption).secondaryText()
                 }
             }
         } else if !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            Text("看不懂這個金鑰。請貼上 otpauth:// 連結或 Base32 金鑰。")
+            Text(t("totp.key_bad"))
                 .font(.caption).foregroundStyle(.red)
         }
     }
@@ -438,14 +453,14 @@ private struct TotpRiskSheet: View {
 
     var body: some View {
         AccountSheet(
-            title: "讓 Aetheryte 產生一次性密碼？", confirm: "開啟", ready: understood, staysOpen: staysOpen,
+            title: t("totp.enable_title"), confirm: t("common.turn_on"), ready: understood, staysOpen: staysOpen,
             onConfirm: onEnable
         ) {
-            Text("一次性密碼原本在你的手機上，是登入的第二道關卡。開啟後，密碼和一次性密碼都會存在這台 Mac。能使用這台 Mac 帳號的人，就能直接登入你的遊戲帳號。")
+            Text(t("totp.risk"))
                 .fixedSize(horizontal: false, vertical: true)
-            Text("只在你自己使用、有登入密碼的 Mac 上開啟。手機上的驗證器請保留，換電腦或重灌時還需要它。")
+            Text(t("totp.risk_advice"))
                 .fixedSize(horizontal: false, vertical: true)
-            Toggle("我了解風險", isOn: $understood)
+            Toggle(t("totp.understood"), isOn: $understood)
                 .toggleStyle(.checkbox)
         }
     }
@@ -455,49 +470,49 @@ private struct GameSettings: View {
     @ObservedObject var controller: LaunchController
     @State private var naming: ProfileNaming?
     @State private var deleting: String?
-    @State private var deleteFailure: String?
+    @State private var deleteFailure: Message?
 
     var body: some View {
         Form {
             Section {
-                LabeledContent("遊戲資料夾") {
-                    FolderField(path: controller.gameDir, placeholder: "尚未選擇") {
-                        pickFolder("選擇包含 game 資料夾的 FINAL FANTASY XIV 目錄") { controller.gameDir = $0 }
+                LabeledContent(t("game.folder")) {
+                    FolderField(path: controller.gameDir, placeholder: t("common.none_chosen")) {
+                        pickFolder(t("game.folder_pick")) { controller.gameDir = $0 }
                     }
                 }
                 LabeledContent {
                     HStack {
                         FolderField(path: controller.defaultUserFolder.path, placeholder: "") {
-                            pickFolder("選擇沒有選設定檔時存放遊戲設定的資料夾") { controller.defaultUserDir = $0 }
+                            pickFolder(t("userdir.pick")) { controller.defaultUserDir = $0 }
                         }
                         if controller.defaultUserFolder != controller.standardUserFolder {
-                            Button("還原預設") { controller.defaultUserDir = "" }
+                            Button(t("common.restore_default")) { controller.defaultUserDir = "" }
                         }
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Text("預設設定檔位置")
-                        InfoButton(text: "沒有選設定檔時，遊戲設定（FFXIV.cfg、角色設定、聊天記錄）存放的位置。")
+                        Text(t("userdir.title"))
+                        InfoButton(text: t("userdir.about"))
                     }
                 }
                 LabeledContent {
                     // Disabled on its own, so the ⓘ in the label still explains the link.
-                    Menu(controller.profile ?? "預設") {
-                        Picker("設定檔", selection: profileSelection) {
-                            Text("預設").tag("")
+                    Menu(controller.profile ?? t("common.default")) {
+                        Picker(t("profile.title"), selection: profileSelection) {
+                            Text(t("common.default")).tag("")
                             ForEach(controller.profiles(), id: \.self) { Text($0).tag($0) }
                         }
                         .pickerStyle(.inline)
                         .labelsHidden()
                         Divider()
-                        Button("新增設定檔…") { naming = .new }
+                        Button(t("profile.new_more")) { naming = .new }
                         if !controller.profiles().isEmpty {
-                            Menu("重新命名") {
+                            Menu(t("common.rename")) {
                                 ForEach(controller.profiles(), id: \.self) { name in
                                     Button("\(name)…") { naming = .rename(name) }
                                 }
                             }
-                            Menu("刪除") {
+                            Menu(t("common.delete")) {
                                 ForEach(controller.profiles(), id: \.self) { name in
                                     Button("\(name)…") { deleting = name }
                                 }
@@ -505,33 +520,33 @@ private struct GameSettings: View {
                         }
                     }
                     .fixedSize()
-                    .accessibilityLabel("設定檔")
-                    .accessibilityValue(controller.profile ?? "預設")
+                    .accessibilityLabel(t("profile.title"))
+                    .accessibilityValue(controller.profile ?? t("common.default"))
                     .disabled(controller.linkProfile != nil)
                 } label: {
                     HStack(spacing: 4) {
-                        Text("設定檔")
+                        Text(t("profile.title"))
                         InfoButton(text: profileInfo)
                     }
                 }
             } header: {
-                Text("遊戲")
+                Text(t("game.title"))
             }
             Section {
                 LabeledContent {
-                    FolderField(path: controller.syncDir, placeholder: "不同步") {
-                        pickFolder("選擇 iCloud Drive、Dropbox 等會在電腦之間同步的資料夾") {
+                    FolderField(path: controller.syncDir, placeholder: t("syncset.off")) {
+                        pickFolder(t("syncset.pick")) {
                             controller.syncDir = $0
                         }
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Text("同步資料夾")
-                        InfoButton(text: "選擇 iCloud Drive、Dropbox 等會在電腦之間同步的資料夾。遊戲啟動前從這裡取回角色設定，結束後上傳；FFXIV.cfg 等本機設定不同步。")
+                        Text(t("sync.folder"))
+                        InfoButton(text: t("syncset.about"))
                     }
                 }
             } header: {
-                Text("角色設定同步")
+                Text(t("syncset.title"))
             } footer: {
                 Footnote(text: syncFooter)
             }
@@ -543,34 +558,34 @@ private struct GameSettings: View {
         .sheet(item: $naming) { naming in
             switch naming {
             case .new:
-                ProfileNameSheet(title: "新增設定檔", action: "建立") { controller.createProfile($0) }
+                ProfileNameSheet(title: t("profile.new"), action: t("common.create")) { controller.createProfile($0) }
             case .rename(let old):
-                ProfileNameSheet(title: "重新命名「\(old)」", action: "重新命名", note: renameNote, name: old) {
+                ProfileNameSheet(title: t("profile.rename_title", ["name": old]), action: t("common.rename"), note: renameNote, name: old) {
                     controller.renameProfile(old, to: $0)
                 }
             }
         }
         .confirmationDialog(
-            "刪除設定檔「\(deleting ?? "")」？",
+            t("profile.delete_title", ["name": deleting ?? ""]),
             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting
         ) { name in
-            Button("刪除", role: .destructive) { deleteFailure = controller.deleteProfile(name) }
+            Button(t("common.delete"), role: .destructive) { deleteFailure = controller.deleteProfile(name) }
         } message: { _ in
             Text(deleteNote)
         }
         .alert(
-            deleteFailure ?? "", isPresented: Binding(get: { deleteFailure != nil }, set: { if !$0 { deleteFailure = nil } })
+            deleteFailure?.shown ?? "", isPresented: Binding(get: { deleteFailure != nil }, set: { if !$0 { deleteFailure = nil } })
         ) {}
     }
 
     private var renameNote: String {
-        let links = "用舊名稱的連結或捷徑也要一起改。"
-        return controller.syncDir.isEmpty ? links : links + "之後會用新名稱同步，其他電腦上的設定檔不會跟著改名。"
+        let links = t("profile.rename_links")
+        return controller.syncDir.isEmpty ? links : sentences(links, t("profile.rename_sync"))
     }
 
     private var deleteNote: String {
-        let local = "這台 Mac 上的按鍵、介面與角色設定、截圖和聊天記錄會移到垃圾桶。"
-        return controller.syncDir.isEmpty ? local : local + "同步資料夾裡的資料會保留，之後新增同名的設定檔就會取回。"
+        let local = t("profile.delete_about")
+        return controller.syncDir.isEmpty ? local : sentences(local, t("profile.delete_sync"))
     }
 
     private var profileSelection: Binding<String> {
@@ -582,15 +597,14 @@ private struct GameSettings: View {
     }
 
     private var profileInfo: String {
-        let about = "每個設定檔有自己的按鍵、介面與角色設定。也可以用 --profile main 或 aetheryte://launch?profile=main 指定，這時以指定的為準。"
+        let about = t("profile.about")
         guard let link = controller.linkProfile else { return about }
-        let name = link.isEmpty ? "預設" : link
-        return "這次啟動由連結指定為「\(name)」，不會變更已儲存的選擇。" + about
+        let name = link.isEmpty ? t("common.default") : link
+        return sentences(t("profile.from_link", ["name": name]), about)
     }
 
     private var syncFooter: String {
-        let what = controller.profile.map { "在電腦之間同步設定檔「\($0)」。" } ?? "在電腦之間同步預設設定。"
-        return controller.syncDir.isEmpty ? "選擇資料夾後，" + what : what
+        controller.profile.map { t("syncset.profile", ["name": $0]) } ?? t("syncset.default")
     }
 }
 
@@ -606,23 +620,23 @@ private struct ProfileNameSheet: View {
     var note: String?
     @State var name = ""
     /// Returns why the name is refused.
-    let apply: (String) -> String?
+    let apply: (String) -> Message?
     @Environment(\.dismiss) private var dismiss
-    @State private var problem: String?
+    @State private var problem: Message?
     @Environment(\.look) private var look
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.headline)
             Form {
-                TextField("名稱", text: $name)
+                TextField(t("common.name"), text: $name)
                     .onChange(of: name) { _, new in
                         if new.count > 32 { name = String(new.prefix(32)) }
                         problem = nil
                     }
                     .onSubmit(submit)
             }
-            Text(problem ?? "英數字、- 或 _，最多 32 字")
+            Text(problem?.shown ?? t("profile.name_rule"))
                 .font(.caption)
                 .foregroundStyle(problem == nil ? look.secondary : .red)
             if let note {
@@ -633,7 +647,7 @@ private struct ProfileNameSheet: View {
             }
             HStack {
                 Spacer()
-                Button("取消", role: .cancel) { dismiss() }
+                Button(t("common.cancel"), role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button(action, action: submit)
                     .keyboardShortcut(.defaultAction)
@@ -658,17 +672,15 @@ private struct RuntimeSettings: View {
             Section {
                 Picker(selection: $controller.arch) {
                     Text("x86_64（Rosetta）").tag(MacArch.x86_64Rosetta)
-                    Text("ARM64EC + FEX（實驗性）").tag(MacArch.arm64Fex)
+                    Text(t("runtime.experimental")).tag(MacArch.arm64Fex)
                 } label: {
                     HStack(spacing: 4) {
-                        Text("Wine 版本")
-                        InfoButton(text: "變更後會重新檢查執行環境，需要時下載對應的 Wine 並重建 Wine Prefix。遊戲執行或更新時無法變更。")
+                        Text(t("runtime.wine_version"))
+                        InfoButton(text: t("runtime.change_about"))
                     }
                 }
             } header: {
-                Text("執行環境")
-            } footer: {
-                Footnote(text: "變更後會重新準備執行環境。")
+                Text(t("runtime.title"))
             }
         }
         .formStyle(.grouped)
@@ -690,9 +702,9 @@ private struct AboutSettings: View {
                     Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 56, height: 56)
                     Text("Aetheryte").font(.title2.bold())
                 }
-                LabeledContent("啟動器版本") { Text(version).textSelection(.enabled) }
+                LabeledContent(t("update.version")) { Text(version).textSelection(.enabled) }
             }
-            Section("更新") {
+            Section(t("news.update")) {
                 // Redrawn each minute so 今天 and 昨天 stay true while the window is open.
                 TimelineView(.everyMinute) { context in
                     let status = UpdateStatus.describe(updates, now: context.date)
@@ -720,7 +732,7 @@ private struct AboutSettings: View {
                             .disabled(!status.actionEnabled)
                         }
                     } label: {
-                        Text("啟動器更新")
+                        Text(t("update.title"))
                     }
                 }
             }
@@ -750,7 +762,7 @@ private struct InfoButton: View {
         }
         .buttonStyle(.borderless)
         .help(text)
-        .accessibilityLabel("說明")
+        .accessibilityLabel(t("common.help"))
         .popover(isPresented: $shown, arrowEdge: .bottom) {
             Text(text)
                 .font(.callout)
@@ -774,7 +786,7 @@ private struct FolderField: View {
                 .truncationMode(.middle)
                 .foregroundStyle(path.isEmpty ? AnyShapeStyle(look.secondary) : AnyShapeStyle(.primary))
                 .help(path)
-            Button("選擇…", action: choose)
+            Button(t("common.choose"), action: choose)
         }
     }
 }

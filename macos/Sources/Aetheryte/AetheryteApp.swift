@@ -32,6 +32,7 @@ struct AetheryteApp: App {
         let dataDir = support.appendingPathComponent("Aetheryte")
         let defaults = UserDefaults.standard
         RegionSettings.moveLegacy(defaults)
+        Words.shared.start(defaults: defaults)
         let region = RegionSettings(root: defaults, region: RegionSettings.taiwan)
         guard let layout = CoreBridge.regionLayout(home: home.appendingPathComponent(".aetheryte"), data: dataDir)
         else { fatalError("the core did not place the region folders") }
@@ -51,7 +52,7 @@ struct AetheryteApp: App {
         AppDelegate.showLauncher = { session.show() }
         controller.onAttention = { message in
             session.show()
-            Notifier.post(message)
+            Notifier.post(message.shown)
         }
         controller.start(arguments: Array(CommandLine.arguments.dropFirst()))
         _controller = StateObject(wrappedValue: controller)
@@ -124,16 +125,7 @@ struct AetheryteApp: App {
 
         // Always inserted: SwiftUI saved an item it removed at launch as hidden by the user.
         MenuBarExtra {
-            let menu = StatusMenuModel(
-                gameSession: controller.gameSessionActive, syncing: controller.phase == .syncing,
-                windowShown: !session.hidden)
-            if let status = menu.status {
-                Text(status)
-            }
-            Button(menu.toggle) { session.hidden ? session.show() : session.hide() }
-            Divider()
-            Button("結束 Aetheryte") { NSApp.terminate(nil) }
-                .keyboardShortcut("q")
+            StatusMenu(controller: controller, session: session)
         } label: {
             if let crystal = Self.menuBarIcon {
                 Image(nsImage: crystal).accessibilityLabel("Aetheryte")
@@ -141,6 +133,25 @@ struct AetheryteApp: App {
                 Label("Aetheryte", systemImage: "gamecontroller")
             }
         }
+    }
+}
+
+/// A view of its own, so that it follows a change of language.
+private struct StatusMenu: View {
+    @ObservedObject var controller: LaunchController
+    @ObservedObject var session: SessionWindow
+
+    var body: some View {
+        let menu = StatusMenuModel(
+            gameSession: controller.gameSessionActive, syncing: controller.phase == .syncing,
+            windowShown: !session.hidden)
+        if let status = menu.status {
+            Text(status)
+        }
+        Button(menu.toggle) { session.hidden ? session.show() : session.hide() }
+        Divider()
+        Button(t("app.quit")) { NSApp.terminate(nil) }
+            .keyboardShortcut("q")
     }
 }
 
@@ -174,10 +185,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard Self.gameSessionActive() else { return .terminateNow }
         let alert = NSAlert()
-        alert.messageText = "遊戲仍在執行，要結束 Aetheryte 嗎？"
-        alert.informativeText = "結束後不會同步這次的設定。"
-        alert.addButton(withTitle: "結束")
-        alert.addButton(withTitle: "取消")
+        alert.messageText = t("app.quit_running")
+        alert.addButton(withTitle: t("app.quit_short"))
+        alert.addButton(withTitle: t("common.cancel"))
         NSApp.activate()
         return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
     }

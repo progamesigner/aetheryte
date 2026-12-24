@@ -259,7 +259,7 @@ final class AccountsTests: XCTestCase {
         await model.setTotpKey(id, "GOOD")
         XCTAssertEqual(model.list.find(id)?.savedPassword, false)
         XCTAssertEqual(model.list.find(id)?.savedTotp, false)
-        XCTAssertEqual(model.failure, "找不到鑰匙圈，無法讀取或儲存密碼。")
+        XCTAssertEqual(model.failure, .key("secrets.missing"))
     }
 
     func testRemovingAnAccountRemovesItsSecrets() async throws {

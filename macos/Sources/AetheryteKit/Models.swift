@@ -93,7 +93,7 @@ public struct LoginSession: Decodable, Equatable, Sendable {
 
 public struct LoginResponse: Decodable, Sendable {
     public let ok: Bool
-    public let error: String?
+    public let error: Message?
     public let session: LoginSession?
 }
 
@@ -206,13 +206,13 @@ public struct InstallOffer: Equatable, Sendable {
 
 public struct PatchCheckResult: Decodable, Sendable {
     public let ok: Bool
-    public let error: String?
+    public let error: Message?
     public let result: PatchCheck?
 }
 
 public struct CallResult: Decodable, Sendable {
     public let ok: Bool
-    public let error: String?
+    public let error: Message?
     public let status: WineStatus?
     public let exitCode: Int32?
 }
@@ -274,7 +274,7 @@ public enum SyncOutcome: Decodable, Equatable, Sendable {
 
 public struct SyncResult: Decodable, Sendable {
     public let ok: Bool
-    public let error: String?
+    public let error: Message?
     public let result: SyncOutcome?
 }
 
@@ -321,7 +321,7 @@ public struct RegionLinks: Decodable, Equatable, Sendable {
 /// The `{"ok":…,"result":…,"error":…}` reply of the feed calls.
 public struct FeedResult<T: Decodable & Sendable>: Decodable, Sendable {
     public let ok: Bool
-    public let error: String?
+    public let error: Message?
     public let result: T?
 }
 

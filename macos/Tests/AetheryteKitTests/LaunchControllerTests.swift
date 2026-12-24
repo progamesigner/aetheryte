@@ -183,23 +183,6 @@ final class FakeCore: CoreAPI, @unchecked Sendable {
 
 private let conflictReply = #"{"ok":true,"result":{"outcome":"conflict","files":[{"path":"FFXIV_CHR01/HOTBAR.DAT","base":"a","local":"b","remote":"c"}]}}"#
 
-extension CallResult {
-    init(ok: Bool, error: String?, status: WineStatus?, exitCode: Int32?) {
-        var object: [String: Any] = ["ok": ok]
-        object["error"] = error
-        object["exit_code"] = exitCode
-        if let status {
-            object["status"] = [
-                "host": status.host.rawValue, "runtime_ready": status.runtimeReady,
-                "prefix_ready": status.prefixReady, "archive": status.archive,
-                "download_bytes": status.downloadBytes,
-            ]
-        }
-        let data = try! JSONSerialization.data(withJSONObject: object)
-        self = JSON.decode(CallResult.self, from: String(decoding: data, as: UTF8.self))!
-    }
-}
-
 /// Keeps settings in memory so test runs leave no preference files behind.
 final class MemorySettings: SettingsStore {
     private var values: [String: Any] = [:]
@@ -211,7 +194,7 @@ final class MemorySettings: SettingsStore {
 @MainActor
 final class LaunchControllerTests: XCTestCase {
     private var finished = 0
-    private var attention: [String] = []
+    private var attention: [Message] = []
 
     /// The folders tests expect: the profiles folder they choose, the rest under the data folder.
     static func layout(profiles: URL) -> RegionLayout {
@@ -297,7 +280,7 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertTrue(result.ok)
         await waitFor { if case .failed = controller.phase { true } else { false } }
 
-        let message = "遊戲啟動後立即結束（結束代碼 0），請再試一次。"
+        let message = Message.key("login.quick_exit", ["code": "0"])
         XCTAssertEqual(controller.phase, .failed(message))
         XCTAssertEqual(finished, 0, "the launcher must not quit when the game did not run")
         XCTAssertEqual(attention, [message])
@@ -1024,12 +1007,12 @@ final class LaunchControllerTests: XCTestCase {
         let dir = try profilesFolder(["raider"])
         let defaults = MemorySettings()
         let controller = makeController(FakeCore(), gameDir: "/nonexistent", defaults: defaults, profilesDir: dir)
-        XCTAssertEqual(controller.createProfile("主角"), "名稱只能使用英數字、- 或 _")
-        XCTAssertEqual(controller.createProfile("a b"), "名稱只能使用英數字、- 或 _")
-        XCTAssertEqual(controller.createProfile(String(repeating: "a", count: 33)), "名稱只能使用英數字、- 或 _")
-        XCTAssertEqual(controller.createProfile("Raider"), "已經有同名的設定檔")
-        XCTAssertEqual(controller.createProfile("default"), "default 是保留名稱")
-        XCTAssertEqual(controller.createProfile("Default"), "default 是保留名稱")
+        XCTAssertEqual(controller.createProfile("主角"), .key("profile.name_bad"))
+        XCTAssertEqual(controller.createProfile("a b"), .key("profile.name_bad"))
+        XCTAssertEqual(controller.createProfile(String(repeating: "a", count: 33)), .key("profile.name_bad"))
+        XCTAssertEqual(controller.createProfile("Raider"), .key("profile.name_taken"))
+        XCTAssertEqual(controller.createProfile("default"), .key("profile.name_reserved"))
+        XCTAssertEqual(controller.createProfile("Default"), .key("profile.name_reserved"))
         XCTAssertEqual(controller.profiles(), ["raider"], "nothing created for a refused name")
 
         let name = "main-2_b" + String(repeating: "x", count: 24)
@@ -1064,8 +1047,8 @@ final class LaunchControllerTests: XCTestCase {
         defaults.set("main", forKey: "profile")
         let controller = LaunchController(
             core: FakeCore(), defaults: defaults, dataDir: URL(fileURLWithPath: "/tmp/aetheryte-data"), layout: layout)
-        XCTAssertEqual(controller.renameProfile("main", to: "ALT"), "已經有同名的設定檔")
-        XCTAssertEqual(controller.renameProfile("main", to: "Default"), "default 是保留名稱")
+        XCTAssertEqual(controller.renameProfile("main", to: "ALT"), .key("profile.name_taken"))
+        XCTAssertEqual(controller.renameProfile("main", to: "Default"), .key("profile.name_reserved"))
         XCTAssertEqual(try names(in: layout.syncState), ["alt.json", "main.json", "raider.json"])
 
         XCTAssertNil(controller.renameProfile("main", to: "raider"))
@@ -1483,6 +1466,13 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertEqual(result["ok"] as? Bool, false)
         XCTAssertEqual(result["message"] as? String, "安全驗證逾時，請再試一次")
 
+        Words.shared.pick("en")
+        defer { Words.shared.pick("zh-TW") }
+        bridge.sendLocale()
+        XCTAssertEqual(sent.last?["value"] as? String, "en")
+        XCTAssertEqual(
+            sent.last?["error"] as? String, "The security check timed out. Try again", "the shown error follows")
+
         await bridge.receive(submitMessage(attempt))?.value
         XCTAssertNil(core.lastRun, "a late answer to the timed-out attempt is ignored")
     }
@@ -1501,7 +1491,7 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertFalse(controller.canChangeSettings)
 
         await waitFor { if case .failed = controller.loginStage { true } else { false } }
-        XCTAssertEqual(controller.loginStage, .failed("安全驗證逾時，請再試一次"),
+        XCTAssertEqual(controller.loginStage, .failed(.key("login.verify_timeout")),
                        "a page that never says verifying must not hold the app")
         XCTAssertTrue(controller.canChangeSettings)
         XCTAssertEqual(controller.primaryAction, .launch)
@@ -1510,7 +1500,7 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertEqual(result["message"] as? String, "安全驗證逾時，請再試一次")
 
         bridge.receive(["type": "verifying", "attempt": attempt])
-        XCTAssertEqual(controller.loginStage, .failed("安全驗證逾時，請再試一次"), "late verifying ignored")
+        XCTAssertEqual(controller.loginStage, .failed(.key("login.verify_timeout")), "late verifying ignored")
     }
 
     func testASubmitErrorGetsNoLoginResult() async throws {

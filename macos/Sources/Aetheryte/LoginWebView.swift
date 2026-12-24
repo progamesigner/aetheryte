@@ -17,6 +17,7 @@ struct LoginWebView: NSViewRepresentable {
     let accounts: AccountsModel
     let webRoot: URL
     let theme: LauncherTheme?
+    let language: String
     /// Locks the fields while logging in, playing or preparing.
     let locked: Bool
     /// The attempt id from the last Launch press; each new one sends one `request_submit`.
@@ -43,8 +44,10 @@ struct LoginWebView: NSViewRepresentable {
     func updateNSView(_ view: WKWebView, context: Context) {
         let coordinator = context.coordinator
         let themeChanged = coordinator.parent?.theme != theme
+        let languageChanged = coordinator.parent?.language != language
         coordinator.parent = self
         if themeChanged { coordinator.sendTheme() }
+        if languageChanged { coordinator.sendLocale() }
         coordinator.setLocked(locked)
         if coordinator.submitAttempt != submitAttempt, let submitAttempt {
             coordinator.submitAttempt = submitAttempt
@@ -82,9 +85,7 @@ struct LoginWebView: NSViewRepresentable {
             bridge.accounts = accounts
             bridge.send = { [weak self] in self?.send($0) }
             bridge.onReady = { [weak self] in
-                guard let self else { return }
-                sendTheme()
-                send(["type": "locale", "value": "zh-TW"])
+                self?.sendTheme()
             }
             bridge.onSize = { [weak self] in self?.parent?.height = ceil($0) }
             bridge.onOpenURL = { NSWorkspace.shared.open($0) }
@@ -93,6 +94,8 @@ struct LoginWebView: NSViewRepresentable {
                 self?.bridge.reset()
             }
         }
+
+        func sendLocale() { bridge.sendLocale() }
 
         func setLocked(_ value: Bool) { bridge.setLocked(value) }
 
