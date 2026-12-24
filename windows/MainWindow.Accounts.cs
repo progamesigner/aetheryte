@@ -296,7 +296,7 @@ public sealed partial class MainWindow
             CloseButtonText = Words.T(forget ? "common.cancel" : "common.ok"),
             DefaultButton = ContentDialogButton.Close,
         };
-        if (await _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask()) != ContentDialogResult.Primary) return;
+        if (await ShowAsync(dialog) != ContentDialogResult.Primary) return;
         await ShowSecretResultAsync(await _secrets.ForgetSealedAsync());
         RenderAccounts();
         RenderUnlock();
@@ -476,8 +476,12 @@ public sealed partial class MainWindow
         };
     }
 
-    private Task<ContentDialogResult?> ShowAsync(ContentDialog dialog) =>
-        _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask());
+    private Task<ContentDialogResult?> ShowAsync(ContentDialog dialog)
+    {
+        // A dialog is outside RootGrid; without this Japanese is drawn in the Chinese font.
+        dialog.Language = Words.Language;
+        return _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask());
+    }
 
     /// <summary>The key field, with the code it gives now to compare with the phone's.</summary>
     private sealed class TotpKeyField
@@ -559,7 +563,7 @@ public sealed partial class MainWindow
             IsPrimaryButtonEnabled = false,
         };
         understood.Click += (_, _) => dialog.IsPrimaryButtonEnabled = understood.IsChecked == true;
-        return await _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask()) == ContentDialogResult.Primary;
+        return await ShowAsync(dialog) == ContentDialogResult.Primary;
     }
 
     private async Task RemoveAccountAsync(string id)
@@ -576,7 +580,7 @@ public sealed partial class MainWindow
             CloseButtonText = Words.T("common.cancel"),
             DefaultButton = ContentDialogButton.Close,
         };
-        if (await _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask()) != ContentDialogResult.Primary) return;
+        if (await ShowAsync(dialog) != ContentDialogResult.Primary) return;
         if (!_accounts.Remove(id))
         {
             ShowAccountsError("save");

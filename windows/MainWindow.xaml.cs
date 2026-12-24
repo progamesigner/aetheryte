@@ -725,7 +725,7 @@ public sealed partial class MainWindow : Window
                 DefaultButton = ContentDialogButton.Close,
             };
             // A second 結束 while the question is open is ignored.
-            var answer = await _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask());
+            var answer = await ShowAsync(dialog);
             if (answer != ContentDialogResult.Primary) return;
         }
         _quitting = true;
@@ -832,7 +832,7 @@ public sealed partial class MainWindow : Window
             args.Cancel = true;
             text.Text = problem.Shown;
         };
-        await _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask());
+        await ShowAsync(dialog);
     }
 
     /// <summary>Renames the profile <paramref name="old"/>, or adds one when it is null.</summary>
@@ -877,7 +877,7 @@ public sealed partial class MainWindow : Window
             error.Text = problem?.Shown ?? "";
             error.Visibility = problem is null ? Visibility.Collapsed : Visibility.Visible;
         };
-        await _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask());
+        await ShowAsync(dialog);
     }
 
     private async Task<string?> PickFolderAsync()
@@ -914,7 +914,7 @@ public sealed partial class MainWindow : Window
                 Content = missingReason,
                 CloseButtonText = Words.T("common.ok"),
             };
-            await _dialogs.ShowAsync(() => missing.ShowAsync().AsTask());
+            await ShowAsync(missing);
             return;
         }
         try

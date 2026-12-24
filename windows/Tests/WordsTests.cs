@@ -15,7 +15,8 @@ internal static class TestWords
     {
         var ask = JsonNode.Parse(request)!;
         var saved = (string)ask["saved"]!;
-        var tag = saved.Length > 0 ? saved : ((string)ask["system"]!).StartsWith("zh") ? "zh-TW" : "en";
+        var system = ((string)ask["system"]!).Split('-')[0];
+        var tag = saved.Length > 0 ? saved : system switch { "zh" => "zh-TW", "ja" => "ja", _ => "en" };
         var file = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "text", $"{tag}.json")))!.AsObject();
         var texts = new JsonObject();
         foreach (var (key, text) in file)
@@ -30,7 +31,8 @@ internal static class TestWords
                 ["language"] = tag,
                 ["texts"] = texts,
                 ["languages"] = new JsonArray(
-                    new JsonObject { ["tag"] = "zh-TW", ["name"] = "繁體中文" }, new JsonObject { ["tag"] = "en", ["name"] = "English" }),
+                    new JsonObject { ["tag"] = "zh-TW", ["name"] = "繁體中文" }, new JsonObject { ["tag"] = "en", ["name"] = "English" },
+                    new JsonObject { ["tag"] = "ja", ["name"] = "日本語" }),
             },
         }.ToJsonString();
     }
@@ -47,14 +49,15 @@ public sealed class WordsTests : IDisposable
 
     [Theory]
     [InlineData("zh-TW", "zh-TW")]
-    [InlineData("ja-JP", "en")]
+    [InlineData("ja-JP", "ja")]
+    [InlineData("ko-KR", "en")]
     [InlineData("", "en")]
     public void FollowsTheSystemUntilALanguageIsPicked(string system, string language)
     {
         Words.Start(new MemorySettings(), TestWords.Core, system);
         Assert.Equal(language, Words.Language);
         Assert.Equal("", Words.Saved);
-        Assert.Equal(["繁體中文", "English"], Words.Languages.Select(l => l.Name));
+        Assert.Equal(["繁體中文", "English", "日本語"], Words.Languages.Select(l => l.Name));
     }
 
     [Fact]

@@ -202,9 +202,9 @@ fn trim_windows(app: &Path) -> Result {
     Ok(())
 }
 
-/// A folder of only `.mui` resources for a language other than English and Traditional Chinese.
+/// A folder of only `.mui` resources for a language the interface does not have.
 fn unused_language(folder: &str, files: &[String]) -> bool {
-    const KEEP: [&str; 3] = ["en-us", "zh-tw", "zh-hant"];
+    const KEEP: [&str; 4] = ["en-us", "zh-tw", "zh-hant", "ja-jp"];
     !files.is_empty()
         && files.iter().all(|f| f.ends_with(".mui"))
         && !KEEP.contains(&folder.to_ascii_lowercase().as_str())
@@ -636,10 +636,11 @@ mod tests {
             "Microsoft.UI.Xaml.dll.mui",
             "Microsoft.ui.xaml.resources.dll.mui",
         ]);
-        assert!(unused_language("ja-JP", &resources));
+        assert!(unused_language("ko-KR", &resources));
         assert!(unused_language("de-de", &resources));
         assert!(!unused_language("en-us", &resources));
         assert!(!unused_language("zh-TW", &resources));
+        assert!(!unused_language("ja-JP", &resources));
         assert!(!unused_language(
             "Assets",
             &mui(&["aetheryte.ico", "x.mui"])
