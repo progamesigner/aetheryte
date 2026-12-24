@@ -53,6 +53,14 @@ char *aetheryte_worlds_json(const char *request_json);
 char *aetheryte_news_json(const char *request_json);
 /* region links: {"member","store","upgrade","news"}, or a null result for unsupported regions; no network. */
 char *aetheryte_region_links_json(const char *request_json);
+/* themes, the default first: [{"id","group":"general|game|festival","name","description","scheme":"light|dark"|null,
+   "surfaces":{"window","card","field","line","frame","frame_width","text","secondary","ok"}|null,"light":accent|null,
+   "dark":accent|null,"art":{"motif","scene"}|null,"swatch":["#RRGGBB"]}]; accent is {"accent","on_accent","link"}. */
+char *aetheryte_themes_json(void);
+/* A festival's motifs around the main window, the large one first: {"width","height","title_height",
+   "title_taken":[[left,right]],"banner":rect,"news":rect,"login":rect} gives [{"x","y" (the centre),"size",
+   "turn" (degrees),"line","opacity","card_opacity"}]; rect is {"x","y","w","h"}, all in logical pixels. */
+char *aetheryte_theme_spots_json(const char *request_json);
 /* Update check takes {"current"?,"file"?} and replies {"ok":true,"result":null|{"version","notes_url",
    "notes":{"zh-TW":[...]},"file":null|{"urls","size","sha256"}}}; it fails while no signing key is set. */
 char *aetheryte_update_check_json(const char *request_json);

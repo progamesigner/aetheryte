@@ -10,8 +10,10 @@ use aetheryte_core::machine::StateMachine;
 use aetheryte_core::patch::{self, PatchRequest};
 use aetheryte_core::protocol::{ErrorKind, Event, Intent};
 use aetheryte_core::region::Region;
+use aetheryte_core::scatter::{self, Layout};
 use aetheryte_core::secrets::{self, SecretError, SecretKind};
 use aetheryte_core::sync::{self, Side, SyncOutcome, SyncSpec};
+use aetheryte_core::theme;
 use aetheryte_core::totp;
 use aetheryte_core::update::{self, CheckRequest, DownloadRequest};
 use aetheryte_core::wine::{self, WineRequest};
@@ -469,6 +471,26 @@ pub unsafe extern "C" fn aetheryte_region_links_json(request_json: *const c_char
     feed_reply(request_json, |region| Ok(feeds::region_links(region)))
 }
 
+/// Every theme in the order to list them, the default first; no network access.
+#[unsafe(no_mangle)]
+pub extern "C" fn aetheryte_themes_json() -> *mut c_char {
+    into_c_string(json!({ "ok": true, "result": theme::THEMES }).to_string())
+}
+
+/// Where a festival's motifs go in a main window of this layout; no network access.
+///
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aetheryte_theme_spots_json(request_json: *const c_char) -> *mut c_char {
+    let reply = match parse_request::<Layout>(request_json) {
+        Ok(layout) => json!({ "ok": true, "result": scatter::spots(&layout) }),
+        Err(err) => json!({ "ok": false, "error": err }),
+    };
+    into_c_string(reply.to_string())
+}
+
 /// Downloads and applies every pending patch; blocks until done, emitting progress events.
 ///
 /// # Safety
@@ -613,6 +635,46 @@ mod tests {
     fn version_is_the_full_crate_version() {
         let version = unsafe { CStr::from_ptr(aetheryte_version()) };
         assert_eq!(version.to_str().unwrap(), env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn themes_reach_the_apps_with_the_default_first() {
+        let text = unsafe { CStr::from_ptr(aetheryte_themes_json()) };
+        let reply: Value = serde_json::from_str(text.to_str().unwrap()).unwrap();
+        let themes = reply["result"].as_array().unwrap();
+        assert_eq!(reply["ok"], true);
+        assert_eq!(themes[0]["id"], "system");
+        assert_eq!(themes[0]["scheme"], Value::Null);
+        let classic = themes.iter().find(|t| t["id"] == "classic-ff").unwrap();
+        assert_eq!(classic["group"], "game");
+        assert_eq!(classic["scheme"], "dark");
+        assert_eq!(classic["surfaces"]["window"], "#22009C");
+        assert_eq!(classic["dark"]["on_accent"], "#FFFFFF");
+    }
+
+    #[test]
+    fn theme_spots_follow_the_layout() {
+        let request = CString::new(
+            json!({
+                "width": 1200, "height": 860, "title_height": 48, "title_taken": [[0, 90], [920, 1200]],
+                "banner": { "x": 24, "y": 48, "w": 1152, "h": 384 },
+                "news": { "x": 24, "y": 448, "w": 776, "h": 388 },
+                "login": { "x": 816, "y": 448, "w": 360, "h": 388 },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let text = unsafe { CStr::from_ptr(aetheryte_theme_spots_json(request.as_ptr())) };
+        let reply: Value = serde_json::from_str(text.to_str().unwrap()).unwrap();
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["result"].as_array().unwrap().len(), 29);
+        assert_eq!(
+            reply["result"][0],
+            json!({
+                "x": 1132.0, "y": 492.0, "size": 156.0, "turn": 14.0, "line": 2.6,
+                "opacity": 0.4, "card_opacity": 0.4,
+            })
+        );
     }
 
     #[test]
