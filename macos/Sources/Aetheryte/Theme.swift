@@ -1,3 +1,4 @@
+import AetheryteKit
 import AppKit
 import SwiftUI
 
@@ -17,8 +18,8 @@ enum Theme {
     static var cardRadius: CGFloat { glass ? 18 : 12 }
     static var bannerRadius: CGFloat { glass ? 0 : 12 }
 
-    /// The login page's CSS variables, resolved for the given appearance.
-    static func webVars(for appearance: NSAppearance) -> [String: String] {
+    /// The login page's CSS variables, resolved for the given appearance; a theme's colours win.
+    static func webVars(for appearance: NSAppearance, theme: LauncherTheme?) -> [String: String] {
         var vars: [String: String] = [:]
         appearance.performAsCurrentDrawingAppearance {
             vars = [
@@ -38,7 +39,128 @@ enum Theme {
                 "--ae-field-height": glass ? "36px" : "34px",
             ]
         }
+        if let accent = theme?.accent(dark: appearance.isDark) { vars["--ae-focus"] = accent.link }
+        if let surfaces = theme?.surfaces {
+            vars["--ae-text"] = surfaces.text
+            vars["--ae-text-secondary"] = surfaces.secondary
+            vars["--ae-field-bg"] = surfaces.field
+            vars["--ae-field-border"] = surfaces.line
+            vars["--ae-field-border-bottom"] = surfaces.line
+        }
         return vars
+    }
+}
+
+/// The current theme's colours for the views; nil keeps the system's own.
+struct Look: Equatable {
+    var accent: Color = .accentColor
+    var onAccent: Color = .white
+    var link: Color = .accentColor
+    var secondary: Color = .secondary
+    var window: Color?
+    var card: Color?
+    var frame: Color?
+    var frameWidth: CGFloat = 1
+    var ok: NSColor?
+
+    init() {}
+
+    init(_ theme: LauncherTheme?, dark: Bool) {
+        if let colors = theme?.accent(dark: dark) {
+            accent = Color(nsColor: NSColor(css: colors.accent))
+            onAccent = Color(nsColor: NSColor(css: colors.onAccent))
+            link = Color(nsColor: NSColor(css: colors.link))
+        }
+        if let surfaces = theme?.surfaces {
+            window = Color(nsColor: NSColor(css: surfaces.window))
+            card = Color(nsColor: NSColor(css: surfaces.card))
+            frame = Color(nsColor: NSColor(css: surfaces.frame))
+            frameWidth = surfaces.frameWidth
+            secondary = Color(nsColor: NSColor(css: surfaces.secondary))
+            ok = NSColor(css: surfaces.ok)
+        }
+    }
+}
+
+private struct LookKey: EnvironmentKey {
+    static let defaultValue = Look()
+}
+
+extension EnvironmentValues {
+    var look: Look {
+        get { self[LookKey.self] }
+        set { self[LookKey.self] = newValue }
+    }
+}
+
+/// Colours a window's content for the current theme, at once when another is picked.
+struct Themed: ViewModifier {
+    @ObservedObject var themes: ThemeModel
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let theme = themes.current
+        let look = Look(theme, dark: colorScheme == .dark)
+        content
+            .foregroundStyle(theme?.surfaces.map { Color(nsColor: NSColor(css: $0.text)) } ?? .primary)
+            .tint(theme?.accent(dark: colorScheme == .dark) == nil ? nil : look.accent)
+            .environment(\.look, look)
+            .background { look.window?.ignoresSafeArea() }
+    }
+}
+
+/// `.secondary` fades the primary colour inside forms and buttons, too pale on the beige theme.
+private struct SecondaryText: ViewModifier {
+    @Environment(\.look) private var look
+
+    func body(content: Content) -> some View { content.foregroundStyle(look.secondary) }
+}
+
+extension View {
+    func secondaryText() -> some View { modifier(SecondaryText()) }
+}
+
+/// A theme's line drawing, stroked in one colour and scaled to fit.
+struct LineArt: View {
+    let path: String
+    let size: CGSize
+    let color: Color
+
+    var body: some View {
+        if let image = Self.image(path, box: size, pad: 2, scale: 1, line: 1.3) {
+            Image(nsImage: image)
+                .resizable()
+                .renderingMode(.template)
+                .aspectRatio(contentMode: .fit)
+                .foregroundStyle(color)
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// A motif `size` points wide with lines of `line` points, plus room for them around it.
+    @MainActor
+    static func motif(_ path: String, size: Double, line: Double) -> NSImage? {
+        let key = "\(size) \(line) \(path)"
+        if let image = motifs[key] { return image }
+        let image = image(path, box: CGSize(width: 24, height: 24), pad: 2, scale: size / 24, line: line)
+        motifs[key] = image
+        return image
+    }
+
+    /// The core uses a fixed set of sizes, so this stays small.
+    @MainActor private static var motifs: [String: NSImage] = [:]
+
+    /// AppKit reads SVG path data; as a template image it takes the view's colour.
+    static func image(_ path: String, box: CGSize, pad: Double, scale: Double, line: Double) -> NSImage? {
+        let (width, height) = (box.width + 2 * pad, box.height + 2 * pad)
+        let svg = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="\(width * scale)" height="\(height * scale)" \
+            viewBox="\(-pad) \(-pad) \(width) \(height)" fill="none" stroke="black" stroke-width="\(line / scale)" \
+            stroke-linecap="round" stroke-linejoin="round"><path d="\(path)"/></svg>
+            """
+        let image = NSImage(data: Data(svg.utf8))
+        image?.isTemplate = true
+        return image
     }
 }
 
@@ -55,6 +177,11 @@ extension NSColor {
         self.init(
             srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255,
             blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+    }
+
+    /// `#RRGGBB` from the core's catalogue, whose tests check the format.
+    convenience init(css: String) {
+        self.init(hex: UInt32(css.dropFirst(), radix: 16) ?? 0)
     }
 
     /// Resolved against the current drawing appearance.

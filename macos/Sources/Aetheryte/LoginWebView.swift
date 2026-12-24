@@ -16,6 +16,7 @@ struct LoginWebView: NSViewRepresentable {
     let controller: LaunchController
     let accounts: AccountsModel
     let webRoot: URL
+    let theme: LauncherTheme?
     /// Locks the fields while logging in, playing or preparing.
     let locked: Bool
     /// The attempt id from the last Launch press; each new one sends one `request_submit`.
@@ -41,7 +42,9 @@ struct LoginWebView: NSViewRepresentable {
 
     func updateNSView(_ view: WKWebView, context: Context) {
         let coordinator = context.coordinator
+        let themeChanged = coordinator.parent?.theme != theme
         coordinator.parent = self
+        if themeChanged { coordinator.sendTheme() }
         coordinator.setLocked(locked)
         if coordinator.submitAttempt != submitAttempt, let submitAttempt {
             coordinator.submitAttempt = submitAttempt
@@ -119,7 +122,7 @@ struct LoginWebView: NSViewRepresentable {
             let appearance = webView.effectiveAppearance
             send([
                 "type": "theme", "platform": "macos", "scheme": appearance.isDark ? "dark" : "light",
-                "vars": Theme.webVars(for: appearance),
+                "vars": Theme.webVars(for: appearance, theme: parent?.theme),
             ])
         }
 

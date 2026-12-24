@@ -6,6 +6,7 @@ struct MainView: View {
     @ObservedObject var controller: LaunchController
     @ObservedObject var feeds: FeedsModel
     @ObservedObject var updates: UpdateModel
+    @EnvironmentObject private var themes: ThemeModel
     let hideLauncher: () -> Void
     @State private var banner = 0
 
@@ -23,16 +24,24 @@ struct MainView: View {
                 .padding([.horizontal, .top], Theme.glass ? 0 : 20)
                 // Sized before the news: a squeezed height would narrow it below the window width.
                 .layoutPriority(1)
+                .artPart(.banner)
             HStack(alignment: .top, spacing: 16) {
                 NewsView(feeds: feeds)
+                    .artPart(.news)
                 LoginPanel(controller: controller, hideLauncher: hideLauncher)
-                    .frame(width: 360)
+                    .frame(width: LoginPanel.width)
+                    .artPart(.login)
             }
             .padding([.horizontal, .bottom], 20)
         }
+        .backgroundPreferenceValue(ArtFrames.self) { frames in
+            if let art = themes.current?.art { FestivalArt(motif: art.motif, frames: frames) }
+        }
+        .coordinateSpace(.named(ArtFrames.space))
         .modifier(GlassBanner())
         .toolbar {
-            MainToolbar(feeds: feeds, updates: updates, updateBlocker: UpdateBlocker(controller.phase))
+            MainToolbar(
+                feeds: feeds, updates: updates, updateBlocker: UpdateBlocker(controller.phase), themes: themes)
         }
         .task { await feeds.load() }
         .task {
@@ -69,15 +78,33 @@ private struct MainToolbar: ToolbarContent {
     @ObservedObject var updates: UpdateModel
     let updateBlocker: UpdateBlocker?
     @State private var showWorlds = false
+    @ObservedObject var themes: ThemeModel
     @Environment(\.colorScheme) private var colorScheme
 
     /// Only Taiwan works today; the region menu returns when another region does.
     private static let showsRegionMenu = false
+    /// The toolbar lies outside the window's content, so its motifs have places of their own.
+    private static let titleMotifs: [(size: CGFloat, turn: Double)] =
+        [(22, -14), (14, 22), (26, 12), (15, -26), (20, 16)]
 
     var body: some ToolbarContent {
         if Self.showsRegionMenu { regionMenu }
         if #available(macOS 26, *) {
             ToolbarSpacer(.flexible)
+        } else if let art = themes.current?.art {
+            // macOS 26 runs the banner under the toolbar, where line art would be unreadable.
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 34) {
+                    ForEach(Self.titleMotifs, id: \.turn) { motif in
+                        LineArt(
+                            path: art.motif, size: CGSize(width: 24, height: 24),
+                            color: Look(themes.current, dark: colorScheme == .dark).link)
+                            .frame(height: motif.size)
+                            .rotationEffect(.degrees(motif.turn))
+                            .opacity(0.5)
+                    }
+                }
+            }
         }
         // One item, so the three buttons share one backing pill over the banner.
         ToolbarItem(placement: .primaryAction) {
@@ -98,7 +125,9 @@ private struct MainToolbar: ToolbarContent {
                 // A non-template image keeps the status colour inside the toolbar.
                 Image(nsImage: TitleBarGlyph.image(
                     TitleBarGlyph.worldStatus, .fill, size: 16,
-                    color: WorldColors.button(feeds.worldsSummary, dark: Theme.glass || colorScheme == .dark)))
+                    color: WorldColors.button(
+                        feeds.worldsSummary, dark: Theme.glass || colorScheme == .dark,
+                        ok: Theme.glass ? nil : Look(themes.current, dark: colorScheme == .dark).ok)))
             }
             .opacity(feeds.worldsSummary == .unavailable ? 0.45 : 1)
             .modifier(TitleBarButton())
@@ -120,6 +149,7 @@ private struct MainToolbar: ToolbarContent {
                 Image(nsImage: TitleBarGlyph.image(TitleBarGlyph.officialMenu, .stroke, size: 16, color: nil))
             }
             .menuStyle(.borderlessButton)
+            .tint(.primary)
             .modifier(TitleBarButton(width: 44))
             .help("官方網站：會員中心、商城、購買遊戲")
             .accessibilityLabel("官方網站")
@@ -173,6 +203,8 @@ private struct TitleBarButton: ViewModifier {
     func body(content: Content) -> some View {
         content
             .buttonStyle(.borderless)
+            // Not a theme's text colour, which vanishes on the toolbar's dark glass.
+            .foregroundStyle(Color.primary)
             .font(.system(size: 15))
             .frame(width: width, height: 28)
             .contentShape(Rectangle())
@@ -209,11 +241,11 @@ private extension ToolbarContent {
 /// The design canvas palette: only maintenance is red; the button is otherwise a plain glyph.
 private enum WorldColors {
     /// nil keeps the template glyph in the title bar's normal foreground colour.
-    static func button(_ summary: FeedsModel.WorldsSummary, dark: Bool) -> NSColor? {
+    static func button(_ summary: FeedsModel.WorldsSummary, dark: Bool, ok: NSColor?) -> NSColor? {
         switch summary {
         case .maintenance: .systemRed
         case .loading, .unavailable: nil
-        default: NSColor(hex: dark ? 0x6CCB5F : 0x1F7A35)
+        default: ok ?? NSColor(hex: dark ? 0x6CCB5F : 0x1F7A35)
         }
     }
 
@@ -248,13 +280,13 @@ private struct WorldsPopover: View {
                 Spacer()
                 if let updated {
                     TimelineView(.everyMinute) { context in
-                        Text(ago(updated, now: context.date)).font(.caption).foregroundStyle(.secondary)
+                        Text(ago(updated, now: context.date)).font(.caption).secondaryText()
                     }
                 }
             }
             if worlds == nil {
                 Text("目前無法載入伺服器狀態。")
-                    .foregroundStyle(.secondary)
+                    .secondaryText()
                     .frame(maxWidth: .infinity, minHeight: 60)
             }
             VStack(spacing: 0) {
@@ -280,7 +312,7 @@ private struct WorldsPopover: View {
                 Label { Text("不可建立新角色") } icon: { createIcon(false) }
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .secondaryText()
             .frame(maxWidth: .infinity)
             .padding(.top, 4)
         }
@@ -429,6 +461,7 @@ private struct NewsView: View {
     @ObservedObject var feeds: FeedsModel
     @State private var category = "all"
     @Environment(\.openURL) private var openURL
+    @Environment(\.look) private var look
     private static let tags = ["event": "活動", "update": "更新", "maint": "維護", "other": "其他"]
 
     var body: some View {
@@ -447,7 +480,7 @@ private struct NewsView: View {
                 .disabled(feeds.news == nil)
                 Spacer()
                 if let more = URL(string: feeds.links?.news ?? "https://www.ffxiv.com.tw/web/news/") {
-                    Link("更多消息 ↗", destination: more).font(.callout)
+                    Link("更多消息 ↗", destination: more).font(.callout).foregroundStyle(look.link)
                 }
             }
             if let news = feeds.news {
@@ -513,6 +546,7 @@ private struct NewsRow: View {
     let height: CGFloat
     let open: () -> Void
     @State private var hover = false
+    @Environment(\.look) private var look
 
     var body: some View {
         Button(action: open) {
@@ -527,7 +561,7 @@ private struct NewsRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(item.date)
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .secondaryText()
             }
             .padding(.horizontal, 12)
             .frame(height: height)
@@ -543,10 +577,10 @@ private struct NewsRow: View {
 
     private var tagColor: Color {
         switch item.category {
-        case "event": .accentColor
+        case "event": look.link
         case "update": .green
         case "maint": .orange
-        default: .secondary
+        default: look.secondary
         }
     }
 }

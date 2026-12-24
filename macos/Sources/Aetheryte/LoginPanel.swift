@@ -4,8 +4,12 @@ import SwiftUI
 
 /// Account menu, login fields or progress, version line, then Launch and its ⋯ menu.
 struct LoginPanel: View {
+    static let width: CGFloat = 360
     @ObservedObject var controller: LaunchController
     @EnvironmentObject private var accounts: AccountsModel
+    @EnvironmentObject private var themes: ThemeModel
+    @Environment(\.look) private var look
+    @Environment(\.controlActiveState) private var windowState
     let hideLauncher: () -> Void
     @State private var webHeight: CGFloat = 118
     @State private var submitAttempt: Int?
@@ -21,10 +25,15 @@ struct LoginPanel: View {
             } else {
                 form
                 PhaseView(controller: controller)
-                if controller.showsVersionLine {
-                    VersionLine(controller: controller)
+                VStack(spacing: 12) {
+                    if controller.showsVersionLine {
+                        VersionLine(controller: controller)
+                    }
+                    actions
                 }
-                actions
+                .background(alignment: .top) { scene }
+                // Behind the fields, which cover its top in a low window.
+                .zIndex(-1)
             }
         }
         .padding(16)
@@ -42,8 +51,8 @@ struct LoginPanel: View {
         }
         .background(
             RoundedRectangle(cornerRadius: Theme.cardRadius)
-                .fill(Color(nsColor: .quaternarySystemFill))
-                .stroke(Color(nsColor: .separatorColor)))
+                .fill(look.card ?? Color(nsColor: .quaternarySystemFill))
+                .strokeBorder(look.frame ?? Color(nsColor: .separatorColor), lineWidth: look.frameWidth))
     }
 
     /// What VoiceOver hears when the panel changes state; progress values stay on the bar itself.
@@ -73,11 +82,11 @@ struct LoginPanel: View {
     /// The page stays loaded in every phase so the typed email survives; it only collapses.
     @ViewBuilder
     private var form: some View {
-        let visible = controller.phase == .ready || controller.phase == .loggingIn
-            || controller.phase == .gameRunning(pid: nil)
+        let visible = formVisible
         if let webRoot = Bundle.main.resourceURL?.appendingPathComponent("web") {
             LoginWebView(
-                controller: controller, accounts: accounts, webRoot: webRoot, locked: controller.fieldsLocked,
+                controller: controller, accounts: accounts, webRoot: webRoot, theme: themes.current,
+                locked: controller.fieldsLocked,
                 submitAttempt: submitAttempt, height: $webHeight, onSubmitIntent: launch)
                 .frame(height: visible ? webHeight : 0)
                 // The page pads 3 px for the focus ring; this lines its fields up with the panel.
@@ -85,6 +94,28 @@ struct LoginPanel: View {
                 .opacity(visible ? (controller.loginBusy ? 0.55 : 1) : 0)
                 .allowsHitTesting(visible)
                 .accessibilityHidden(!visible)
+        }
+    }
+
+    private var formVisible: Bool {
+        controller.phase == .ready || controller.phase == .loggingIn || controller.phase == .gameRunning(pid: nil)
+    }
+
+    /// A festival's scene from edge to edge of the card, standing on the version line or the button.
+    @ViewBuilder
+    private var scene: some View {
+        let scale = Self.width / 320, height = 92 * scale
+        if formVisible, let art = themes.current?.art,
+            let image = LineArt.image(
+                art.scene, box: CGSize(width: 320, height: 92), pad: 0, scale: scale, line: 1.2) {
+            Image(nsImage: image)
+                .renderingMode(.template)
+                .foregroundStyle(look.link)
+                .opacity(0.34)
+                .frame(width: Self.width, height: height)
+                .offset(y: -height - (controller.showsVersionLine ? 0 : 4))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 
@@ -116,10 +147,17 @@ struct LoginPanel: View {
                 Text(label(action)).fontWeight(.semibold)
             }
             .frame(maxWidth: .infinity)
+            .foregroundStyle(labelColor)
         }
         .disabled(!controller.primaryEnabled)
         .keyboardShortcut(action == .launch ? .defaultAction : nil)
         .modifier(PanelButton(prominent: true))
+    }
+
+    /// macOS drops the accent fill in a background window, where white text would vanish.
+    private var labelColor: Color {
+        guard controller.primaryEnabled else { return look.secondary }
+        return windowState == .inactive ? .primary : look.onAccent
     }
 
     private func label(_ action: LaunchController.PrimaryAction) -> String {
@@ -244,10 +282,10 @@ private struct AccountMenu: View {
                         .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Text("台灣").font(.caption).foregroundStyle(.secondary)
+                    Text("台灣").font(.caption).secondaryText()
                 }
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
+                Image(systemName: "chevron.up.chevron.down").font(.caption).secondaryText()
             }
             .contentShape(Rectangle())
             // One element: otherwise each part of the card becomes its own unnamed menu button.
@@ -350,7 +388,7 @@ private struct ProgressBlock: View {
                     Text(rate)
                 }
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .secondaryText()
             } else {
                 ProgressView().progressViewStyle(.linear)
             }
@@ -406,11 +444,11 @@ private struct RunningView: View {
             if let pid {
                 Text([email, "PID \(String(pid))"].filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .secondaryText()
             }
             Text("遊戲結束後 Aetheryte 會自動關閉")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .secondaryText()
                 .padding(.top, 6)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -440,7 +478,7 @@ private struct VersionLine: View {
             }
         }
         .font(.caption.monospacedDigit())
-        .foregroundStyle(.secondary)
+        .secondaryText()
         .help("啟動器版本在「設定 › 關於」")
     }
 }
@@ -471,7 +509,7 @@ private struct ConflictView: View {
                     ForEach(files, id: \.path) { file in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(file.path).lineLimit(1).truncationMode(.head)
-                            Text(change(file)).font(.caption).foregroundStyle(.secondary)
+                            Text(change(file)).font(.caption).secondaryText()
                             Picker("", selection: binding(file.path)) {
                                 Text("這台電腦").tag(SyncSide?.some(.local))
                                 Text("同步資料夾").tag(SyncSide?.some(.remote))

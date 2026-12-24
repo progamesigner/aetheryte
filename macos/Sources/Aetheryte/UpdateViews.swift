@@ -18,6 +18,7 @@ enum UpdateBlocker: Equatable {
 struct UpdatePill: View {
     @ObservedObject var updates: UpdateModel
     let blocker: UpdateBlocker?
+    @Environment(\.look) private var look
 
     var body: some View {
         if updates.stage != .none {
@@ -50,11 +51,11 @@ struct UpdatePill: View {
         .monospacedDigit()
         .padding(.horizontal, collapsed ? 6 : 9)
         .frame(height: 22)
-        .foregroundStyle(isReady && !collapsed ? Color.white : Color.accentColor)
+        .foregroundStyle(isReady && !collapsed ? look.onAccent : look.link)
         .background(Capsule().fill(background))
         .overlay(alignment: .topTrailing) {
             if collapsed {
-                Circle().fill(Color.accentColor).frame(width: 6, height: 6).offset(x: -1, y: 1)
+                Circle().fill(look.link).frame(width: 6, height: 6).offset(x: -1, y: 1)
             }
         }
         .contentShape(Capsule())
@@ -62,7 +63,7 @@ struct UpdatePill: View {
 
     private var background: Color {
         if collapsed { return .clear }
-        return isReady ? .accentColor : .accentColor.opacity(0.18)
+        return isReady ? look.accent : look.accent.opacity(0.18)
     }
 
     private var text: String {
@@ -109,13 +110,14 @@ private struct UpdateGlyph: View {
 private struct UpdateNotes: View {
     let lines: [String]
     @State private var more = false
+    @Environment(\.look) private var look
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Circle().fill(Color.accentColor).frame(width: 5, height: 5)
+                        Circle().fill(look.link).frame(width: 5, height: 5)
                         Text(line)
                     }
                 }
@@ -149,26 +151,27 @@ private struct UpdatePopover: View {
     let blocker: UpdateBlocker?
     let close: () -> Void
     @Environment(\.openURL) private var openURL
+    @Environment(\.look) private var look
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(Color.accentColor)
+                    .fill(look.accent)
                     .frame(width: 40, height: 40)
                     .overlay {
                         Image(systemName: isReady ? "checkmark" : "arrow.up")
                             .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(look.onAccent)
                     }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.headline)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    Text(subtitle).font(.caption).secondaryText().monospacedDigit()
                 }
             }
             if case .available(let info) = updates.stage, !info.highlights.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("更新內容").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text("更新內容").font(.caption.weight(.semibold)).secondaryText()
                     UpdateNotes(lines: info.highlights)
                     notesLink(info)
                 }
@@ -179,7 +182,7 @@ private struct UpdatePopover: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ProgressView(value: progress.fraction)
                     Text("已下載 \(Self.size(progress.downloaded)) / \(Self.size(progress.total))，可以照常登入、玩遊戲。")
-                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        .font(.caption).secondaryText().monospacedDigit()
                 }
             }
             if let note {
@@ -188,7 +191,7 @@ private struct UpdatePopover: View {
                     Text(note).fixedSize(horizontal: false, vertical: true)
                 }
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .secondaryText()
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.5)))

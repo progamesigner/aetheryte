@@ -9,6 +9,7 @@ struct AetheryteApp: App {
     @StateObject private var feeds: FeedsModel
     @StateObject private var updates: UpdateModel
     @StateObject private var accounts: AccountsModel
+    @StateObject private var themes: ThemeModel
     @StateObject private var session = SessionWindow()
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
@@ -54,6 +55,7 @@ struct AetheryteApp: App {
         }
         controller.start(arguments: Array(CommandLine.arguments.dropFirst()))
         _controller = StateObject(wrappedValue: controller)
+        _themes = StateObject(wrappedValue: ThemeModel(all: CoreBridge.themes, defaults: defaults))
         _feeds = StateObject(wrappedValue: FeedsModel(core: core))
         _updates = StateObject(wrappedValue: updates)
         _accounts = StateObject(wrappedValue: accounts)
@@ -94,7 +96,13 @@ struct AetheryteApp: App {
         Window("Aetheryte", id: "main") {
             MainView(controller: controller, feeds: feeds, updates: updates) { session.hide() }
                 .environmentObject(accounts)
+                .environmentObject(themes)
                 .frame(minWidth: 960, minHeight: 760)
+                .modifier(Themed(themes: themes))
+                // The whole app, so menus, alerts and Settings match; nil follows the system.
+                .onChange(of: themes.current?.scheme, initial: true) { _, scheme in
+                    NSApp.appearance = scheme.flatMap { NSAppearance(named: $0 == .dark ? .darkAqua : .aqua) }
+                }
                 .background(WindowReader { window in
                     session.window = window
                     if let window { session.place(window) }
@@ -110,6 +118,8 @@ struct AetheryteApp: App {
         Settings {
             SettingsView(controller: controller, updates: updates)
                 .environmentObject(accounts)
+                .environmentObject(themes)
+                .modifier(Themed(themes: themes))
         }
 
         // Always inserted: SwiftUI saved an item it removed at launch as hidden by the user.

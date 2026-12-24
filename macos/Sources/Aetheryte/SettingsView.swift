@@ -7,10 +7,13 @@ struct SettingsView: View {
     @ObservedObject var controller: LaunchController
     let updates: UpdateModel
     @EnvironmentObject private var accounts: AccountsModel
-    @State private var tab = "game"
+    @State private var tab = "general"
 
     var body: some View {
         TabView(selection: $tab) {
+            GeneralSettings()
+                .tabItem { Label("一般", systemImage: "paintpalette") }
+                .tag("general")
             AccountSettings(accounts: accounts, list: accounts.list, email: controller.accountEmail)
                 .tabItem { Label("帳號", systemImage: "person.2") }
                 .tag("accounts")
@@ -37,6 +40,88 @@ struct SettingsView: View {
     }
 }
 
+/// Every theme as a card; a pick recolours the whole launcher at once.
+private struct GeneralSettings: View {
+    @EnvironmentObject private var themes: ThemeModel
+
+    var body: some View {
+        Form {
+            section("一般主題", .general, columns: 3)
+            section("遊戲主題", .game, columns: 4)
+            section("節慶主題", .festival, columns: 5, note: "底色跟隨系統的淺色或深色。")
+        }
+        .formStyle(.grouped)
+        .modifier(ThemedForm())
+    }
+
+    private func section(
+        _ title: String, _ group: LauncherTheme.Group, columns: Int, note: String? = nil
+    ) -> some View {
+        Section {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
+                ForEach(themes.all.filter { $0.group == group }) { theme in
+                    ThemeCard(theme: theme, picked: theme.id == themes.current?.id) { themes.pick(theme.id) }
+                }
+            }
+        } header: {
+            Text(title)
+        } footer: {
+            if let note { Footnote(text: note) }
+        }
+    }
+}
+
+private struct ThemeCard: View {
+    let theme: LauncherTheme
+    let picked: Bool
+    let pick: () -> Void
+    @Environment(\.look) private var look
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Button(action: pick) {
+            VStack(spacing: 6) {
+                if let art = theme.art, let accent = theme.accent(dark: colorScheme == .dark) {
+                    LineArt(
+                        path: art.motif, size: CGSize(width: 24, height: 24),
+                        color: Color(nsColor: NSColor(css: accent.link)))
+                        .frame(height: 34)
+                } else {
+                    HStack(spacing: 0) {
+                        ForEach(theme.swatch, id: \.self) { Color(nsColor: NSColor(css: $0)) }
+                    }
+                    .frame(height: 34)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                }
+                Text(theme.name).font(.callout.weight(.medium))
+                if theme.art == nil {
+                    Text(theme.description).font(.caption).secondaryText()
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(picked ? look.link : Color.primary.opacity(0.2), lineWidth: picked ? 2 : 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(theme.name)
+        .accessibilityHint(theme.description)
+        .accessibilityAddTraits(picked ? .isSelected : [])
+    }
+}
+
+/// A grouped form paints its own background over the theme's; themes with surfaces hide it.
+private struct ThemedForm: ViewModifier {
+    @Environment(\.look) private var look
+
+    func body(content: Content) -> some View {
+        content.scrollContentBackground(look.window == nil ? .automatic : .hidden)
+    }
+}
+
 private struct AccountSettings: View {
     @ObservedObject var accounts: AccountsModel
     @ObservedObject var list: AccountList
@@ -50,7 +135,7 @@ private struct AccountSettings: View {
             Section {
                 if list.here.isEmpty {
                     Text("還沒有帳號。新增帳號後，就能在登入區切換，也能儲存密碼。")
-                        .foregroundStyle(.secondary)
+                        .secondaryText()
                 }
                 // A plain row: inside LabeledContent both buttons act as one, and 移除 ran 編輯.
                 ForEach(list.here) { account in
@@ -61,7 +146,7 @@ private struct AccountSettings: View {
                                 "\(account.email) · \(account.savedPassword ? "已儲存密碼" : "未儲存密碼")"
                                     + (account.savedTotp ? " · 一次性密碼存在這台 Mac" : ""))
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .secondaryText()
                         }
                         Spacer()
                         Menu("編輯") {
@@ -104,6 +189,7 @@ private struct AccountSettings: View {
             }
         }
         .formStyle(.grouped)
+        .modifier(ThemedForm())
         .sheet(item: $editing) { task in
             switch task {
             case .add(let email):
@@ -334,7 +420,7 @@ private struct TotpKeyField: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text("目前的一次性密碼").font(.caption)
                     Text(preview(key)?.spaced ?? "").font(.title3.monospacedDigit().weight(.semibold))
-                    Text("跟手機上的一樣嗎？").font(.caption).foregroundStyle(.secondary)
+                    Text("跟手機上的一樣嗎？").font(.caption).secondaryText()
                 }
             }
         } else if !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -451,6 +537,7 @@ private struct GameSettings: View {
             }
         }
         .formStyle(.grouped)
+        .modifier(ThemedForm())
         .disabled(!controller.canChangeSettings)
         .fixedSize(horizontal: false, vertical: true)
         .sheet(item: $naming) { naming in
@@ -522,6 +609,7 @@ private struct ProfileNameSheet: View {
     let apply: (String) -> String?
     @Environment(\.dismiss) private var dismiss
     @State private var problem: String?
+    @Environment(\.look) private var look
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -536,11 +624,11 @@ private struct ProfileNameSheet: View {
             }
             Text(problem ?? "英數字、- 或 _，最多 32 字")
                 .font(.caption)
-                .foregroundStyle(problem == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+                .foregroundStyle(problem == nil ? look.secondary : .red)
             if let note {
                 Text(note)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .secondaryText()
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
@@ -584,6 +672,7 @@ private struct RuntimeSettings: View {
             }
         }
         .formStyle(.grouped)
+        .modifier(ThemedForm())
         .disabled(!controller.canChangeSettings)
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -612,7 +701,7 @@ private struct AboutSettings: View {
                             VStack(alignment: .trailing, spacing: 2) {
                                 Text(status.line)
                                 if let detail = status.detail {
-                                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                                    Text(detail).font(.caption).secondaryText()
                                 }
                             }
                             Button {
@@ -637,6 +726,7 @@ private struct AboutSettings: View {
             }
         }
         .formStyle(.grouped)
+        .modifier(ThemedForm())
         .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -645,7 +735,7 @@ private struct Footnote: View {
     let text: String
 
     var body: some View {
-        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(.caption).secondaryText().fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -656,7 +746,7 @@ private struct InfoButton: View {
 
     var body: some View {
         Button { shown.toggle() } label: {
-            Image(systemName: "info.circle").foregroundStyle(.secondary)
+            Image(systemName: "info.circle").secondaryText()
         }
         .buttonStyle(.borderless)
         .help(text)
@@ -675,13 +765,14 @@ private struct FolderField: View {
     let path: String
     let placeholder: String
     let choose: () -> Void
+    @Environment(\.look) private var look
 
     var body: some View {
         HStack {
             Text(path.isEmpty ? placeholder : path)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .foregroundStyle(path.isEmpty ? .secondary : .primary)
+                .foregroundStyle(path.isEmpty ? AnyShapeStyle(look.secondary) : AnyShapeStyle(.primary))
                 .help(path)
             Button("選擇…", action: choose)
         }

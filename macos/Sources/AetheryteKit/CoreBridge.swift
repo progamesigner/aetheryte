@@ -10,6 +10,13 @@ public final class CoreBridge: CoreAPI, @unchecked Sendable {
     /// The full version, prerelease included, from the core this app was built with.
     public static let version = String(cString: aetheryte_version())
 
+    /// Every theme, the one that follows the system first.
+    public static let themes = LauncherTheme.decode(take(aetheryte_themes_json()))
+
+    public static func themeSpots(_ layout: ThemeLayout) -> [ThemeSpot] {
+        ThemeSpot.decode(take(aetheryte_theme_spots_json(JSON.encode(layout))))
+    }
+
     private let handle: OpaquePointer
 
     public init() throws {
