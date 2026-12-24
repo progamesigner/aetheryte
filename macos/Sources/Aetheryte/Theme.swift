@@ -93,7 +93,7 @@ extension EnvironmentValues {
     }
 }
 
-/// Colours a window's content for the current theme, at once when another is picked.
+/// Colours and typesets a window's content, at once when another theme or language is picked.
 struct Themed: ViewModifier {
     @ObservedObject var themes: ThemeModel
     @Environment(\.colorScheme) private var colorScheme
@@ -105,6 +105,8 @@ struct Themed: ViewModifier {
             .foregroundStyle(theme?.surfaces.map { Color(nsColor: NSColor(css: $0.text)) } ?? .primary)
             .tint(theme?.accent(dark: colorScheme == .dark) == nil ? nil : look.accent)
             .environment(\.look, look)
+            // Chinese and Japanese draw many shared characters differently.
+            .typesettingLanguage(Locale.Language(identifier: Words.shared.language))
             .background { look.window?.ignoresSafeArea() }
     }
 }

@@ -8,7 +8,7 @@ final class WordsTests: XCTestCase {
     override func tearDown() async throws { await MainActor.run { Words.shared.pick("zh-TW") } }
 
     func testFollowsTheSystemUntilALanguageIsPicked() {
-        for (system, language) in [("zh-Hant-TW", "zh-TW"), ("zh-Hans-CN", "zh-TW"), ("ja-JP", "en"), ("", "en")] {
+        for (system, language) in [("zh-Hant-TW", "zh-TW"), ("zh-Hans-CN", "zh-TW"), ("ja-JP", "ja"), ("ko-KR", "en"), ("", "en")] {
             let words = Words(system: { system })
             words.start(defaults: MemorySettings())
             XCTAssertEqual(words.language, language, system)
