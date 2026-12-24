@@ -104,7 +104,9 @@ Tests in `core/` and `xtask/` fail when a language lacks a key or a value, when 
 that does not exist or has Chinese of its own, and when nothing uses a text.
 
 To add a language, add its file and its entry in `core/src/text.rs`, and its words in
-`web/src/strings.ts`. The apps list the languages the core knows.
+`web/src/strings.ts`. The apps list the languages the core knows. Also add it to
+`CFBundleLocalizations` in `macos/Info.plist`, to `[Languages]` in
+`windows/installer/Aetheryte.iss`, and to the resource folders that `xtask` keeps.
 
 ## Working on the login page
 

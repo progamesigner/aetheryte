@@ -8,7 +8,8 @@ the Wine or Proton build the game runs on. It can remember several accounts in t
 keychain and carry your character settings between computers through a folder you choose.
 
 Today it works with the Taiwan (Traditional Chinese) version of the game only. Its interface is in
-Traditional Chinese or English and follows your system until you [pick one](docs/languages.md).
+Traditional Chinese, English or Japanese and follows your system until you
+[pick one](docs/languages.md).
 This page gives the Chinese label of each button and its meaning.
 
 ## Install
@@ -91,8 +92,8 @@ itself. If something fails, it comes back and says why.
   the game exits.
 - **News and world status.** The home page shows the official news and banners, and the title
   bar has the status of each world.
-- **Languages.** In the settings under 一般 (General) you can switch between Traditional Chinese
-  and English. It applies at once.
+- **Languages.** In the settings under 一般 (General) you can switch between Traditional Chinese,
+  English and Japanese. It applies at once.
 - **Themes.** In the settings under 一般 you can pick a light or dark look, the colours of the
   game's own interface themes, or one of nine in-game festivals. The default follows your system.
 - **Launcher updates.** A pill in the title bar tells you about a new release. On macOS and with
