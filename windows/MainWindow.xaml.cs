@@ -26,7 +26,6 @@ public sealed partial class MainWindow : Window
     /// <summary>What the main button does; its label comes from the phase (see the Flow artboard).</summary>
     private enum MainAction { None, Install, Launch, Hide, Apply, Retry }
 
-    private const string ThemeKey = "theme";
     private static readonly string AppDataDir = AppPaths.Current.Data;
 
     private string[] _launchArgs;
@@ -46,7 +45,6 @@ public sealed partial class MainWindow : Window
     private LaunchPhase _renderedPhase = LaunchPhase.Idle;
     private bool? _pageLocked;
     private bool _initialized;
-    private bool _loadingTheme;
     private MainAction _action;
     private readonly PageGate _page;
     /// <summary>The page reported submit_login; the status line moves on from 安全驗證.</summary>
@@ -77,6 +75,10 @@ public sealed partial class MainWindow : Window
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
         AppTitleBar.SizeChanged += (_, _) => AlignTitleBarActions();
         TitleBarActions.SizeChanged += (_, _) => AlignTitleBarActions();
+        foreach (var part in new FrameworkElement[] { TitleBarActions, BannerArea, NewsSide, LoginCard })
+        {
+            part.SizeChanged += (_, _) => QueueSpots();
+        }
         // XamlRoot exists only once loaded; RightInset is in physical pixels, so DPI changes move it.
         RootGrid.Loaded += (_, _) => RootGrid.XamlRoot.Changed += (_, _) => AlignTitleBarActions();
         SizeWindow();
@@ -129,10 +131,7 @@ public sealed partial class MainWindow : Window
         RootGrid.ActualThemeChanged += (_, _) => ApplyThemeChrome();
         // Also fires when High Contrast turns on or off, which changes the login card colour.
         _uiSettings.ColorValuesChanged += (_, _) => DispatcherQueue.TryEnqueue(ApplyThemeChrome);
-        // Before the first frame, so a saved theme does not flash the system one.
-        _loadingTheme = true;
-        ThemeBox.SelectedIndex = _settings.GetString(ThemeKey) switch { "light" => 1, "dark" => 2, _ => 0 };
-        _loadingTheme = false;
+        LoadTheme();
         GameDirBox.Text = _controller.GameDir;
         _tray = new TrayIcon(
             WindowNative.GetWindowHandle(this),
@@ -390,6 +389,7 @@ public sealed partial class MainWindow : Window
         {
             candidate.Visibility = candidate == panel ? Visibility.Visible : Visibility.Collapsed;
         }
+        PlaceScene();
     }
 
     private void SetStatusLine(string? text)
@@ -416,6 +416,7 @@ public sealed partial class MainWindow : Window
             c.Phase, c.GameSessionActive, c.LaunchingGame, _signingIn, _page.Ready, c.GameVersion, c.PatchTarget);
         SetLiveText(VersionText, text ?? "");
         VersionText.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
+        PlaceScene();
     }
 
     private string _actionLabel = "";
@@ -904,6 +905,7 @@ public sealed partial class MainWindow : Window
         if (SettingsView.Visibility == settingsVisibility) return;
         var mainVisibility = show ? Visibility.Collapsed : Visibility.Visible;
         MainView.Visibility = mainVisibility;
+        WindowArt.Visibility = mainVisibility;
         SettingsView.Visibility = settingsVisibility;
         // RegionButton stays hidden until other regions are supported.
         TitleBarActions.Visibility = mainVisibility;
@@ -931,19 +933,6 @@ public sealed partial class MainWindow : Window
         if (tag == "accounts") RenderUnlock();
     }
 
-    private void ThemeBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        var theme = ThemeBox.SelectedIndex switch { 1 => "light", 2 => "dark", _ => "system" };
-        RootGrid.RequestedTheme = theme switch
-        {
-            "light" => ElementTheme.Light,
-            "dark" => ElementTheme.Dark,
-            _ => ElementTheme.Default,
-        };
-        ApplyThemeChrome();
-        if (!_loadingTheme) _settings.SetString(ThemeKey, theme);
-    }
-
     /// <summary>Puts our title bar buttons 8 DIP left of the caption buttons, at any DPI.</summary>
     private void AlignTitleBarActions()
     {
@@ -957,6 +946,7 @@ public sealed partial class MainWindow : Window
         if (Math.Abs(wanted - margin.Right) >= 0.5)
         {
             TitleBarActions.Margin = new Thickness(margin.Left, margin.Top, wanted, margin.Bottom);
+            QueueSpots();
         }
     }
 
@@ -964,8 +954,13 @@ public sealed partial class MainWindow : Window
     private void ApplyThemeChrome()
     {
         var dark = RootGrid.ActualTheme == ElementTheme.Dark;
+        RecolorBrushes();
+        RecolorSamples(dark);
+        // Solid for the game's themes, over Mica; nothing for the rest and in High Contrast.
+        RootGrid.Background = Surfaces is { } surfaces ? new SolidColorBrush(Parse(surfaces.Window)) : null;
         var card = LoginCardColor(dark);
         LoginCard.Background = new SolidColorBrush(card);
+        LoginCard.BorderThickness = new Thickness(Surfaces?.FrameWidth ?? 1);
         LoginWebView.DefaultBackgroundColor = card;
         _ = SetPageBackgroundScriptAsync();
         var bar = AppWindow.TitleBar;
@@ -984,7 +979,11 @@ public sealed partial class MainWindow : Window
     /// <summary>Card fills over Mica, or High Contrast's window colour; shared with the page.</summary>
     private global::Windows.UI.Color LoginCardColor(bool dark) => _accessibility.HighContrast
         ? _uiSettings.UIElementColor(UIElementType.Window)
+        : Surfaces is { } surfaces ? Parse(surfaces.Card)
         : dark ? ColorHelper.FromArgb(0xFF, 0x33, 0x33, 0x33) : ColorHelper.FromArgb(0xFF, 0xFD, 0xFD, 0xFD);
+
+    /// <summary>The theme's surface colours; High Contrast is a need, so it wins over them.</summary>
+    private ThemeSurfaces? Surfaces => _accessibility.HighContrast ? null : _theme.Surfaces;
 
     /// <summary>Card colour from each document's first frame, before the theme message arrives.</summary>
     private async Task SetPageBackgroundScriptAsync()
@@ -1016,7 +1015,10 @@ public sealed partial class MainWindow : Window
     {
         if (!_page.Ready) return;
         var dark = RootGrid.ActualTheme == ElementTheme.Dark;
-        var accent = _uiSettings.GetColorValue(dark ? UIColorType.AccentLight2 : UIColorType.AccentDark1);
+        var accent = !_accessibility.HighContrast && _theme.Accent(dark) is { } colors
+            ? Parse(colors.Link)
+            : _uiSettings.GetColorValue(dark ? UIColorType.AccentLight2 : UIColorType.AccentDark1);
+        var surfaces = Surfaces;
         var card = LoginCardColor(dark);
         PostToPage(Json.Object(w =>
         {
@@ -1027,11 +1029,11 @@ public sealed partial class MainWindow : Window
             // The page paints the card colour itself; under color-scheme dark WebView2 draws its own canvas.
             w.WriteString("--ae-page-bg", $"#{card.R:X2}{card.G:X2}{card.B:X2}");
             w.WriteString("--ae-font", "\"Segoe UI Variable Text\", \"Segoe UI\", \"Microsoft JhengHei UI\", \"Yu Gothic UI\", sans-serif");
-            w.WriteString("--ae-text", dark ? "#FFFFFF" : "#1A1A1A");
-            w.WriteString("--ae-text-secondary", dark ? "#C8C8C8" : "#5D5D5D");
-            w.WriteString("--ae-field-bg", dark ? "rgba(255,255,255,0.06)" : "rgba(255,255,255,0.70)");
-            w.WriteString("--ae-field-border", dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)");
-            w.WriteString("--ae-field-border-bottom", dark ? "rgba(255,255,255,0.55)" : "rgba(0,0,0,0.45)");
+            w.WriteString("--ae-text", surfaces?.Text ?? (dark ? "#FFFFFF" : "#1A1A1A"));
+            w.WriteString("--ae-text-secondary", surfaces?.Secondary ?? (dark ? "#C8C8C8" : "#5D5D5D"));
+            w.WriteString("--ae-field-bg", surfaces?.Field ?? (dark ? "rgba(255,255,255,0.06)" : "rgba(255,255,255,0.70)"));
+            w.WriteString("--ae-field-border", surfaces?.Line ?? (dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)"));
+            w.WriteString("--ae-field-border-bottom", surfaces?.Line ?? (dark ? "rgba(255,255,255,0.55)" : "rgba(0,0,0,0.45)"));
             w.WriteString("--ae-focus", $"#{accent.R:X2}{accent.G:X2}{accent.B:X2}");
             w.WriteString("--ae-focus-style", "underline");
             w.WriteString("--ae-icon-cell", dark ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.05)");

@@ -52,6 +52,7 @@ flatpak install --user aetheryte-<version>-linux-x86_64.flatpak
 - **設定檔。** 每個設定檔有自己的按鍵、介面與角色設定。可以在設定裡選，也可以在啟動時加上 `--profile main`，或用連結 `aetheryte://launch?profile=main` 指定。
 - **同步。** 把「同步資料夾」設在 iCloud Drive、Dropbox 這類會在電腦之間同步的資料夾裡。啟動器會在登入前從那裡取回角色設定，遊戲結束後再存回去。
 - **最新消息和伺服器狀態。** 首頁會顯示官方的最新消息和公告，標題列可以看各伺服器的狀態。
+- **主題。** 在設定的「一般」可以選淺色或深色、遊戲內建的四種介面配色，或九個遊戲節慶。預設會跟隨系統。
 - **啟動器更新。** 有新版本時，標題列會出現提示。macOS 版和 Windows 安裝版可以直接下載並安裝更新。
 
 ## 文件
@@ -62,6 +63,7 @@ flatpak install --user aetheryte-<version>-linux-x86_64.flatpak
 |---|---|
 | 儲存密碼或一次性密碼金鑰，並了解有什麼風險 | [Accounts](docs/accounts.md) |
 | 把遊戲設定分成幾份，或在兩台電腦上用同一份 | [Profiles and sync](docs/profiles-and-sync.md) |
+| 更換啟動器的配色 | [Themes](docs/themes.md) |
 | 找到我的設定、遊戲紀錄檔，或 Wine 和 Proton 的檔案 | [Files and the compatibility layer](docs/files.md) |
 | 了解啟動器怎麼驗證更新，或手動更新 | [Launcher updates](docs/updates.md) |
 | 建置啟動器、執行檢查，或不用真的遊戲來試更新流程 | [Development](docs/development.md) |

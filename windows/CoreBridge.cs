@@ -11,6 +11,12 @@ internal sealed partial class CoreBridge : ICore, IUpdateCore, IDisposable
     /// <summary>The full version, prerelease included, from the core this app was built with.</summary>
     public static string Version { get; } = Marshal.PtrToStringUTF8(NativeVersion()) ?? "未知";
 
+    /// <summary>Every theme with its colours and drawings; no network.</summary>
+    public static string ThemesJson() => TakeOwnedString(NativeThemesJson());
+
+    /// <summary>Where a festival's motifs go in a main window of this layout; no network.</summary>
+    public static string ThemeSpotsJson(string requestJson) => TakeOwnedString(NativeThemeSpotsJson(requestJson));
+
     public CoreBridge()
     {
         _handle = NativeCreate();
@@ -128,6 +134,12 @@ internal sealed partial class CoreBridge : ICore, IUpdateCore, IDisposable
 
     [LibraryImport(LibraryName, EntryPoint = "aetheryte_version")]
     private static partial nint NativeVersion();
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_themes_json")]
+    private static partial nint NativeThemesJson();
+
+    [LibraryImport(LibraryName, EntryPoint = "aetheryte_theme_spots_json", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint NativeThemeSpotsJson(string requestJson);
 
     [LibraryImport(LibraryName, EntryPoint = "aetheryte_create")]
     private static partial nint NativeCreate();

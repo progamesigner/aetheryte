@@ -90,6 +90,8 @@ itself. If something fails, it comes back and says why.
   the game exits.
 - **News and world status.** The home page shows the official news and banners, and the title
   bar has the status of each world.
+- **Themes.** In the settings under 一般 you can pick a light or dark look, the colours of the
+  game's own interface themes, or one of nine in-game festivals. The default follows your system.
 - **Launcher updates.** A pill in the title bar tells you about a new release. On macOS and with
   the Windows installers it can download and install the update for you.
 
@@ -99,6 +101,7 @@ itself. If something fails, it comes back and says why.
 |---|---|
 | Save a password or one-time password key and know what that risks | [Accounts](docs/accounts.md) |
 | Keep separate game settings, or use the same ones on two computers | [Profiles and sync](docs/profiles-and-sync.md) |
+| Change the launcher's colours | [Themes](docs/themes.md) |
 | Find my settings, the game log or the Wine and Proton files | [Files and the compatibility layer](docs/files.md) |
 | Know how a launcher update is checked, or update a copy by hand | [Launcher updates](docs/updates.md) |
 | Build the launcher, run the checks or try patching without the real game | [Development](docs/development.md) |
