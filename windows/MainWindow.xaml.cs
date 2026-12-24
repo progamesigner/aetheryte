@@ -55,6 +55,8 @@ public sealed partial class MainWindow : Window
     private DateTime _gameStarted;
     private TrayIcon? _tray;
     private bool _quitting;
+    /// <summary>Ours, because the native build cannot cast AppWindow.Presenter back to this type.</summary>
+    private readonly OverlappedPresenter _presenter = OverlappedPresenter.Create();
     private readonly DialogGate _dialogs = new();
 
     /// <summary>The app icon copied next to the exe; the exe also embeds it.</summary>
@@ -691,13 +693,12 @@ public sealed partial class MainWindow : Window
 
     /// <summary>Shown, and not minimised: what the tray's toggle hides.</summary>
     private bool WindowShown =>
-        AppWindow.IsVisible && AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized };
+        AppWindow.IsVisible && _presenter.State != OverlappedPresenterState.Minimized;
 
     /// <summary>Brings the window back from the tray, the taskbar or behind other windows.</summary>
     private void ShowWindow()
     {
-        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
-            presenter.Restore();
+        if (_presenter.State == OverlappedPresenterState.Minimized) _presenter.Restore();
         AppWindow.Show();
         Activate();
     }
@@ -1103,11 +1104,9 @@ public sealed partial class MainWindow : Window
             work.Top + (work.Bottom - work.Top - height) / 2,
             width,
             height));
-        if (AppWindow.Presenter is OverlappedPresenter presenter)
-        {
-            presenter.PreferredMinimumWidth = Pixels(960);
-            presenter.PreferredMinimumHeight = Pixels(760);
-        }
+        _presenter.PreferredMinimumWidth = Pixels(960);
+        _presenter.PreferredMinimumHeight = Pixels(760);
+        AppWindow.SetPresenter(_presenter);
     }
 
     private const uint MonitorDefaultToPrimary = 1;
