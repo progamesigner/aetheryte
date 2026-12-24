@@ -27,7 +27,7 @@ internal sealed class LaunchController
     private readonly TimeProvider _time;
     private DateTimeOffset _gameStartedAt;
     /// <summary>Why the last run did not end normally; shown once its settings are pushed.</summary>
-    private string? _gameEndProblem;
+    private Message? _gameEndProblem;
     private string[] _arguments = [];
     /// <summary>Set when a push after the game failed, so retrying pushes instead of preparing again.</summary>
     private bool _pushPending;
@@ -80,13 +80,13 @@ internal sealed class LaunchController
     public event Action? Finished;
 
     /// <summary>A finished game needs the user (conflict or failure) while the window may be hidden.</summary>
-    public event Action<string>? Attention;
+    public event Action<Message>? Attention;
 
     public LaunchPhase Phase { get; private set; } = LaunchPhase.Idle;
     public InstallOffer? Offer { get; private set; }
     public IReadOnlyList<ConflictFile> ConflictFiles { get; private set; } = [];
     public bool ConflictAfterGame { get; private set; }
-    public string? FailureMessage { get; private set; }
+    public Message? FailureMessage { get; private set; }
     public uint? GamePid { get; private set; }
     public PatchProgress? PatchProgress { get; private set; }
     /// <summary>The current patch run installs the whole game rather than updating it.</summary>
@@ -124,7 +124,7 @@ internal sealed class LaunchController
     public string GameDir => _gameDir;
 
     /// <summary>Why the last folder change was not saved; cleared by the next one that is.</summary>
-    public string? SettingsError { get; private set; }
+    public Message? SettingsError { get; private set; }
 
     public string SyncDir => _syncDir;
 
@@ -136,12 +136,11 @@ internal sealed class LaunchController
     public bool GameSessionActive { get; private set; }
 
     /// <summary>The notification-area tooltip; it follows the session, not the window.</summary>
-    public string TrayTooltip => TrayStatus is { } status ? $"Aetheryte：{status}" : "Aetheryte";
+    public string TrayTooltip => TrayStatus is { } status ? $"Aetheryte · {status}" : "Aetheryte";
 
     /// <summary>The tray menu's status line, shown only during a game session.</summary>
     public string? TrayStatus => !GameSessionActive ? null
-        : Phase == LaunchPhase.GameRunning ? "遊戲執行中"
-        : "正在同步角色設定…";
+        : Words.T(Phase == LaunchPhase.GameRunning ? "running.title" : "sync.running");
 
     /// <summary>A run shorter than this did not end normally, whatever its exit code.</summary>
     public static readonly TimeSpan ShortestNormalRun = TimeSpan.FromSeconds(10);
@@ -244,14 +243,14 @@ internal sealed class LaunchController
     }
 
     /// <summary>Why a profile cannot take this name, null when it can; the one being renamed may keep its own.</summary>
-    public string? ProfileNameError(string name, string? renaming = null)
+    public Message? ProfileNameError(string name, string? renaming = null)
     {
         if (name.Length is 0 or > 32 || !name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
         {
-            return "名稱只能使用英數字、- 或 _";
+            return Message.Key("profile.name_bad");
         }
-        if (IsReserved(name)) return "default 是保留名稱";
-        if (!SameName(name, renaming) && Directory.Exists(Path.Combine(_profilesDir, name))) return "已經有同名的設定檔";
+        if (IsReserved(name)) return Message.Key("profile.name_reserved");
+        if (!SameName(name, renaming) && Directory.Exists(Path.Combine(_profilesDir, name))) return Message.Key("profile.name_taken");
         return null;
     }
 
@@ -271,10 +270,10 @@ internal sealed class LaunchController
         return ChangeProfile(name);
     }
 
-    private const string ProfilesBusy = "現在無法變更設定檔，請稍後再試";
+    private static readonly Message ProfilesBusy = Message.Key("profile.busy");
 
     /// <summary>Renames the profile's folder and keeps it selected if it was; returns why it is refused.</summary>
-    public string? RenameProfile(string old, string name)
+    public Message? RenameProfile(string old, string name)
     {
         if (!CanChangeSettings || ProfileFromLink) return ProfilesBusy;
         if (old == name) return null;
@@ -287,7 +286,7 @@ internal sealed class LaunchController
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return $"無法重新命名設定檔：{e.Message}";
+            return Message.Key("profile.rename_failed", ("error", e.Message));
         }
         if (SameName(_savedProfile, old)) ChangeProfile(name);
         return null;
@@ -297,7 +296,7 @@ internal sealed class LaunchController
     /// Hands the profile's folder to <paramref name="recycle"/>, and picks 預設 if it was selected;
     /// returns why it failed.
     /// </summary>
-    public string? DeleteProfile(string name, Action<string> recycle)
+    public Message? DeleteProfile(string name, Action<string> recycle)
     {
         if (!CanChangeSettings || ProfileFromLink) return ProfilesBusy;
         try
@@ -307,7 +306,7 @@ internal sealed class LaunchController
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return $"無法刪除設定檔：{e.Message}";
+            return Message.Key("profile.delete_failed", ("error", e.Message));
         }
         if (SameName(_savedProfile, name)) ChangeProfile(null);
         return null;
@@ -394,7 +393,7 @@ internal sealed class LaunchController
         return _attempt;
     }
 
-    public const string LoginTimeoutMessage = "安全驗證逾時，請再試一次";
+    public static readonly Message LoginTimeoutMessage = Message.Key("login.verify_timeout");
 
     /// <summary>How long the page may take to answer request_submit with verifying.</summary>
     public TimeSpan SubmitTimeout { get; set; } = TimeSpan.FromSeconds(20);
@@ -451,14 +450,14 @@ internal sealed class LaunchController
     }
 
     /// <summary>Handles the page's submit_login; returns what login_result reports.</summary>
-    public async Task<(bool Ok, string? Message)> SubmitLoginAsync(int attempt, LoginRequest request)
+    public async Task<(bool Ok, Message? Message)> SubmitLoginAsync(int attempt, LoginRequest request)
     {
-        if (Phase != LaunchPhase.LoggingIn || !IsCurrentAttempt(attempt)) return (false, "遊戲尚未就緒");
+        if (Phase != LaunchPhase.LoggingIn || !IsCurrentAttempt(attempt)) return (false, Message.Key("login.not_ready"));
         if (!File.Exists(GameExecutable))
         {
             _attempt = 0;
             Set(LaunchPhase.Ready);
-            return (false, $"找不到遊戲執行檔：{GameExecutable}");
+            return (false, Message.Key("login.exe_missing", ("path", GameExecutable)));
         }
         _signingIn = true;
 
@@ -477,13 +476,13 @@ internal sealed class LaunchController
         }
         catch (Exception ex)
         {
-            if (attempt != _attempt) return (false, "登入已取消");
+            if (attempt != _attempt) return (false, Message.Key("login.cancelled"));
             _attempt = 0;
             _signingIn = false;
             Set(LaunchPhase.Ready);
-            return (false, $"登入失敗：{ex.Message}");
+            return (false, Message.Key("login.failed_with", ("error", ex.Message)));
         }
-        if (attempt != _attempt) return (false, "登入已取消");
+        if (attempt != _attempt) return (false, Message.Key("login.cancelled"));
         _attempt = 0;
         _signingIn = false;
         string sessionId;
@@ -494,7 +493,7 @@ internal sealed class LaunchController
             if (!Json.IsOk(root) || !root.TryGetProperty("session", out var session))
             {
                 Set(LaunchPhase.Ready);
-                return (false, Json.String(root, "error") ?? "登入失敗");
+                return (false, Json.Error(root, "login.failed"));
             }
             sessionId = Json.String(session, "session_id") ?? "";
             remainSeconds = Json.Long(session, "remain_seconds");
@@ -528,7 +527,7 @@ internal sealed class LaunchController
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            var message = $"無法建立遊戲設定資料夾：{ex.Message}";
+            var message = Message.Key("error.create_folder", ("detail", ex.Message));
             Fail("runtime", message);
             return (false, message);
         }
@@ -544,7 +543,7 @@ internal sealed class LaunchController
         var launch = ParseLaunch(prepared, out var error);
         if (launch is null)
         {
-            var message = $"啟動遊戲失敗：{error}";
+            var message = Message.Key("login.start_failed", ("error", error));
             Fail("runtime", message);
             return (false, message);
         }
@@ -556,7 +555,7 @@ internal sealed class LaunchController
         }
         catch (Exception ex)
         {
-            var message = $"啟動遊戲失敗：{ex.Message}";
+            var message = Message.Key("login.start_failed", ("error", ex.Message));
             Fail("runtime", message);
             return (false, message);
         }
@@ -600,7 +599,7 @@ internal sealed class LaunchController
                     else Set(LaunchPhase.Ready);
                     break;
                 default:
-                    var message = $"角色設定同步失敗：{error}";
+                    var message = Message.Key("sync.failed", ("error", error));
                     _pushPending = afterGame;
                     if (afterGame) Fail("sync", message, rearm: false);
                     else ShowFailure(message, syncBeforeLogin: true);
@@ -702,9 +701,9 @@ internal sealed class LaunchController
     }
 
     /// <summary>Leaves the core in CheckingUpdate so Retry can run the whole preparation again.</summary>
-    private void UpdateFailed(string kind, string error)
+    private void UpdateFailed(string kind, Message error)
     {
-        var message = $"遊戲更新失敗：{error}";
+        var message = Message.Key("patch.failed", ("error", error));
         DispatchFail(kind, message);
         Rearm();
         ShowFailure(message);
@@ -730,7 +729,7 @@ internal sealed class LaunchController
                 Set(LaunchPhase.Ready);
                 break;
             default:
-                ShowFailure($"角色設定同步失敗：{error}", syncBeforeLogin: true);
+                ShowFailure(Message.Key("sync.failed", ("error", error)), syncBeforeLogin: true);
                 break;
         }
     }
@@ -754,7 +753,7 @@ internal sealed class LaunchController
         GamePid = null;
         // The game exits with 1 even when quit normally, so only the run's length tells a failure.
         _gameEndProblem = _time.GetUtcNow() - _gameStartedAt < ShortestNormalRun
-            ? $"遊戲啟動後立即結束（結束代碼 {exitCode}），請再試一次。"
+            ? Message.Key("login.quick_exit", ("code", $"{exitCode}"))
             : null;
         await PushSettingsAsync();
     }
@@ -774,14 +773,14 @@ internal sealed class LaunchController
         {
             case SyncOutcome.Conflict:
                 ShowConflict(files, afterGame: true);
-                RequestAttention("角色設定在其他電腦上也改過，請選擇要保留的版本");
+                RequestAttention(Message.Key("sync.conflict"));
                 break;
             case SyncOutcome.Done:
                 Finish();
                 break;
             default:
                 _pushPending = true;
-                Fail("sync", $"角色設定同步失敗：{error}", rearm: false);
+                Fail("sync", Message.Key("sync.failed", ("error", error)), rearm: false);
                 break;
         }
     }
@@ -805,7 +804,7 @@ internal sealed class LaunchController
     }
 
     /// <summary>A failed push keeps the core in Error so <see cref="Retry"/> returns it to Syncing.</summary>
-    private void Fail(string kind, string message, bool rearm = true)
+    private void Fail(string kind, Message message, bool rearm = true)
     {
         DispatchFail(kind, message);
         if (rearm) Rearm();
@@ -813,21 +812,21 @@ internal sealed class LaunchController
         RequestAttention(message);
     }
 
-    private void DispatchFail(string kind, string message) => _core.DispatchJson(Json.Object(w =>
+    private void DispatchFail(string kind, Message message) => _core.DispatchJson(Json.Object(w =>
     {
         w.WriteString("type", "fail");
         w.WriteString("kind", kind);
-        w.WriteString("message", message);
+        w.WriteString("message", message.Shown);
     }));
 
-    private void RequestAttention(string message)
+    private void RequestAttention(Message message)
     {
         // The panel that needs the user lives on the main page.
         SettingsOpen = false;
         Attention?.Invoke(message);
     }
 
-    private void ShowFailure(string message, bool syncBeforeLogin = false)
+    private void ShowFailure(Message message, bool syncBeforeLogin = false)
     {
         _syncFailedBeforeLogin = syncBeforeLogin;
         FailureMessage = message;
@@ -854,7 +853,7 @@ internal sealed class LaunchController
     private bool Save(string key, string value)
     {
         var saved = _settings.SetString(key, value);
-        SettingsError = saved ? null : "無法儲存設定，資料夾沒有變更";
+        SettingsError = saved ? null : Message.Key("settings.save_unwritable");
         if (!saved) Notify();
         return saved;
     }
@@ -870,7 +869,7 @@ internal sealed class LaunchController
         }
         catch (Exception ex)
         {
-            ShowFailure($"發生未預期的錯誤：{ex.Message}");
+            ShowFailure(Message.Key("common.unexpected", ("error", ex.Message)));
         }
     }
 
@@ -939,7 +938,7 @@ internal sealed class LaunchController
     private sealed record PatchCheck(
         bool NeedsPatch, string? Game, string? Target, string State, long TotalBytes, long InstalledBytes);
 
-    private static PatchCheck? ParseCheck(string reply, out string error)
+    private static PatchCheck? ParseCheck(string reply, out Message error)
     {
         using var doc = JsonDocument.Parse(reply);
         var root = doc.RootElement;
@@ -969,11 +968,11 @@ internal sealed class LaunchController
         return latest;
     }
 
-    private static GameLaunch? ParseLaunch(string reply, out string error)
+    private static GameLaunch? ParseLaunch(string reply, out Message error)
     {
         using var doc = JsonDocument.Parse(reply);
         var root = doc.RootElement;
-        error = Json.String(root, "error") ?? "準備啟動遊戲失敗";
+        error = Json.Error(root, "login.prepare_failed");
         if (!Json.IsOk(root) || !root.TryGetProperty("launch", out var launch)) return null;
         var args = new List<string>();
         if (launch.TryGetProperty("args", out var list) && list.ValueKind == JsonValueKind.Array)
@@ -985,7 +984,7 @@ internal sealed class LaunchController
 
     private enum SyncOutcome { Done, Conflict, Failed }
 
-    private static SyncOutcome ParseSync(string reply, out IReadOnlyList<ConflictFile> files, out string error)
+    private static SyncOutcome ParseSync(string reply, out IReadOnlyList<ConflictFile> files, out Message error)
     {
         files = [];
         using var doc = JsonDocument.Parse(reply);

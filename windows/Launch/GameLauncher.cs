@@ -30,7 +30,7 @@ internal sealed class ProcessGameLauncher : IGameLauncher
             WorkingDirectory = launch.WorkingDir,
             Arguments = string.Join(" ", launch.Args.Select(a => a.Contains(' ') ? $"\"{a}\"" : a)),
             UseShellExecute = true,
-        }) ?? throw new InvalidOperationException("無法取得遊戲行程");
+        }) ?? throw new InvalidOperationException(Words.T("error.game_process"));
         return new RunningProcess(process);
     }
 

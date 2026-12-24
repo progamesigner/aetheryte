@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.UI;
@@ -62,7 +63,10 @@ public sealed partial class MainWindow : Window
     public MainWindow(string[] launchArgs)
     {
         _launchArgs = launchArgs;
+        // Before the first element that names a text.
+        Words.Start(_settings, CoreBridge.TextsJson, CultureInfo.CurrentUICulture.Name);
         InitializeComponent();
+        RootGrid.Language = Words.Language;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         AppWindow.SetIcon(AppIconPath);
@@ -82,7 +86,9 @@ public sealed partial class MainWindow : Window
         // XamlRoot exists only once loaded; RightInset is in physical pixels, so DPI changes move it.
         RootGrid.Loaded += (_, _) => RootGrid.XamlRoot.Changed += (_, _) => AlignTitleBarActions();
         SizeWindow();
-        AboutVersion.Text = $"版本 {LauncherVersion()}";
+        FillLanguages();
+        RenderVersion();
+        Words.Changed += Speak;
 
         RegionSettings.MoveLegacy(_settings);
         _region = new RegionSettings(_settings, RegionSettings.Taiwan);
@@ -102,12 +108,7 @@ public sealed partial class MainWindow : Window
         RenderAccounts();
         _controller.Changed += Render;
         // The page ends its submitting state on login_result and keeps what the user typed.
-        _controller.LoginTimedOut += () => PostToPage(Json.Object(w =>
-        {
-            w.WriteString("type", "login_result");
-            w.WriteBoolean("ok", false);
-            w.WriteString("message", LaunchController.LoginTimeoutMessage);
-        }));
+        _controller.LoginTimedOut += () => SendLoginResult(false, LaunchController.LoginTimeoutMessage);
         // The page's fields stay disabled while it signs in, so this email logged in.
         _controller.LoggedIn += () =>
         {
@@ -117,7 +118,7 @@ public sealed partial class MainWindow : Window
         _controller.Attention += message =>
         {
             ShowWindow();
-            _tray?.Notify(message);
+            _tray?.Notify(message.Shown);
         };
         _controller.Finished += () =>
         {
@@ -181,7 +182,7 @@ public sealed partial class MainWindow : Window
 
         webView.WebMessageReceived += async (_, msgArgs) =>
         {
-            await HandleWebMessageAsync(webView, msgArgs.TryGetWebMessageAsString());
+            await HandleWebMessageAsync(msgArgs.TryGetWebMessageAsString());
         };
         // The old page and its login end here, not at the next ready.
         webView.NavigationStarting += (_, _) =>
@@ -222,10 +223,8 @@ public sealed partial class MainWindow : Window
 
         ShowSettings(c.SettingsOpen);
         SyncDirBox.Text = c.SyncDir;
-        SyncHint.Text = c.Profile is null ? "在電腦之間同步預設設定。" : $"在電腦之間同步設定檔「{c.Profile}」。";
-        var syncHelp = c.SyncDir.Length == 0
-            ? "選擇同步資料夾後，遊戲啟動前取回、結束後上傳。"
-            : "遊戲啟動前取回、結束後上傳。FFXIV.cfg 等本機設定不同步。";
+        SyncHint.Text = c.Profile is null ? Words.T("syncset.default") : Words.T("syncset.profile", ("name", c.Profile));
+        var syncHelp = Words.T("syncset.about");
         ToolTipService.SetToolTip(SyncInfo, syncHelp);
         AutomationProperties.SetHelpText(SyncInfo, syncHelp);
         GameDirBrowse.IsEnabled = c.CanChangeSettings;
@@ -233,12 +232,12 @@ public sealed partial class MainWindow : Window
         DefaultUserDirBrowse.IsEnabled = c.CanChangeSettings;
         DefaultUserDirReset.IsEnabled = c.CanChangeSettings;
         DefaultUserDirReset.Visibility = c.DefaultUserDirIsDefault ? Visibility.Collapsed : Visibility.Visible;
-        ProfileButton.Content = c.Profile ?? "預設";
+        ProfileButton.Content = c.Profile ?? Words.T("common.default");
         ProfileButton.IsEnabled = c.CanChangeSettings && !c.ProfileFromLink;
-        ProfileLinkNote.Text = c.ProfileFromLink ? $"這次由連結指定為「{c.Profile ?? "預設"}」。" : "";
+        ProfileLinkNote.Text = c.ProfileFromLink ? Words.T("profile.from_link", ("name", c.Profile ?? Words.T("common.default"))) : "";
         ProfileLinkNote.Visibility = c.ProfileFromLink ? Visibility.Visible : Visibility.Collapsed;
         GameDirBox.IsReadOnly = !c.CanChangeSettings;
-        SettingsErrorBar.Message = c.SettingsError ?? "";
+        SettingsErrorBar.Message = c.SettingsError?.Shown ?? "";
         SettingsErrorBar.IsOpen = c.SettingsError is not null;
         SyncBrowse.IsEnabled = c.CanChangeSettings;
         SyncClear.IsEnabled = c.CanChangeSettings;
@@ -246,55 +245,59 @@ public sealed partial class MainWindow : Window
         switch (phase)
         {
             case LaunchPhase.Idle:
-                ShowProgress("準備中…", spinner: false);
-                SetAction("準備中…", MainAction.None);
+                ShowProgress(Words.T("login.preparing"), spinner: false);
+                SetAction(Words.T("login.preparing"), MainAction.None);
                 break;
             case LaunchPhase.CheckingUpdate:
-                ShowProgress("正在確認遊戲版本…", spinner: true);
-                SetAction("檢查中…", MainAction.None);
+                ShowProgress(Words.T("patch.checking"), spinner: true);
+                SetAction(Words.T("update.checking"), MainAction.None);
                 break;
             case LaunchPhase.AwaitingInstall when c.Offer is { } offer:
-                var verb = offer.Resume ? "繼續安裝" : "安裝";
                 ShowProgress(
-                    $"{c.GameDir.Trim()} 還沒有安裝遊戲。{verb}需要下載 {SizeText(offer.DownloadBytes)}，安裝後約佔 {SizeText(offer.InstalledBytes)}。",
+                    Words.T(
+                        offer.Resume ? "patch.install_offer_resume" : "patch.install_offer",
+                        ("folder", c.GameDir.Trim()),
+                        ("download", SizeText(offer.DownloadBytes)),
+                        ("size", SizeText(offer.InstalledBytes))),
                     spinner: false);
-                SetAction(offer.Resume ? "繼續安裝遊戲" : "安裝遊戲", MainAction.Install);
+                SetAction(Words.T(offer.Resume ? "patch.install_resume" : "patch.install"), MainAction.Install);
                 break;
             case LaunchPhase.Patching:
                 ShowPatch(c);
                 // The core cannot pause yet, so the pause button stays disabled.
-                SetAction("暫停修補", MainAction.None);
+                SetAction(Words.T("patch.pause"), MainAction.None);
                 break;
             case LaunchPhase.Syncing:
-                ShowProgress("正在同步角色設定…", spinner: true);
-                SetAction("同步中…", MainAction.None);
+                ShowProgress(Words.T("sync.running"), spinner: true);
+                SetAction(Words.T("sync.running_short"), MainAction.None);
                 break;
             case LaunchPhase.Ready:
                 ShowPanel(LoginWebView);
-                SetStatusLine(_page.Ready && !_page.RecaptchaLoaded ? "無法載入安全驗證，請確認網路連線後重新開啟 Aetheryte" : null);
-                SetAction("啟動遊戲", MainAction.Launch);
+                SetStatusLine(_page.Ready && !_page.RecaptchaLoaded ? Words.T("login.verify_missing") : null);
+                SetAction(Words.T("login.start"), MainAction.Launch);
                 break;
             case LaunchPhase.LoggingIn:
                 ShowPanel(LoginWebView);
                 // The progress replaces the version line; the button keeps its text.
                 SetStatusLine(null);
-                SetAction("啟動遊戲", MainAction.None);
+                SetAction(Words.T("login.start"), MainAction.None);
                 break;
             case LaunchPhase.GameRunning:
                 PidText.Text = string.IsNullOrEmpty(_email) ? $"PID {c.GamePid}" : $"{_email} · PID {c.GamePid}";
+                RunningNote.Text = Words.T(c.SyncDir.Length > 0 ? "running.closes_sync" : "running.closes");
                 ShowPanel(RunningPanel);
                 SetStatusLine(null);
-                SetAction("隱藏啟動器", MainAction.Hide);
+                SetAction(Words.T("running.hide"), MainAction.Hide);
                 break;
             case LaunchPhase.Conflict:
                 if (!ReferenceEquals(_renderedConflicts, c.ConflictFiles)) ShowConflict(c.ConflictFiles);
                 ShowPanel(ConflictPanel);
                 SetStatusLine(null);
-                SetAction("套用", MainAction.Apply);
+                SetAction(Words.T("common.apply"), MainAction.Apply);
                 break;
             default:
-                ShowProgress(c.FailureMessage ?? "發生錯誤", spinner: false);
-                SetAction("重試", MainAction.Retry);
+                ShowProgress(c.FailureMessage?.Shown ?? Words.T("common.unknown_error"), spinner: false);
+                SetAction(Words.T("common.retry"), MainAction.Retry);
                 break;
         }
         UpdateVersionLine(c);
@@ -344,10 +347,10 @@ public sealed partial class MainWindow : Window
         ShowPanel(ProgressPanel);
         SetStatusLine(null);
         PatchProgress.Visibility = Visibility.Visible;
-        var verb = c.InstallingGame ? "正在安裝遊戲" : "正在更新遊戲";
+        var verb = Words.T(c.InstallingGame ? "patch.installing" : "patch.updating");
         if (c.PatchProgress is not { } p || p.Stage == "checking")
         {
-            SetLiveText(ProgressTitle, c.PatchProgress is null ? $"{verb}…" : "正在確認遊戲版本…");
+            SetLiveText(ProgressTitle, c.PatchProgress is null ? $"{verb}…" : Words.T("patch.checking"));
             PatchProgress.IsIndeterminate = true;
             ProgressDetail.Visibility = Visibility.Collapsed;
             return;
@@ -356,14 +359,15 @@ public sealed partial class MainWindow : Window
         PatchProgress.IsIndeterminate = false;
         PatchProgress.Value = (double)p.Downloaded / total;
         ProgressDetail.Visibility = Visibility.Visible;
+        (string, string)[] place = [("progress", verb), ("n", $"{p.Index + 1}"), ("total", $"{p.Count}")];
         if (p.Stage == "applying")
         {
-            SetLiveText(ProgressTitle, $"正在套用更新 · 修補檔 {p.Index + 1} / {p.Count}");
+            SetLiveText(ProgressTitle, Words.T("patch.applying", place));
             ProgressLeft.Text = p.Name;
             ProgressRight.Text = "";
             return;
         }
-        SetLiveText(ProgressTitle, $"{verb} · 修補檔 {p.Index + 1} / {p.Count}");
+        SetLiveText(ProgressTitle, Words.T("patch.file", place));
         ProgressLeft.Text = $"{p.Downloaded * 100 / total}% · {SizeText(p.Downloaded)} / {SizeText(total)}";
         var parts = new List<string>();
         if (p.BytesPerSecond > 0) parts.Add($"{SizeText(p.BytesPerSecond)}/s");
@@ -378,9 +382,9 @@ public sealed partial class MainWindow : Window
 
     private static string DurationText(long seconds) => seconds switch
     {
-        < 60 => "剩餘不到 1 分鐘",
-        < 3600 => $"剩餘約 {(seconds + 59) / 60} 分鐘",
-        _ => $"剩餘約 {seconds / 3600} 小時 {seconds % 3600 / 60} 分",
+        < 60 => Words.T("patch.left_soon"),
+        < 3600 => Words.T("patch.left_minutes", ("minutes", $"{(seconds + 59) / 60}")),
+        _ => Words.T("patch.left_hours", ("hours", $"{seconds / 3600}"), ("minutes", $"{seconds % 3600 / 60}")),
     };
 
     private void ShowPanel(UIElement panel)
@@ -409,7 +413,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>Login progress, else the patch "a → b" or "a · 已是最新"; hidden until known.</summary>
+    /// <summary>Login progress, else the patch "a → b" or that "a" is the latest; hidden until known.</summary>
     private void UpdateVersionLine(LaunchController c)
     {
         var text = VersionLine.For(
@@ -503,6 +507,7 @@ public sealed partial class MainWindow : Window
         if (!await UnlockForLaunchAsync() || !_page.CanLaunch) return;
         var attempt = _controller.BeginLogin();
         if (attempt == 0) return;
+        _loginError = null;
         PostToPage(Json.Object(w =>
         {
             w.WriteString("type", "request_submit");
@@ -510,9 +515,13 @@ public sealed partial class MainWindow : Window
         }));
     }
 
-    /// <summary>One choice per differing file; a file changed on only one side starts on that side.</summary>
+    /// <summary>
+    /// One choice per differing file; a file changed on only one side starts on that side. Showing the
+    /// same files again, as after a change of language, keeps the choices made.
+    /// </summary>
     private void ShowConflict(IReadOnlyList<ConflictFile> files)
     {
+        var made = ReferenceEquals(_renderedConflicts, files) ? new Dictionary<string, SyncSide>(_choices) : [];
         _renderedConflicts = files;
         _choices.Clear();
         ConflictList.Children.Clear();
@@ -520,18 +529,23 @@ public sealed partial class MainWindow : Window
         {
             var change = (file.LocalChanged, file.RemoteChanged) switch
             {
-                (true, true) => "兩邊都改過",
-                (true, false) => file.Local is null ? "這台電腦刪除了" : "這台電腦改過",
-                _ => file.Remote is null ? "其他電腦刪除了" : "其他電腦改過",
+                (true, true) => Words.T("sync.both_changed"),
+                (true, false) => Words.T(file.Local is null ? "sync.here_deleted" : "sync.here_changed"),
+                _ => Words.T(file.Remote is null ? "sync.there_deleted" : "sync.there_changed"),
             };
 
-            var radios = new RadioButtons { Header = $"{file.Path}（{change}）", MaxColumns = 2 };
-            radios.Items.Add("這台電腦");
-            radios.Items.Add("同步資料夾");
-            if (file.LocalChanged != file.RemoteChanged)
+            var name = new TextBlock { Text = $"{file.Path} · {change}", TextWrapping = TextWrapping.Wrap };
+            var radios = new RadioButtons { Header = name, MaxColumns = 2 };
+            AutomationPropertiesName(radios, name.Text);
+            radios.Items.Add(Words.T("sync.this_computer"));
+            radios.Items.Add(Words.T("sync.folder"));
+            SyncSide? start = made.TryGetValue(file.Path, out var side) ? side
+                : file.LocalChanged == file.RemoteChanged ? null
+                : file.LocalChanged ? SyncSide.Local : SyncSide.Remote;
+            if (start is { } picked)
             {
-                radios.SelectedIndex = file.LocalChanged ? 0 : 1;
-                _choices[file.Path] = file.LocalChanged ? SyncSide.Local : SyncSide.Remote;
+                radios.SelectedIndex = picked == SyncSide.Local ? 0 : 1;
+                _choices[file.Path] = picked;
             }
             var path = file.Path;
             radios.SelectionChanged += (_, _) =>
@@ -543,7 +557,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task HandleWebMessageAsync(CoreWebView2 webView, string rawJson)
+    private async Task HandleWebMessageAsync(string rawJson)
     {
         using var doc = JsonDocument.Parse(rawJson);
         var root = doc.RootElement;
@@ -557,7 +571,8 @@ public sealed partial class MainWindow : Window
                 _pageLocked = null;
                 _page.Fresh(root.TryGetProperty("recaptchaLoaded", out var l) && l.ValueKind == JsonValueKind.True);
                 SendTheme();
-                PostToPage("""{"type":"locale","value":"zh-TW"}""");
+                _loginError = null;
+                SendLocale();
                 var email = _accounts.Selected?.Email ?? _email;
                 if (email.Length > 0) PostToPage(Json.Object(w =>
                 {
@@ -580,7 +595,7 @@ public sealed partial class MainWindow : Window
                 RequestSubmit();
                 return;
             case "verifying":
-                // reCAPTCHA started; the status line already says 安全驗證.
+                // reCAPTCHA started; the status line already names the security check.
                 _controller.Verifying(attempt);
                 return;
             case "submit_error":
@@ -606,18 +621,29 @@ public sealed partial class MainWindow : Window
             Json.String(root, "otp") ?? "",
             Json.String(root, "recaptchaToken") ?? "");
         var (ok, message) = await _controller.SubmitLoginAsync(attempt, request);
-        if (generation == _page.Generation) SendLoginResult(webView, ok, message);
+        if (generation == _page.Generation) SendLoginResult(ok, message);
     }
 
-    private static void SendLoginResult(CoreWebView2 webView, bool ok, string? message)
+    /// <summary>The error the page shows from the last login; sent again in a new language.</summary>
+    private Message? _loginError;
+
+    private void SendLoginResult(bool ok, Message? message)
     {
-        webView.PostWebMessageAsJson(Json.Object(w =>
+        _loginError = message;
+        PostToPage(Json.Object(w =>
         {
             w.WriteString("type", "login_result");
             w.WriteBoolean("ok", ok);
-            if (message is not null) w.WriteString("message", message);
+            if (message is not null) w.WriteString("message", message.Shown);
         }));
     }
+
+    private void SendLocale() => PostToPage(Json.Object(w =>
+    {
+        w.WriteString("type", "locale");
+        w.WriteString("value", Words.Language);
+        if (_loginError is { } error) w.WriteString("error", error.Shown);
+    }));
 
     private static string LockMessage(bool locked) => Json.Object(w =>
     {
@@ -628,6 +654,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Keeps the email, clears password and OTP, unlocks; the next Render sends the real lock.</summary>
     private void ResetPage()
     {
+        _loginError = null;
         PostToPage("""{"type":"reset"}""");
         _pageLocked = false;
         // The reset clears the password; a saved one goes back in for the next launch.
@@ -692,9 +719,9 @@ public sealed partial class MainWindow : Window
             {
                 XamlRoot = Content.XamlRoot,
                 RequestedTheme = RootGrid.ActualTheme,
-                Content = "遊戲仍在執行，要結束 Aetheryte 嗎？結束後不會同步這次的設定。",
-                PrimaryButtonText = "結束",
-                CloseButtonText = "取消",
+                Content = Words.T("app.quit_running"),
+                PrimaryButtonText = Words.T("app.quit_short"),
+                CloseButtonText = Words.T("common.cancel"),
                 DefaultButton = ContentDialogButton.Close,
             };
             // A second 結束 while the question is open is ignored.
@@ -754,7 +781,7 @@ public sealed partial class MainWindow : Window
         {
             var item = new RadioMenuFlyoutItem
             {
-                Text = name ?? "預設",
+                Text = name ?? Words.T("common.default"),
                 GroupName = "Profile",
                 IsChecked = string.Equals(name, current, StringComparison.OrdinalIgnoreCase),
             };
@@ -762,12 +789,12 @@ public sealed partial class MainWindow : Window
             ProfileMenu.Items.Add(item);
         }
         ProfileMenu.Items.Add(new MenuFlyoutSeparator());
-        var add = new MenuFlyoutItem { Text = "新增設定檔…" };
+        var add = new MenuFlyoutItem { Text = Words.T("profile.new_more") };
         add.Click += async (_, _) => await NameProfileAsync(null);
         ProfileMenu.Items.Add(add);
         if (_controller.Profiles().Count == 0) return;
-        ProfileMenu.Items.Add(PerProfile("重新命名", NameProfileAsync));
-        ProfileMenu.Items.Add(PerProfile("刪除", DeleteProfileAsync));
+        ProfileMenu.Items.Add(PerProfile(Words.T("common.rename"), NameProfileAsync));
+        ProfileMenu.Items.Add(PerProfile(Words.T("common.delete"), DeleteProfileAsync));
     }
 
     /// <summary>A submenu that does something to the profile picked in it.</summary>
@@ -785,17 +812,17 @@ public sealed partial class MainWindow : Window
 
     private async Task DeleteProfileAsync(string name)
     {
-        var note = "這台電腦上的按鍵、介面與角色設定、截圖和聊天記錄會移到資源回收筒。";
-        if (_controller.SyncDir.Length > 0) note += "同步資料夾裡的資料會保留，之後新增同名的設定檔就會取回。";
+        var note = Words.T("profile.delete_about");
+        if (_controller.SyncDir.Length > 0) note = Words.Sentences(note, Words.T("profile.delete_sync"));
         var text = new TextBlock { Text = note, TextWrapping = TextWrapping.Wrap };
         var dialog = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,
             RequestedTheme = RootGrid.ActualTheme,
-            Title = $"刪除設定檔「{name}」？",
+            Title = Words.T("profile.delete_title", ("name", name)),
             Content = text,
-            PrimaryButtonText = "刪除",
-            CloseButtonText = "取消",
+            PrimaryButtonText = Words.T("common.delete"),
+            CloseButtonText = Words.T("common.cancel"),
             DefaultButton = ContentDialogButton.Close,
         };
         dialog.PrimaryButtonClick += (_, args) =>
@@ -803,7 +830,7 @@ public sealed partial class MainWindow : Window
             var hwnd = WindowNative.GetWindowHandle(this);
             if (_controller.DeleteProfile(name, folder => RecycleBin.Send(folder, hwnd)) is not { } problem) return;
             args.Cancel = true;
-            text.Text = problem;
+            text.Text = problem.Shown;
         };
         await _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask());
     }
@@ -811,7 +838,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Renames the profile <paramref name="old"/>, or adds one when it is null.</summary>
     private async Task NameProfileAsync(string? old)
     {
-        var name = new TextBox { Header = "名稱", MaxLength = 32, Text = old ?? "" };
+        var name = new TextBox { Header = Words.T("common.name"), MaxLength = 32, Text = old ?? "" };
         name.SelectAll();
         var error = new TextBlock
         {
@@ -821,22 +848,22 @@ public sealed partial class MainWindow : Window
         };
         var hint = new TextBlock
         {
-            Text = "英數字、- 或 _，最多 32 字",
+            Text = Words.T("profile.name_rule"),
             Style = (Style)RootGrid.Resources["SettingsDescriptionStyle"],
         };
         if (old is not null)
         {
-            hint.Text += "\n用舊名稱的連結或捷徑也要一起改。";
-            if (_controller.SyncDir.Length > 0) hint.Text += "之後會用新名稱同步，其他電腦上的設定檔不會跟著改名。";
+            var links = Words.T("profile.rename_links");
+            hint.Text += "\n" + (_controller.SyncDir.Length > 0 ? Words.Sentences(links, Words.T("profile.rename_sync")) : links);
         }
         var dialog = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,
             RequestedTheme = RootGrid.ActualTheme,
-            Title = old is null ? "新增設定檔" : $"重新命名「{old}」",
+            Title = old is null ? Words.T("profile.new") : Words.T("profile.rename_title", ("name", old)),
             Content = new StackPanel { Spacing = 6, Children = { name, hint, error } },
-            PrimaryButtonText = old is null ? "建立" : "重新命名",
-            CloseButtonText = "取消",
+            PrimaryButtonText = Words.T(old is null ? "common.create" : "common.rename"),
+            CloseButtonText = Words.T("common.cancel"),
             DefaultButton = ContentDialogButton.Primary,
         };
         dialog.PrimaryButtonClick += (_, args) =>
@@ -847,7 +874,7 @@ public sealed partial class MainWindow : Window
             if (problem is null && (old is not null || _controller.CreateProfile(name.Text.Trim()))) return;
             // Kept open with the reason; a refusal without one means the launcher just became busy.
             args.Cancel = problem is not null;
-            error.Text = problem ?? "";
+            error.Text = problem?.Shown ?? "";
             error.Visibility = problem is null ? Visibility.Collapsed : Visibility.Visible;
         };
         await _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask());
@@ -862,14 +889,20 @@ public sealed partial class MainWindow : Window
         return folder?.Path;
     }
 
-    private void OpenGameDir_Click(object sender, RoutedEventArgs e) =>
-        OpenFolder(_controller.GameDir.Trim(), "找不到資料夾", null);
+    private void OpenGameDir_Click(object sender, RoutedEventArgs e)
+    {
+        var dir = _controller.GameDir.Trim();
+        OpenFolder(
+            dir, Words.T("game.folder"), Words.T(dir.Length == 0 ? "common.none_chosen" : "login.folder_missing", ("path", dir)));
+    }
 
-    private void OpenGameSettings_Click(object sender, RoutedEventArgs e) =>
-        OpenFolder(_controller.GameSettingsDir, "找不到遊戲設定資料夾", "遊戲第一次執行後才會建立這個資料夾。");
+    private void OpenGameSettings_Click(object sender, RoutedEventArgs e) => OpenFolder(
+        _controller.GameSettingsDir,
+        Words.T("login.settings_folder_missing"),
+        $"{Words.T("login.settings_folder_hint")}\n{_controller.GameSettingsDir}");
 
     /// <summary>Opens an existing folder in Explorer; a missing one is reported, never created.</summary>
-    private async void OpenFolder(string path, string missingTitle, string? missingReason)
+    private async void OpenFolder(string path, string missingTitle, string missingReason)
     {
         if (string.IsNullOrEmpty(path) || !Directory.Exists(path))
         {
@@ -878,9 +911,8 @@ public sealed partial class MainWindow : Window
                 XamlRoot = Content.XamlRoot,
                 RequestedTheme = RootGrid.ActualTheme,
                 Title = missingTitle,
-                Content = string.IsNullOrEmpty(path) ? "尚未選擇資料夾。"
-                    : missingReason is null ? path : $"{missingReason}\n{path}",
-                CloseButtonText = "確定",
+                Content = missingReason,
+                CloseButtonText = Words.T("common.ok"),
             };
             await _dialogs.ShowAsync(() => missing.ShowAsync().AsTask());
             return;

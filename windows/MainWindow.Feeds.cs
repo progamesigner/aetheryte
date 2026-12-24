@@ -12,9 +12,11 @@ namespace Aetheryte.Windows;
 /// <summary>Renders world status, news, banners and official-site links; each hides itself when its feed fails.</summary>
 public sealed partial class MainWindow
 {
-    private static readonly string[] WorldStatusNames = ["維護中", "一般", "特別優待", "優待", "擁擠"];
+    private static readonly string[] WorldStatusNames =
+        ["worlds.maintenance", "worlds.normal", "worlds.preferred_plus", "worlds.preferred", "worlds.congested"];
 
     private IReadOnlyList<NewsItem> _news = [];
+    private IReadOnlyList<WorldStatus>? _worlds;
     private IReadOnlyDictionary<string, string> _siteLinks = new Dictionary<string, string>();
     private string _newsCategory = "all";
     private int _renderedNewsRows;
@@ -73,12 +75,12 @@ public sealed partial class MainWindow
                 Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
                 Content = new Image { Source = new BitmapImage(banner.Image), Stretch = Stretch.UniformToFill },
             };
-            AutomationProperties.SetName(button, $"官方公告 {i + 1} / {banners.Count}");
             var link = banner.Link;
             button.Click += (_, _) => OpenWeb(link);
             _banners.Add(button);
         }
 
+        NameBanners();
         var rotates = banners.Count > 1;
         BannerPips.NumberOfPages = banners.Count;
         BannerControls.Visibility = rotates ? Visibility.Visible : Visibility.Collapsed;
@@ -93,6 +95,15 @@ public sealed partial class MainWindow
         NewsFilter.Visibility = feed is null ? Visibility.Collapsed : Visibility.Visible;
         if (feed is not null && NewsFilter.SelectedItem is null) NewsFilter.SelectedItem = NewsFilter.Items[0];
         RenderNews();
+    }
+
+    private void NameBanners()
+    {
+        for (var i = 0; i < _banners.Count; i++)
+        {
+            AutomationProperties.SetName(
+                _banners[i], Words.T("banner.position", ("n", $"{i + 1}"), ("total", $"{_banners.Count}")));
+        }
     }
 
     private void StartBannerTimer()
@@ -146,7 +157,7 @@ public sealed partial class MainWindow
 
     private void RenderBannerPause()
     {
-        var label = _bannerPaused ? "繼續輪播" : "暫停輪播";
+        var label = Words.T(_bannerPaused ? "banner.resume" : "banner.pause");
         BannerPauseGlyph.Glyph = _bannerPaused ? "\uE768" : "\uE769";
         ToolTipService.SetToolTip(BannerPause, label);
         AutomationProperties.SetName(BannerPause, label);
@@ -171,16 +182,17 @@ public sealed partial class MainWindow
         NewsList.Children.Clear();
         var fits = NewsRowsThatFit();
         _renderedNewsRows = fits;
+        var tagWidth = NewsTagWidth();
         foreach (var item in _news.Where(n => _newsCategory == "all" || n.Category == _newsCategory).Take(fits))
         {
             var row = new Grid { ColumnSpacing = 12 };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(tagWidth) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             var tag = new TextBlock
             {
-                Text = item.Category switch { "event" => "活動", "update" => "更新", "maint" => "維護", _ => "其他" },
+                Text = NewsTag(item.Category),
                 FontSize = 12,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -194,7 +206,7 @@ public sealed partial class MainWindow
             };
             var title = new TextBlock
             {
-                Text = item.Pinned ? $"置頂 · {item.Title}" : item.Title,
+                Text = item.Pinned ? Words.T("news.pinned", ("title", item.Title)) : item.Title,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center,
             };
@@ -213,7 +225,7 @@ public sealed partial class MainWindow
 
             var button = new Button { Style = (Style)RootGrid.Resources["NewsRowStyle"], Content = row };
             ToolTipService.SetToolTip(button, item.Title);
-            AutomationProperties.SetName(button, $"{tag.Text}：{item.Title}，{item.Date}");
+            AutomationProperties.SetName(button, $"{tag.Text}, {item.Title}, {item.Date}");
             var link = item.Link;
             button.Click += (_, _) => OpenWeb(link);
             NewsList.Children.Add(button);
@@ -221,9 +233,25 @@ public sealed partial class MainWindow
         FillNewsArea();
         if (NewsList.Children.Count == 0 && _news.Count > 0)
         {
-            NewsList.Children.Add(new TextBlock { Text = "這個分類目前沒有消息", Margin = new Thickness(12, 8, 12, 8), Style = TextStyle("SecondaryTextStyle") });
+            NewsList.Children.Add(new TextBlock { Text = Words.T("news.empty"), Margin = new Thickness(12, 8, 12, 8), Style = TextStyle("SecondaryTextStyle") });
         }
     }
+
+    private static string NewsTag(string category) => Words.T(category switch
+    {
+        "event" => "news.event",
+        "update" => "news.update",
+        "maint" => "news.maintenance",
+        _ => "news.other",
+    });
+
+    /// <summary>As wide as the longest tag of the language, so the titles start in one line.</summary>
+    private static double NewsTagWidth() => Math.Max(44, new[] { "event", "update", "maint", "other" }.Max(category =>
+    {
+        var tag = new TextBlock { Text = NewsTag(category), FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
+        tag.Measure(new global::Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+        return Math.Ceiling(tag.DesiredSize.Width);
+    }));
 
     /// <summary>
     /// Stretches the rows so they fill the list exactly and the last one ends level with the login
@@ -271,17 +299,23 @@ public sealed partial class MainWindow
             // A failed or empty refresh keeps the last good list; without one, the status is unknown.
             if (_worldsFetched != default) return;
             WorldList.Children.Clear();
-            WorldList.Children.Add(new TextBlock { Text = "目前無法載入伺服器狀態。", Style = TextStyle("SecondaryTextStyle") });
-            SetWorldTone("WorldIconUnknownStyle", "伺服器狀態：無法載入");
+            WorldList.Children.Add(new TextBlock { Text = Words.T("worlds.unavailable"), Style = TextStyle("SecondaryTextStyle") });
+            SetWorldTone("WorldIconUnknownStyle", Words.T("worlds.unavailable_label"));
             return;
         }
+        _worlds = worlds;
         _worldsFetched = DateTime.Now;
+        RenderWorlds(worlds);
+    }
+
+    private void RenderWorlds(IReadOnlyList<WorldStatus> worlds)
+    {
         WorldList.Children.Clear();
         foreach (var world in worlds) WorldList.Children.Add(WorldRow(world));
 
         // Only maintenance colours the button, as in the design canvas.
-        if (worlds.Any(w => w.Status == 0)) SetWorldTone("WorldIconDownStyle", "伺服器狀態：有伺服器維護中");
-        else SetWorldTone("WorldIconNormalStyle", "伺服器狀態");
+        if (worlds.Any(w => w.Status == 0)) SetWorldTone("WorldIconDownStyle", Words.T("worlds.maintenance_label"));
+        else SetWorldTone("WorldIconNormalStyle", Words.T("worlds.title"));
         UpdateWorldsAge();
     }
 
@@ -323,11 +357,12 @@ public sealed partial class MainWindow
         };
         var statusText = new TextBlock
         {
-            Text = world.Status >= 0 && world.Status < WorldStatusNames.Length ? WorldStatusNames[world.Status] : "未知",
+            Text = Words.T(
+                world.Status >= 0 && world.Status < WorldStatusNames.Length ? WorldStatusNames[world.Status] : "common.unknown"),
             VerticalAlignment = VerticalAlignment.Center,
             Style = TextStyle(WorldTextStyle(world.Status)),
         };
-        var createLabel = world.CanCreate ? "可建立新角色" : "不可建立新角色";
+        var createLabel = Words.T(world.CanCreate ? "worlds.creation_open" : "worlds.creation_closed");
         var create = new TextBlock
         {
             Text = world.CanCreate ? "" : "",

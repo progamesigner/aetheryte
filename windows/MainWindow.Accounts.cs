@@ -15,7 +15,7 @@ public sealed partial class MainWindow
     private void RenderAccounts()
     {
         var selected = _accounts.Selected;
-        var label = selected?.Label ?? (_email.Length == 0 ? "尚未輸入帳號" : _email);
+        var label = selected?.Label ?? (_email.Length == 0 ? Words.T("login.no_account") : _email);
         AccountName.Text = label;
         AccountPicture.Initials = label.Length == 0 || selected is null && _email.Length == 0
             ? ""
@@ -35,10 +35,10 @@ public sealed partial class MainWindow
             AccountMenu.Items.Add(item);
         }
         if (AccountMenu.Items.Count > 0) AccountMenu.Items.Add(new MenuFlyoutSeparator());
-        var add = new MenuFlyoutItem { Text = "新增帳號…" };
+        var add = new MenuFlyoutItem { Text = Words.T("account.add_more") };
         add.Click += (_, _) => _ = AddAccountAsync();
         AccountMenu.Items.Add(add);
-        var manage = new MenuFlyoutItem { Text = "管理帳號…" };
+        var manage = new MenuFlyoutItem { Text = Words.T("account.manage") };
         manage.Click += (_, _) => OpenSettings("accounts");
         AccountMenu.Items.Add(manage);
         AccountButton.IsEnabled = _controller.CanChangeSettings;
@@ -56,8 +56,8 @@ public sealed partial class MainWindow
             text.Children.Add(new TextBlock { Text = account.Label, TextTrimming = TextTrimming.CharacterEllipsis });
             text.Children.Add(new TextBlock
             {
-                Text = $"{account.Email} · {(account.SavedPassword ? "已儲存密碼" : "未儲存密碼")}"
-                    + (account.SavedTotp ? " · 一次性密碼存在這台電腦" : ""),
+                Text = $"{account.Email} · {Words.T(account.SavedPassword ? "account.password_saved" : "account.password_unsaved")}"
+                    + (account.SavedTotp ? Words.T("totp.stored_note") : ""),
                 Style = (Style)RootGrid.Resources["SettingsDescriptionStyle"],
             });
             var id = account.Id;
@@ -66,19 +66,19 @@ public sealed partial class MainWindow
                 MenuFlyoutPresenterStyle = (Style)RootGrid.Resources["MenuPresenterStyle"],
                 Placement = FlyoutPlacementMode.BottomEdgeAlignedRight,
             };
-            AddPart("編輯名稱與電子郵件…", RenameAccountAsync);
-            AddPart(account.SavedPassword ? "更改密碼…" : "儲存密碼…", ChangePasswordAsync);
-            AddPart(account.SavedTotp ? "更新一次性密碼金鑰…" : "產生一次性密碼…", ChangeTotpAsync);
-            void AddPart(string label, Func<string, Task> change)
+            AddPart("account.edit", RenameAccountAsync);
+            AddPart(account.SavedPassword ? "account.password_change" : "account.password_save", ChangePasswordAsync);
+            AddPart(account.SavedTotp ? "totp.key_update" : "totp.generate", ChangeTotpAsync);
+            void AddPart(string key, Func<string, Task> change)
             {
-                var item = new MenuFlyoutItem { Text = label };
+                var item = new MenuFlyoutItem { Text = Words.T(key) + "…" };
                 item.Click += (_, _) => _ = change(id);
                 parts.Items.Add(item);
             }
-            var edit = new DropDownButton { Content = "編輯", Flyout = parts, VerticalAlignment = VerticalAlignment.Center };
-            AutomationPropertiesName(edit, $"編輯 {account.Label}");
-            var remove = new Button { Content = "移除…", VerticalAlignment = VerticalAlignment.Center };
-            AutomationPropertiesName(remove, $"移除 {account.Label}");
+            var edit = new DropDownButton { Content = Words.T("common.edit"), Flyout = parts, VerticalAlignment = VerticalAlignment.Center };
+            AutomationPropertiesName(edit, Words.T("common.edit_named", ("name", account.Label)));
+            var remove = new Button { Content = Words.T("common.remove_more"), VerticalAlignment = VerticalAlignment.Center };
+            AutomationPropertiesName(remove, Words.T("common.remove_named", ("name", account.Label)));
             remove.Click += (_, _) => _ = RemoveAccountAsync(id);
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             buttons.Children.Add(edit);
@@ -134,7 +134,7 @@ public sealed partial class MainWindow
 
     /// <summary>
     /// The Credential Manager is read off the UI thread; the page only gets it while still waiting.
-    /// A locked account's secrets wait for 啟動遊戲, and the page says so.
+    /// A locked account's secrets wait for the launch button, and the page says so.
     /// </summary>
     private async void FillPassword()
     {
@@ -274,33 +274,26 @@ public sealed partial class MainWindow
         var lost = result.Result is HelloResult.Lost or HelloResult.Unavailable;
         // Only the settings offer to give the encrypted secrets up.
         var forget = lost && !launching && _accounts.Here.Any(a => a.Sealed);
-        const string typeIt = "欄位已經解鎖，請自己輸入後再按啟動遊戲。";
         var dialog = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,
             RequestedTheme = RootGrid.ActualTheme,
-            Title = forget ? "解不開儲存的密碼" : "無法用 Windows Hello 確認",
+            Title = Words.T(forget ? "unlock.forget_title" : "unlock.failed_title"),
             Content = new TextBlock
             {
                 MaxWidth = 440,
                 TextWrapping = TextWrapping.Wrap,
-                Text = result.Result switch
+                Text = Words.T(result.Result switch
                 {
-                    _ when forget =>
-                        "已加密的密碼和一次性密碼金鑰現在無法還原。可以關閉啟動遊戲時的確認，並移除這些資料，之後再重新儲存。"
-                            + "帳號的名稱和電子郵件會保留。",
-                    HelloResult.Lost =>
-                        "儲存的密碼和一次性密碼金鑰解不開，可能是 Windows Hello 重設過。" + typeIt
-                            + "要恢復自動填入，請到設定的「帳號」關閉啟動遊戲時的確認，再重新儲存。",
-                    HelloResult.Unavailable when launching =>
-                        "這台電腦現在無法使用 Windows Hello，所以沒有填入儲存的密碼和一次性密碼。" + typeIt
-                            + "到 Windows 設定的「帳戶 > 登入選項」設定 Windows Hello 後，就能恢復自動填入。",
-                    HelloResult.Unavailable => "這台電腦現在無法使用 Windows Hello。",
-                    _ => "Windows Hello 正在忙或嘗試太多次，請稍後再試。",
-                },
+                    _ when forget => "unlock.forget",
+                    HelloResult.Lost => "unlock.lost",
+                    HelloResult.Unavailable when launching => "unlock.unavailable",
+                    HelloResult.Unavailable => "unlock.unavailable_short",
+                    _ => "unlock.busy",
+                }),
             },
-            PrimaryButtonText = forget ? "關閉並移除" : "",
-            CloseButtonText = forget ? "取消" : "確定",
+            PrimaryButtonText = forget ? Words.T("unlock.forget_confirm") : "",
+            CloseButtonText = Words.T(forget ? "common.cancel" : "common.ok"),
             DefaultButton = ContentDialogButton.Close,
         };
         if (await _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask()) != ContentDialogResult.Primary) return;
@@ -322,9 +315,7 @@ public sealed partial class MainWindow
         var available = await HelloKey.IsAvailableAsync();
         // Already on stays switchable, so it can be turned off after Windows Hello goes away.
         UnlockSwitch.IsEnabled = available || _accounts.UnlockFirst;
-        UnlockDescription.Text = available
-            ? "用在同時儲存了密碼和一次性密碼的帳號：登入欄位會鎖住，按啟動遊戲並確認是你本人後，自動填入並直接登入。這些帳號的密碼和一次性密碼金鑰會用 Windows Hello 的金鑰加密。"
-            : "這台電腦還沒設定 Windows Hello，到 Windows 設定的「帳戶 > 登入選項」設定後就能使用。";
+        UnlockDescription.Text = Words.T(available ? "unlock.about" : "unlock.not_set");
     }
 
     private async void UnlockSwitch_Toggled(object sender, RoutedEventArgs e)
@@ -350,10 +341,11 @@ public sealed partial class MainWindow
     {
         var name = NameBox("");
         var email = EmailBox(_accounts.Selected is null ? _email : "");
-        var password = new PasswordBox { Header = "密碼（選填）", Description = Note("填了密碼就會存在 Windows 認證管理員，選這個帳號時自動填入。留空就不儲存。") };
-        var totp = new ToggleSwitch { Header = "讓 Aetheryte 產生一次性密碼", OnContent = "密碼和一次性密碼都存在這台電腦", OffContent = "關閉（預設）" };
-        var key = new TotpKeyField("金鑰（otpauth:// 連結或 Base32）");
-        var dialog = AccountDialog("新增帳號", "新增", name, email, password, totp, key.Panel);
+        var password = new PasswordBox { Header = Words.T("account.password_optional"), Description = Note(Words.T("account.password_hint")) };
+        var totp = new ToggleSwitch { Header = Words.T("totp.enable"), OnContent = "", OffContent = "" };
+        var key = new TotpKeyField(Words.T("totp.key"));
+        var dialog = AccountDialog(
+            Words.T("account.add"), Words.T("common.add"), name, email, password, totp, Note(Words.T("totp.off_about")), key.Panel);
         key.TickIn(dialog);
         void Check()
         {
@@ -403,7 +395,7 @@ public sealed partial class MainWindow
         if (_accounts.Find(id) is not { } account) return;
         var name = NameBox(account.Name);
         var email = EmailBox(account.Email);
-        var dialog = AccountDialog("編輯名稱與電子郵件", "儲存", name, email);
+        var dialog = AccountDialog(Words.T("account.edit"), Words.T("common.save"), name, email);
         email.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = email.Text.Contains('@');
         if (await ShowAsync(dialog) != ContentDialogResult.Primary) return;
         if (!_accounts.Edit(id, name.Text, email.Text))
@@ -421,13 +413,13 @@ public sealed partial class MainWindow
         if (_accounts.Find(id) is not { } account) return;
         var password = new PasswordBox
         {
-            Header = account.SavedPassword ? "新密碼" : "密碼",
-            Description = Note(account.SavedPassword
-                ? "只更新這台電腦儲存的密碼，不會更改遊戲帳號本身的密碼。"
-                : "密碼存在 Windows 認證管理員，選這個帳號時自動填入。"),
+            Header = Words.T(account.SavedPassword ? "account.password_new" : "account.password"),
+            Description = Note(Words.T(
+                account.SavedPassword ? "account.password_change_about" : "account.password_autofill")),
         };
-        var dialog = AccountDialog(account.SavedPassword ? "更改密碼" : "儲存密碼", "儲存", password);
-        if (account.SavedPassword) dialog.SecondaryButtonText = "移除儲存的密碼";
+        var dialog = AccountDialog(
+            Words.T(account.SavedPassword ? "account.password_change" : "account.password_save"), Words.T("common.save"), password);
+        if (account.SavedPassword) dialog.SecondaryButtonText = Words.T("account.password_remove");
         dialog.IsPrimaryButtonEnabled = false;
         password.PasswordChanged += (_, _) => dialog.IsPrimaryButtonEnabled = password.Password.Length > 0;
         await StoreAnswerAsync(id, "password", await ShowAsync(dialog), password.Password);
@@ -438,10 +430,11 @@ public sealed partial class MainWindow
     {
         if (_accounts.Find(id) is not { } account) return;
         if (!account.SavedTotp && !await ConfirmTotpRiskAsync()) return;
-        var key = new TotpKeyField(account.SavedTotp ? "新金鑰（otpauth:// 連結或 Base32）" : "金鑰（otpauth:// 連結或 Base32）");
-        var dialog = AccountDialog(account.SavedTotp ? "更新一次性密碼金鑰" : "產生一次性密碼", "儲存", key.Panel);
+        var key = new TotpKeyField(Words.T(account.SavedTotp ? "totp.key_new" : "totp.key"));
+        var dialog = AccountDialog(
+            Words.T(account.SavedTotp ? "totp.key_update" : "totp.generate"), Words.T("common.save"), key.Panel);
         key.TickIn(dialog);
-        if (account.SavedTotp) dialog.SecondaryButtonText = "移除金鑰";
+        if (account.SavedTotp) dialog.SecondaryButtonText = Words.T("totp.key_remove");
         dialog.IsPrimaryButtonEnabled = false;
         key.Changed += () => dialog.IsPrimaryButtonEnabled = key.Usable is not null;
         await StoreAnswerAsync(id, "totp", await ShowAsync(dialog), key.Usable);
@@ -455,11 +448,11 @@ public sealed partial class MainWindow
         if (_accounts.Selected?.Id == id) FillPage();
     }
 
-    private static TextBox NameBox(string text) => new() { Header = "名稱（選填）", MaxLength = 32, Text = text };
+    private static TextBox NameBox(string text) => new() { Header = Words.T("account.name_optional"), MaxLength = 32, Text = text };
 
     private static TextBox EmailBox(string text) => new()
     {
-        Header = "電子郵件",
+        Header = Words.T("account.email"),
         InputScope = new InputScope { Names = { new InputScopeName(InputScopeNameValue.EmailSmtpAddress) } },
         Text = text,
     };
@@ -478,7 +471,7 @@ public sealed partial class MainWindow
             Title = title,
             Content = new ScrollViewer { Content = content },
             PrimaryButtonText = confirm,
-            CloseButtonText = "取消",
+            CloseButtonText = Words.T("common.cancel"),
             DefaultButton = ContentDialogButton.Primary,
         };
     }
@@ -527,20 +520,20 @@ public sealed partial class MainWindow
             var code = typed.Trim().Length == 0 ? null : PreviewTotp(typed);
             Usable = code is null ? null : typed;
             _preview.Text = typed.Trim().Length == 0 ? ""
-                : code is null ? "看不懂這個金鑰。請貼上 otpauth:// 連結或 Base32 金鑰。"
-                : $"目前的一次性密碼：{code.Spaced}　跟手機上的一樣嗎？";
+                : code is null ? Words.T("totp.key_bad")
+                : $"{Words.T("login.otp_ready")}\n{code.Spaced}\n{Words.T("totp.compare")}";
         }
     }
 
     /// <summary>What keeping the key here gives up; 開啟 stays disabled until 我了解風險 is checked.</summary>
     private async Task<bool> ConfirmTotpRiskAsync()
     {
-        var understood = new CheckBox { Content = "我了解風險" };
+        var understood = new CheckBox { Content = Words.T("totp.understood") };
         var dialog = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,
             RequestedTheme = RootGrid.ActualTheme,
-            Title = "讓 Aetheryte 產生一次性密碼？",
+            Title = Words.T("totp.enable_title"),
             Content = new StackPanel
             {
                 Spacing = 12,
@@ -550,19 +543,18 @@ public sealed partial class MainWindow
                     new TextBlock
                     {
                         TextWrapping = TextWrapping.Wrap,
-                        Text = "一次性密碼原本在你的手機上，是登入的第二道關卡。開啟後，密碼和一次性密碼都會存在這台電腦。"
-                            + "能使用這台電腦帳號的人，就能直接登入你的遊戲帳號。",
+                        Text = Words.T("totp.risk"),
                     },
                     new TextBlock
                     {
                         TextWrapping = TextWrapping.Wrap,
-                        Text = "只在你自己使用、有開機密碼的電腦上開啟。手機上的驗證器請保留，換電腦或重灌時還需要它。",
+                        Text = Words.T("totp.risk_advice"),
                     },
                     understood,
                 },
             },
-            PrimaryButtonText = "開啟",
-            CloseButtonText = "取消",
+            PrimaryButtonText = Words.T("common.turn_on"),
+            CloseButtonText = Words.T("common.cancel"),
             DefaultButton = ContentDialogButton.Close,
             IsPrimaryButtonEnabled = false,
         };
@@ -577,10 +569,11 @@ public sealed partial class MainWindow
         {
             XamlRoot = Content.XamlRoot,
             RequestedTheme = RootGrid.ActualTheme,
-            Title = "移除帳號？",
-            Content = $"「{account.Label}」和它儲存的{(account.SavedTotp ? "密碼、一次性密碼金鑰" : "密碼")}都會從這台電腦移除。",
-            PrimaryButtonText = "移除",
-            CloseButtonText = "取消",
+            Title = Words.T("account.remove_title"),
+            Content = Words.T(
+                account.SavedTotp ? "account.remove_password_totp" : "account.remove_password", ("name", account.Label)),
+            PrimaryButtonText = Words.T("common.remove"),
+            CloseButtonText = Words.T("common.cancel"),
             DefaultButton = ContentDialogButton.Close,
         };
         if (await _dialogs.ShowAsync(() => dialog.ShowAsync().AsTask()) != ContentDialogResult.Primary) return;
@@ -600,14 +593,17 @@ public sealed partial class MainWindow
         RenderAccounts();
     }
 
+    private Message? _accountsError;
+
     private void ShowAccountsError(string? kind)
     {
-        AccountsErrorBar.Message = kind switch
+        _accountsError = Message.Key(kind switch
         {
-            "save" => "無法儲存設定，請確認資料夾可以寫入。",
-            "unavailable" => "找不到 Windows 認證管理員，無法讀取或儲存密碼。",
-            _ => "無法存取 Windows 認證管理員裡的密碼。",
-        };
+            "save" => "settings.save_unwritable",
+            "unavailable" => "secrets.missing",
+            _ => "secrets.denied",
+        });
+        AccountsErrorBar.Message = _accountsError.Shown;
         AccountsErrorBar.IsOpen = true;
     }
 

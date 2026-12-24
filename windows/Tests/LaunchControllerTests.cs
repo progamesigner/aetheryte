@@ -40,7 +40,7 @@ public sealed class LaunchControllerTests : IDisposable
         controller.Finished += () => Interlocked.Increment(ref _finished);
         controller.Attention += message =>
         {
-            lock (_attention) _attention.Add(message);
+            lock (_attention) _attention.Add(message.Shown);
         };
         return controller;
     }
@@ -60,11 +60,12 @@ public sealed class LaunchControllerTests : IDisposable
         Assert.True(condition(), "timed out");
     }
 
-    private static Task<(bool Ok, string? Message)> Login(LaunchController controller)
+    private static async Task<(bool Ok, string? Message)> Login(LaunchController controller)
     {
         var attempt = controller.BeginLogin();
         Assert.NotEqual(0, attempt);
-        return controller.SubmitLoginAsync(attempt, new LoginRequest("65", "70", "123456", "t"));
+        var (ok, message) = await controller.SubmitLoginAsync(attempt, new LoginRequest("65", "70", "123456", "t"));
+        return (ok, message?.Shown);
     }
 
     private static JsonObject Intent(string json) => (JsonObject)JsonNode.Parse(json)!;
@@ -147,7 +148,7 @@ public sealed class LaunchControllerTests : IDisposable
         await WaitFor(() => controller.Phase == LaunchPhase.Failed);
 
         Assert.Equal("2026.11.10.0000.0000", controller.PatchTarget);
-        Assert.Equal("遊戲更新失敗：disk full", controller.FailureMessage);
+        Assert.Equal("遊戲更新失敗：disk full", controller.FailureMessage?.Shown);
     }
 
     [Theory]
@@ -670,7 +671,7 @@ public sealed class LaunchControllerTests : IDisposable
     {
         Directory.CreateDirectory(Path.Combine(ProfilesDir, "existing"));
         var controller = MakeController(new FakeCore(), GameDir());
-        Assert.Equal(error, controller.ProfileNameError(name));
+        Assert.Equal(error, controller.ProfileNameError(name)?.Shown);
     }
 
     [Fact]
@@ -714,8 +715,8 @@ public sealed class LaunchControllerTests : IDisposable
     {
         var (controller, settings) = await ManagedProfiles("main", "alt", "main");
         File.WriteAllText(Path.Combine(SyncStateDir, "raider.json"), "{}");
-        Assert.Equal("已經有同名的設定檔", controller.RenameProfile("main", "ALT"));
-        Assert.Equal("default 是保留名稱", controller.RenameProfile("main", "Default"));
+        Assert.Equal("已經有同名的設定檔", controller.RenameProfile("main", "ALT")?.Shown);
+        Assert.Equal("default 是保留名稱", controller.RenameProfile("main", "Default")?.Shown);
         Assert.Equal(["alt.json", "main.json", "raider.json"], SyncRecords());
 
         Assert.Null(controller.RenameProfile("main", "raider"));
@@ -737,7 +738,7 @@ public sealed class LaunchControllerTests : IDisposable
     public async Task DeletingAProfileRecyclesItsFolderAndPicksTheDefaultIfItWasSelected()
     {
         var (controller, settings) = await ManagedProfiles("main", "alt", "main");
-        Assert.Equal("無法刪除設定檔：full", controller.DeleteProfile("main", _ => throw new IOException("full")));
+        Assert.Equal("無法刪除設定檔：full", controller.DeleteProfile("main", _ => throw new IOException("full"))?.Shown);
         Assert.Equal("main", controller.Profile);
         Assert.Equal(["alt", "main"], controller.Profiles());
 
@@ -813,7 +814,7 @@ public sealed class LaunchControllerTests : IDisposable
         Assert.True((await Login(controller)).Ok);
         await WaitFor(() => controller.Phase == LaunchPhase.Failed);
         const string message = "遊戲啟動後立即結束（結束代碼 0），請再試一次。";
-        Assert.Equal(message, controller.FailureMessage);
+        Assert.Equal(message, controller.FailureMessage?.Shown);
         Assert.Equal(["pull", "push"], core.SyncCalls);
         Assert.Equal(0, _finished);
         Assert.Contains(message, _attention);
@@ -837,7 +838,7 @@ public sealed class LaunchControllerTests : IDisposable
         Assert.True((await Login(controller)).Ok);
         Assert.True(controller.GameSessionActive);
         Assert.Equal("遊戲執行中", controller.TrayStatus);
-        Assert.Equal("Aetheryte：遊戲執行中", controller.TrayTooltip);
+        Assert.Equal("Aetheryte · 遊戲執行中", controller.TrayTooltip);
 
         // The game exits with 1 even when the player quits it normally.
         launcher.Exit.SetResult(1);
@@ -1032,7 +1033,8 @@ public sealed class LaunchControllerTests : IDisposable
         page.Gone();
         Assert.NotEqual(generation, page.Generation);
         core.LoginGate.Set();
-        Assert.Equal((false, "登入已取消"), await signIn);
+        var (ok, message) = await signIn;
+        Assert.Equal((false, "登入已取消"), (ok, message?.Shown));
         Assert.Equal(LaunchPhase.Ready, controller.Phase);
         Assert.Null(launcher.LastLaunch);
         Assert.DoesNotContain("login_succeeded", core.IntentTypes);
@@ -1139,7 +1141,7 @@ public sealed class LaunchControllerTests : IDisposable
 
         await WaitFor(() => Volatile.Read(ref timedOut) == 1);
         Assert.Equal(LaunchPhase.Ready, controller.Phase);
-        Assert.Equal("安全驗證逾時，請再試一次", LaunchController.LoginTimeoutMessage);
+        Assert.Equal("安全驗證逾時，請再試一次", LaunchController.LoginTimeoutMessage.Shown);
     }
 
     [Fact]
@@ -1324,6 +1326,7 @@ public sealed class LaunchControllerTests : IDisposable
         Assert.Equal("", Feeds.UpdatedText(default, now));
         Assert.Equal("剛剛更新", Feeds.UpdatedText(now.AddSeconds(-30), now));
         Assert.Equal("5 分鐘前更新", Feeds.UpdatedText(now.AddMinutes(-5), now));
+        Assert.Equal("2 小時前更新", Feeds.UpdatedText(now.AddHours(-2), now));
     }
 
     [Fact]

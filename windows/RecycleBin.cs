@@ -37,8 +37,8 @@ internal static unsafe partial class RecycleBin
                 Flags = Silent | NoConfirmation | AllowUndo | NoErrorUi | WantNukeWarning,
             };
             var result = SHFileOperation(&operation);
-            if (result != 0) throw new IOException($"資源回收筒無法接收這個資料夾（錯誤 0x{result:X}）。");
-            if (operation.Aborted != 0) throw new IOException("已取消。");
+            if (result != 0) throw new IOException(Words.T("profile.bin_refused", ("code", $"{result:X}")));
+            if (operation.Aborted != 0) throw new IOException(Words.T("common.cancelled"));
         }
     }
 }

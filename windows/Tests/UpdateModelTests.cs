@@ -151,7 +151,9 @@ public sealed class UpdateModelTests
         await updates.CheckAsync();
         Assert.Equal(UpdateStage.Available, updates.Stage);
         Assert.Equal("0.3.0", updates.Info!.Version);
-        Assert.Equal(["新功能", "修正"], updates.Info.Highlights);
+        Assert.Equal(["新功能", "修正"], updates.Info.Highlights("zh-TW"));
+        Assert.Equal(["New"], updates.Info.Highlights("en"));
+        Assert.Equal(["New"], updates.Info.Highlights("ja"));
         Assert.Equal(19000000, updates.Info.Size);
 
         await updates.DownloadAsync();

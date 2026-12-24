@@ -50,10 +50,11 @@ public static partial class Program
     private static void MissingRuntime()
     {
         var version = $"{Microsoft.WindowsAppSDK.Release.Major}.{Microsoft.WindowsAppSDK.Release.Minor}";
+        Words.Start(new JsonFileSettingsStore(Path.Combine(AppPaths.Current.Data, "config.json")), CoreBridge.TextsJson,
+            System.Globalization.CultureInfo.CurrentUICulture.Name);
         const uint YesNo = 0x4, Warning = 0x30, Yes = 6;
         var answer = MessageBoxW(0,
-            $"Aetheryte 需要 Windows App Runtime {version}，但這台電腦還沒有安裝。\n\n" +
-            "要開啟 Microsoft 的下載頁面嗎？也可以改用不需要另外安裝的完整版安裝程式。",
+            Words.T("start.runtime_missing", ("version", version)) + "\n\n" + Words.T("start.runtime_offer"),
             "Aetheryte", YesNo | Warning);
         if (answer == Yes)
         {

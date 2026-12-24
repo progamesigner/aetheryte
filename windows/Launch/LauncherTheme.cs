@@ -10,7 +10,7 @@ internal sealed record ThemeSurfaces(
 /// <summary>SVG path data to stroke: the motif is 24 × 24, the scene 320 × 92.</summary>
 internal sealed record ThemeArt(string Motif, string Scene);
 
-/// <summary>One theme from the core's catalogue; colours are <c>#RRGGBB</c>.</summary>
+/// <summary>One theme from the core's catalogue; colours are <c>#RRGGBB</c>, name and description text keys.</summary>
 internal sealed record LauncherTheme(
     string Id,
     string Group,

@@ -63,9 +63,9 @@ public sealed partial class MainWindow
         var percent = (int)Math.Round(u.Fraction * 100);
         UpdateText.Text = u.Stage switch
         {
-            UpdateStage.Downloading => $"下載中 {percent}%",
-            UpdateStage.Ready => "重新啟動以更新",
-            _ => $"{info.Version} 可更新",
+            UpdateStage.Downloading => Words.T("update.downloading", ("percent", $"{percent}")),
+            UpdateStage.Ready => Words.T("update.restart"),
+            _ => Words.T("update.pill", ("version", info.Version)),
         };
         UpdateText.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
         UpdateDot.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
@@ -73,19 +73,20 @@ public sealed partial class MainWindow
         UpdateRing.Value = percent;
         UpdateGlyph.Visibility = downloading ? Visibility.Collapsed : Visibility.Visible;
         UpdateGlyph.Glyph = u.Stage == UpdateStage.Ready ? UpdateGlyphCheck : UpdateGlyphArrow;
-        var name = u.Stage == UpdateStage.Available ? $"有新版本 {info.Version}" : UpdateText.Text;
+        var name = u.Stage == UpdateStage.Available ? Words.T("update.released", ("version", info.Version)) : UpdateText.Text;
         AutomationProperties.SetName(UpdateButton, name);
         ToolTipService.SetToolTip(UpdateButton, name);
 
         UpdateBadgeGlyph.Glyph = UpdateGlyph.Glyph;
-        UpdateTitle.Text = u.Stage == UpdateStage.Ready ? $"Aetheryte {info.Version} 已下載" : $"Aetheryte {info.Version} 已推出";
-        UpdateSubtitle.Text = u.Stage == UpdateStage.Ready ? "重新啟動後套用"
-            : u.Portable || info.Size <= 0 ? $"目前 {u.CurrentVersion}"
-            : $"目前 {u.CurrentVersion} · 約 {FormatMegabytes(info.Size)}";
+        UpdateTitle.Text = Words.T(
+            u.Stage == UpdateStage.Ready ? "update.ready" : "update.released", ("version", info.Version));
+        UpdateSubtitle.Text = u.Stage == UpdateStage.Ready ? Words.T("update.ready_about")
+            : u.Portable || info.Size <= 0 ? Words.T("update.current", ("version", u.CurrentVersion))
+            : Words.T("update.current_size", ("version", u.CurrentVersion), ("size", FormatMegabytes(info.Size)));
 
         UpdateNotesPanel.Visibility = u.Stage == UpdateStage.Available ? Visibility.Visible : Visibility.Collapsed;
         UpdateNotesList.Children.Clear();
-        foreach (var line in info.Highlights)
+        foreach (var line in info.Highlights(Words.Language))
         {
             UpdateNotesList.Children.Add(new TextBlock { Text = "• " + line, TextWrapping = TextWrapping.Wrap });
         }
@@ -93,8 +94,8 @@ public sealed partial class MainWindow
 
         UpdateProgressPanel.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
         UpdateProgressBar.Value = percent;
-        UpdateProgressText.Text =
-            $"已下載 {FormatMegabytes(u.Downloaded)} / {FormatMegabytes(info.Size)}，可以照常登入、玩遊戲。";
+        UpdateProgressText.Text = Words.T(
+            "update.progress", ("done", FormatMegabytes(u.Downloaded)), ("total", FormatMegabytes(info.Size)));
 
         var note = UpdateNoteText(u);
         UpdateNote.Message = note ?? "";
@@ -103,21 +104,20 @@ public sealed partial class MainWindow
         UpdateLaterButton.Visibility = downloading ? Visibility.Collapsed : Visibility.Visible;
         UpdateActionButton.Content = u.Stage switch
         {
-            UpdateStage.Downloading => "在背景下載",
-            UpdateStage.Ready => "立即重新啟動",
-            _ => u.Portable ? "前往下載" : "下載並更新",
+            UpdateStage.Downloading => Words.T("update.background"),
+            UpdateStage.Ready => Words.T("update.restart_now"),
+            _ => Words.T(u.Portable ? "update.goto" : "update.install"),
         };
         UpdateActionButton.IsEnabled = u.Stage != UpdateStage.Ready || !UpdateRestartBlocked;
     }
 
     private string? UpdateNoteText(UpdateModel u) => u.Stage switch
     {
-        UpdateStage.Available when u.Failure is { } failure => failure,
-        UpdateStage.Available when u.Portable => "免安裝版需要到下載頁面取得新的壓縮檔，解壓縮後覆蓋舊的資料夾，data 資料夾會保留。",
-        UpdateStage.Ready when _controller.Phase == LaunchPhase.GameRunning =>
-            "遊戲執行中不會打擾你，結束遊戲、關閉 Aetheryte 後會自動安裝。",
-        UpdateStage.Ready when UpdateRestartBlocked => "目前的工作完成後才能重新啟動。",
-        UpdateStage.Ready => "不急著重新啟動也沒關係，下次關閉 Aetheryte 時會自動安裝。",
+        UpdateStage.Available when u.Failure is { } failure => failure.Shown,
+        UpdateStage.Available when u.Portable => Words.T("update.portable"),
+        UpdateStage.Ready when _controller.Phase == LaunchPhase.GameRunning => Words.T("update.after_game"),
+        UpdateStage.Ready when UpdateRestartBlocked => Words.T("update.after_task"),
+        UpdateStage.Ready => Words.T("update.restart_later"),
         _ => null,
     };
 

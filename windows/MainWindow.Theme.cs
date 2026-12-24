@@ -14,8 +14,12 @@ namespace Aetheryte.Windows;
 public sealed partial class MainWindow
 {
     private const string ThemeKey = "theme";
-    private static readonly (string Group, string Title, int Columns)[] ThemeGroups =
-        [("general", "一般主題", 3), ("game", "遊戲主題", 4), ("festival", "節慶主題（底色跟隨系統的淺色或深色）", 5)];
+    private static readonly (string Group, string Title, string? Note, int Columns)[] ThemeGroups =
+    [
+        ("general", "theme.group_general", null, 3),
+        ("game", "theme.group_game", null, 4),
+        ("festival", "theme.group_festival", "theme.festival_note", 5),
+    ];
 
     private readonly IReadOnlyList<LauncherTheme> _themes = LauncherTheme.Parse(CoreBridge.ThemesJson());
     private readonly List<(Path Drawing, LauncherTheme Theme)> _themeSamples = [];
@@ -175,13 +179,24 @@ public sealed partial class MainWindow
 
     private void BuildThemeCards()
     {
-        foreach (var (group, title, columns) in ThemeGroups)
+        ThemeList.Children.Clear();
+        _themeSamples.Clear();
+        foreach (var (group, title, note, columns) in ThemeGroups)
         {
             ThemeList.Children.Add(new TextBlock
             {
                 Style = (Style)RootGrid.Resources["SettingsGroupHeaderStyle"],
-                Text = title,
+                Text = Words.T(title),
             });
+            if (note is not null)
+            {
+                ThemeList.Children.Add(new TextBlock
+                {
+                    Margin = new Thickness(0, -4, 0, 8),
+                    Style = (Style)RootGrid.Resources["SettingsDescriptionStyle"],
+                    Text = Words.T(note),
+                });
+            }
             var grid = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
             for (var i = 0; i < columns; i++) grid.ColumnDefinitions.Add(new ColumnDefinition());
             var index = 0;
@@ -219,13 +234,13 @@ public sealed partial class MainWindow
             }
             body.Children.Add(colors);
         }
-        body.Children.Add(new TextBlock { HorizontalAlignment = HorizontalAlignment.Center, Text = theme.Name });
+        body.Children.Add(new TextBlock { HorizontalAlignment = HorizontalAlignment.Center, Text = Words.T(theme.Name) });
         if (theme.Art is null)
         {
             body.Children.Add(new TextBlock
             {
                 Style = (Style)RootGrid.Resources["SettingsDescriptionStyle"],
-                Text = theme.Description,
+                Text = Words.T(theme.Description),
                 TextAlignment = TextAlignment.Center,
             });
         }
@@ -236,8 +251,8 @@ public sealed partial class MainWindow
             Content = body,
             IsChecked = theme == _theme,
         };
-        AutomationProperties.SetName(card, theme.Name);
-        AutomationProperties.SetHelpText(card, theme.Description);
+        AutomationProperties.SetName(card, Words.T(theme.Name));
+        AutomationProperties.SetHelpText(card, Words.T(theme.Description));
         card.Checked += (_, _) => PickTheme(theme);
         return card;
     }

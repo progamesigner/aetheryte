@@ -21,7 +21,9 @@ internal static class Feeds
     {
         if (fetched == default) return "";
         var minutes = (int)(now - fetched).TotalMinutes;
-        return minutes < 1 ? "剛剛更新" : $"{minutes} 分鐘前更新";
+        return minutes < 1 ? Words.T("worlds.updated_now")
+            : minutes < 60 ? Words.T("worlds.updated_minutes", ("n", $"{minutes}"))
+            : Words.T("worlds.updated_hours", ("n", $"{minutes / 60}"));
     }
 
     public static Uri? ExternalUri(string? url) =>

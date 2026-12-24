@@ -28,7 +28,7 @@
 
   <!-- `-p:WindowsAppSDKSelfContained=false` builds the slim variant that needs the installed runtime. -->
   <PropertyGroup Condition="'$(WindowsAppSDKSelfContained)'!='true'">
-    <!-- Program.Main loads the runtime itself, so a missing one gets a message in Chinese. -->
+    <!-- Program.Main loads the runtime itself, so a missing one gets a message. -->
     <WindowsAppSdkBootstrapInitialize>false</WindowsAppSdkBootstrapInitialize>
     <!-- The auto-initializer used to pull in the Release and Runtime version constants Main needs. -->
     <WindowsAppSdkIncludeVersionInfo>true</WindowsAppSdkIncludeVersionInfo>

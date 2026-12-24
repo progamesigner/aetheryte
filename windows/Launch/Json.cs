@@ -22,7 +22,8 @@ internal static class Json
     public static bool IsOk(JsonElement root) =>
         root.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True;
 
-    public static string Error(JsonElement root) => String(root, "error") ?? "未知錯誤";
+    public static Message Error(JsonElement root, string otherwise = "common.unknown_error") =>
+        (root.TryGetProperty("error", out var error) ? Message.Read(error) : null) ?? Message.Key(otherwise);
 
     public static string? String(JsonElement element, string name) =>
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value)

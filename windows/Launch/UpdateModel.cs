@@ -33,7 +33,14 @@ internal sealed class InnoSetupRunner : IInstallerRunner
 }
 
 /// <summary>A newer launcher, from the core's signed update manifest.</summary>
-internal sealed record UpdateInfo(string Version, string NotesUrl, IReadOnlyList<string> Highlights, string? FileJson, long Size);
+internal sealed record UpdateInfo(
+    string Version, string NotesUrl, IReadOnlyDictionary<string, IReadOnlyList<string>> Notes, string? FileJson, long Size)
+{
+    /// <summary>The notes in this language, else in the first one there is.</summary>
+    public IReadOnlyList<string> Highlights(string language) =>
+        Notes.TryGetValue(language, out var own) ? own
+            : Notes.OrderBy(note => note.Key, StringComparer.Ordinal).Select(note => note.Value).FirstOrDefault() ?? [];
+}
 
 internal enum UpdateStage
 {
@@ -89,7 +96,7 @@ internal sealed class UpdateModel
     public UpdateStage Stage { get; private set; }
     public UpdateInfo? Info { get; private set; }
     public long Downloaded { get; private set; }
-    public string? Failure { get; private set; }
+    public Message? Failure { get; private set; }
     /// <summary>"稍後" folds the pill to an icon until the next launch.</summary>
     public bool Collapsed { get; private set; }
     public string CurrentVersion { get; }
@@ -155,15 +162,13 @@ internal sealed class UpdateModel
             if (!Json.IsOk(root) || !root.TryGetProperty("result", out var result)
                 || result.ValueKind != JsonValueKind.Object) return null;
             if (Json.String(result, "version") is not { } version) return null;
-            var highlights = new List<string>();
+            var highlights = new Dictionary<string, IReadOnlyList<string>>();
             if (result.TryGetProperty("notes", out var notes) && notes.ValueKind == JsonValueKind.Object)
             {
-                var lines = notes.TryGetProperty("zh-TW", out var own) ? own
-                    : notes.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal).Select(p => p.Value).FirstOrDefault();
-                if (lines.ValueKind == JsonValueKind.Array)
+                foreach (var lines in notes.EnumerateObject().Where(lines => lines.Value.ValueKind == JsonValueKind.Array))
                 {
-                    highlights.AddRange(lines.EnumerateArray()
-                        .Where(l => l.ValueKind == JsonValueKind.String).Select(l => l.GetString()!));
+                    highlights[lines.Name] = [.. lines.Value.EnumerateArray()
+                        .Where(l => l.ValueKind == JsonValueKind.String).Select(l => l.GetString()!)];
                 }
             }
             string? fileJson = null;
@@ -187,7 +192,7 @@ internal sealed class UpdateModel
         if (Stage != UpdateStage.Available || Portable || Info is not { } info) return;
         if (info.FileJson is not { } fileJson)
         {
-            Failure = "這個版本沒有這種安裝方式的更新檔。";
+            Failure = Message.Key("update.no_file");
             Changed?.Invoke();
             return;
         }
@@ -229,7 +234,7 @@ internal sealed class UpdateModel
         else
         {
             Stage = UpdateStage.Available;
-            Failure = "下載失敗，請稍後再試。";
+            Failure = Message.Key("update.download_failed");
         }
         Changed?.Invoke();
     }

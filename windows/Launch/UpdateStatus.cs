@@ -10,31 +10,34 @@ internal static class UpdateStatus
     public static UpdateStatusText Describe(UpdateModel u, DateTimeOffset now, TimeZoneInfo zone)
     {
         string When(DateTimeOffset at) => TimeLabel(at, now, zone);
-        if (u.Checking) return new("正在檢查更新…", null, "檢查中", false, false);
+        if (u.Checking) return new(Words.T("update.checking_now"), null, Words.T("update.checking"), false, false);
         if (u.CheckFailure == "not_configured")
         {
-            return new("這個版本沒有內建更新金鑰，不會檢查更新", null, "檢查更新", false, false);
+            return new(Words.T("update.no_key"), null, Words.T("update.check"), false, false);
         }
         if (u.Stage != UpdateStage.None && u.Info is { } info)
         {
-            var line = u.LastChecked is { } at ? $"有新版本 {info.Version} · 上次檢查：{When(at)}" : $"有新版本 {info.Version}";
-            return new(line, null, "查看更新", true, true);
+            var line = u.LastChecked is { } at
+                ? Words.T("update.found", ("version", info.Version), ("time", When(at)))
+                : Words.T("update.released", ("version", info.Version));
+            return new(line, null, Words.T("update.view"), true, true);
         }
         if (u.CheckFailure is { } kind && u.LastAttempt is { } attempt)
         {
-            var detail = u.LastChecked is { } good ? $"上次成功檢查：{When(good)}" : null;
-            return new($"{Reason(kind)} · 上次嘗試：{When(attempt)}", detail, "檢查更新", true, false);
+            var detail = u.LastChecked is { } good ? Words.T("update.last_success", ("time", When(good))) : null;
+            var line = Words.T("update.last_tried", ("message", Words.T(Reason(kind))), ("time", When(attempt)));
+            return new(line, detail, Words.T("update.check"), true, false);
         }
-        if (u.LastChecked is { } last) return new($"已是最新版本 · 上次檢查：{When(last)}", null, "檢查更新", true, false);
-        return new("尚未檢查更新", null, "檢查更新", true, false);
+        var checkedLine = u.LastChecked is { } last ? Words.T("update.latest", ("time", When(last))) : Words.T("update.never");
+        return new(checkedLine, null, Words.T("update.check"), true, false);
     }
 
     private static string Reason(string kind) => kind switch
     {
-        "network" => "無法連線到更新伺服器",
-        "signature" => "更新資訊的簽章驗證失敗",
-        "format" => "無法辨識更新資訊",
-        _ => "檢查更新時發生錯誤",
+        "network" => "update.offline",
+        "signature" => "update.bad_signature",
+        "format" => "update.unreadable",
+        _ => "update.check_failed",
     };
 
     /// <summary>今天 14:32, 昨天 09:10, else the full date, all in the given zone.</summary>
@@ -43,8 +46,8 @@ internal static class UpdateStatus
         var local = TimeZoneInfo.ConvertTime(at, zone);
         var today = TimeZoneInfo.ConvertTime(now, zone).Date;
         var time = local.ToString("HH:mm", CultureInfo.InvariantCulture);
-        if (local.Date == today) return $"今天 {time}";
-        if (local.Date == today.AddDays(-1)) return $"昨天 {time}";
+        if (local.Date == today) return Words.T("update.today", ("time", time));
+        if (local.Date == today.AddDays(-1)) return Words.T("update.yesterday", ("time", time));
         return local.ToString("yyyy/MM/dd HH:mm", CultureInfo.InvariantCulture);
     }
 }
