@@ -61,6 +61,7 @@ private struct GeneralSettings: View {
         }
         .formStyle(.grouped)
         .modifier(ThemedForm())
+        .modifier(FittedTab())
     }
 
     private func section(
@@ -129,6 +130,14 @@ private struct ThemedForm: ViewModifier {
 
     func body(content: Content) -> some View {
         content.scrollContentBackground(look.window == nil ? .automatic : .hidden)
+    }
+}
+
+/// Sizes the window to a tab whose content can outgrow the screen, which scrolls past the limit.
+private struct FittedTab: ViewModifier {
+    func body(content: Content) -> some View {
+        // Without its own height, a tab keeps the window as low as the shortest tab shown before it.
+        content.frame(maxHeight: 600).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -202,6 +211,7 @@ private struct AccountSettings: View {
         }
         .formStyle(.grouped)
         .modifier(ThemedForm())
+        .modifier(FittedTab())
         .sheet(item: $editing) { task in
             switch task {
             case .add(let email):
