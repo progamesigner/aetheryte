@@ -14,6 +14,7 @@ use aetheryte_core::region::Region;
 use aetheryte_core::runtime::Runtime;
 use aetheryte_core::secrets::{self, SecretKind};
 use aetheryte_core::sync::{self, Side, SyncOutcome, SyncSpec};
+use aetheryte_core::theme::{self, Scheme, Theme};
 use aetheryte_core::totp::Code;
 use aetheryte_core::update::{self, Available};
 use relm4::MessageBroker;
@@ -66,6 +67,8 @@ pub enum Msg {
     Close,
     Tick,
     Theme,
+    /// A theme id picked in the preferences.
+    PickTheme(&'static str),
     ReloadPage,
     /// The web view started a new load; the old page and its login are gone.
     PageLoading,
@@ -168,6 +171,7 @@ impl std::fmt::Debug for Msg {
             Self::Close => "Close",
             Self::Tick => "Tick",
             Self::Theme => "Theme",
+            Self::PickTheme(_) => "PickTheme",
             Self::ReloadPage => "ReloadPage",
             Self::PageLoading => "PageLoading",
             Self::UpdateChecked(_) => "UpdateChecked",
@@ -335,7 +339,7 @@ impl Component for App {
         let widgets = ui::build(&root, &input, login_view(input.clone()));
         install_actions(&input);
         let style = adw::StyleManager::default();
-        for name in ["dark", "accent-color"] {
+        for name in ["dark", "accent-color", "high-contrast"] {
             let input = input.clone();
             style.connect_notify_local(Some(name), move |_, _| input.emit(Msg::Theme));
         }
@@ -408,6 +412,7 @@ impl Component for App {
             update_attempt: None,
         };
         model.show_account(&widgets);
+        model.apply_theme(&widgets);
         ComponentParts { model, widgets }
     }
 
@@ -721,7 +726,12 @@ impl Component for App {
                 self.window_visible = visible;
                 self.refresh_tray();
             }
-            Msg::Theme => self.send_theme(widgets),
+            Msg::Theme => self.apply_theme(widgets),
+            Msg::PickTheme(id) => {
+                self.config.theme = id.to_owned();
+                self.apply_theme(widgets);
+                save(&self.data, &self.config, widgets);
+            }
             Msg::PageLoading => self.page_gone(widgets),
             Msg::ReloadPage => {
                 self.page_gone(widgets);
@@ -889,6 +899,7 @@ impl Component for App {
                     &home_relative(&prefix),
                     logic::release_tag(proton::PROTON.url),
                     logic::release_tag(proton::UMU.url),
+                    self.theme(),
                 );
                 prefs.dialog.present(Some(root));
                 widgets.prefs = Some(prefs);
@@ -1616,7 +1627,7 @@ impl App {
                     .config
                     .selected()
                     .map_or(self.email.clone(), |a| a.email.clone());
-                for message in logic::ready_messages(theme(), locked, &email) {
+                for message in logic::ready_messages(theme_message(self.theme()), locked, &email) {
                     post(&widgets.web, message);
                 }
                 self.fill_password(sender);
@@ -1631,7 +1642,12 @@ impl App {
                 }
                 self.refresh_button(widgets);
             }
-            PageMessage::Size(height) => widgets.web.set_height_request(height.ceil() as i32),
+            PageMessage::Size(height) => {
+                let height = height.ceil() as i32;
+                widgets.web.set_height_request(height);
+                widgets.web_height.set_maximum_size(height);
+                widgets.web_height.set_tightening_threshold(height);
+            }
             PageMessage::SubmitIntent => self.request_submit(widgets, sender),
             PageMessage::Verifying { .. } => {
                 if let Some(next) = next {
@@ -2005,9 +2021,24 @@ impl App {
         attention(root, message);
     }
 
-    fn send_theme(&self, widgets: &Widgets) {
+    fn theme(&self) -> &'static Theme {
+        theme::theme(Some(&self.config.theme))
+    }
+
+    /// Recolours the window, its drawings and the login page; also after a system change.
+    fn apply_theme(&self, widgets: &Widgets) {
+        let theme = self.theme();
+        let style = adw::StyleManager::default();
+        style.set_color_scheme(match theme.scheme {
+            None => adw::ColorScheme::Default,
+            Some(Scheme::Light) => adw::ColorScheme::ForceLight,
+            Some(Scheme::Dark) => adw::ColorScheme::ForceDark,
+        });
+        let css = logic::theme_css(theme, style.is_dark(), style.is_high_contrast());
+        widgets.theme_css.load_from_string(&css);
+        widgets.festival.set(theme.art);
         if self.page_ready {
-            post(&widgets.web, theme());
+            post(&widgets.web, theme_message(theme));
         }
     }
 
@@ -2408,10 +2439,15 @@ fn login_view(input: relm4::Sender<Msg>) -> webkit6::WebView {
     view
 }
 
-/// The theme message from the system's light/dark choice and accent colour.
-fn theme() -> serde_json::Value {
+/// The theme message for the style in effect; high contrast keeps the system's colours.
+fn theme_message(theme: &Theme) -> serde_json::Value {
     let style = adw::StyleManager::default();
     let dark = style.is_dark();
+    let own = !style.is_high_contrast();
+    let surfaces = theme.surfaces.filter(|_| own);
+    if let Some(accent) = if dark { theme.dark } else { theme.light }.filter(|_| own) {
+        return logic::theme_message(dark, accent.link, surfaces);
+    }
     let accent = style.accent_color().to_standalone_rgba(dark);
     let hex = format!(
         "#{:02x}{:02x}{:02x}",
@@ -2419,7 +2455,7 @@ fn theme() -> serde_json::Value {
         (accent.green() * 255.0).round() as u8,
         (accent.blue() * 255.0).round() as u8
     );
-    logic::theme_message(dark, &hex)
+    logic::theme_message(dark, &hex, surfaces)
 }
 
 /// Writes config.json; a failure is shown as a toast.

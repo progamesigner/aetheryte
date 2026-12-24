@@ -3,6 +3,7 @@
 use aetheryte_core::feeds::{NewsCategory, NewsItem, World};
 use aetheryte_core::layout::RegionLayout;
 use aetheryte_core::patch::version::Repository;
+use aetheryte_core::theme::{Surfaces, Theme};
 use serde_json::{Value, json};
 
 /// What the login panel shows; the main button and the page lock follow from it.
@@ -221,10 +222,47 @@ pub fn is_https(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|url| url.scheme() == "https" && url.host_str().is_some())
 }
 
+/// The style sheet that recolours libadwaita for a theme; empty keeps the system's own look.
+pub fn theme_css(theme: &Theme, dark: bool, high_contrast: bool) -> String {
+    let mut css = String::new();
+    // High contrast is a need, a theme only a preference.
+    if high_contrast {
+        return css;
+    }
+    if let Some(a) = if dark { theme.dark } else { theme.light } {
+        css += &format!(
+            ":root {{ --accent-bg-color: {}; --accent-fg-color: {}; --accent-color: {}; }}\n",
+            a.accent, a.on_accent, a.link
+        );
+    }
+    if let Some(s) = theme.surfaces {
+        css += ":root {";
+        for (names, back) in [
+            (&["window", "headerbar", "dialog"][..], s.window),
+            (&["card", "popover"][..], s.card),
+            (&["view"][..], s.field),
+        ] {
+            for name in names {
+                css += &format!(" --{name}-bg-color: {back}; --{name}-fg-color: {};", s.text);
+            }
+        }
+        css += &format!(
+            " --headerbar-backdrop-color: {}; --success-color: {}; }}\n",
+            s.window, s.ok
+        );
+        css += &format!(
+            ".card, .boxed-list {{ outline: {}px solid {}; outline-offset: -{0}px; }}\n",
+            s.frame_width, s.frame
+        );
+        css += &format!(".dim-label {{ color: {}; opacity: 1; }}\n", s.secondary);
+    }
+    css
+}
+
 /// The `theme` message for libadwaita's light or dark style; `focus` is the accent as #rrggbb.
-pub fn theme_message(dark: bool, focus: &str) -> Value {
+pub fn theme_message(dark: bool, focus: &str, surfaces: Option<Surfaces>) -> Value {
     let pick = |light: &str, dark_value: &str| if dark { dark_value } else { light }.to_owned();
-    json!({
+    let mut message = json!({
         "type": "theme",
         "platform": "linux",
         "scheme": if dark { "dark" } else { "light" },
@@ -244,7 +282,19 @@ pub fn theme_message(dark: bool, focus: &str) -> Value {
             "--ae-radius": "9px",
             "--ae-field-height": "36px",
         },
-    })
+    });
+    if let Some(s) = surfaces {
+        for (name, value) in [
+            ("--ae-text", s.text),
+            ("--ae-text-secondary", s.secondary),
+            ("--ae-field-bg", s.field),
+            ("--ae-field-border", s.line),
+            ("--ae-field-border-bottom", s.line),
+        ] {
+            message["vars"][name] = value.into();
+        }
+    }
+    message
 }
 
 /// The newest game patch; expansion patches carry their own versions and never name the game's.
@@ -1638,7 +1688,7 @@ mod tests {
 
     #[test]
     fn theme_carries_every_contract_variable() {
-        let message = theme_message(true, "#81d0ff");
+        let message = theme_message(true, "#81d0ff", None);
         assert_eq!(message["platform"], "linux");
         assert_eq!(message["scheme"], "dark");
         assert_eq!(message["vars"]["--ae-focus-style"], "ring");
@@ -1662,9 +1712,34 @@ mod tests {
             assert!(message["vars"][name].is_string(), "{name}");
         }
         assert_ne!(
-            theme_message(false, "#000000")["vars"]["--ae-text"],
+            theme_message(false, "#000000", None)["vars"]["--ae-text"],
             message["vars"]["--ae-text"]
         );
+    }
+
+    #[test]
+    fn themes_recolour_the_window_and_the_page_alike() {
+        use aetheryte_core::theme::theme;
+        let system = theme(None);
+        assert_eq!(theme_css(system, true, false), "");
+
+        let classic = theme(Some("classic-ff"));
+        let css = theme_css(classic, true, false);
+        assert!(css.contains("--window-bg-color: #22009C;"));
+        assert!(css.contains("--accent-bg-color: #5150C7;"));
+        assert_eq!(theme_css(classic, true, true), "", "high contrast wins");
+        let vars = &theme_message(true, "#5150c7", classic.surfaces)["vars"];
+        assert_eq!(vars["--ae-field-bg"], "#1A0078");
+        assert_eq!(vars["--ae-text"], "#FFFFFF");
+
+        let starlight = theme(Some("starlight"));
+        let (light, dark) = (
+            theme_css(starlight, false, false),
+            theme_css(starlight, true, false),
+        );
+        assert!(light.contains("--accent-bg-color: #664229;"));
+        assert!(dark.contains("--accent-bg-color: #E6CF73;"));
+        assert!(!light.contains("--window-bg-color"));
     }
 
     #[test]

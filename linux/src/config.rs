@@ -13,6 +13,8 @@ pub struct Config {
     pub region: String,
     pub regions: BTreeMap<String, RegionConfig>,
     pub accounts: Vec<Account>,
+    /// A theme id from the core; empty follows the system.
+    pub theme: String,
     /// The last update check that read a verified manifest, in ISO 8601 UTC.
     #[serde(rename = "lastUpdateCheck")]
     pub last_update_check: String,

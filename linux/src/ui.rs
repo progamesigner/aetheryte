@@ -1,11 +1,14 @@
 //! Builds the main window and the preferences dialog; the flow in `app.rs` fills them in.
 
 use relm4::adw::{self, prelude::*};
-use relm4::gtk::{self, gdk, gio, glib};
+use relm4::gtk::{self, gdk, gio, glib, gsk};
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
+use aetheryte_core::scatter::{self, Layout, Rect, Spot};
 use aetheryte_core::secrets::SecretKind;
+use aetheryte_core::theme::{Art, Group, THEMES, Theme};
 
 use crate::app::{AccountForm, AccountPart, Folder, Msg};
 use crate::config::Account;
@@ -37,6 +40,10 @@ const CSS: &str = "
 .update-dot { min-width: 6px; min-height: 6px; border-radius: 3px; background: var(--accent-bg-color); }
 .update-badge { min-width: 40px; min-height: 40px; border-radius: 8px;
   background: var(--accent-bg-color); color: var(--accent-fg-color); }
+.theme-art { color: var(--accent-color); }
+.theme-card { padding: 8px; }
+.theme-card:checked { box-shadow: inset 0 0 0 2px var(--accent-color); }
+.theme-swatch { border-radius: 5px; }
 .update-notes-fade { min-height: 32px; background: linear-gradient(to bottom, transparent, var(--popover-bg-color)); }
 ";
 
@@ -60,6 +67,8 @@ pub struct Widgets {
     pub account_button: gtk::MenuButton,
     pub stack: gtk::Stack,
     pub web: webkit6::WebView,
+    /// Holds the page to its own height; alone, the web view never shrinks again.
+    pub web_height: adw::Clamp,
     pub progress_title: gtk::Label,
     pub spinner: adw::Spinner,
     pub bar: gtk::ProgressBar,
@@ -71,6 +80,10 @@ pub struct Widgets {
     pub conflicts: gtk::Box,
     pub choices: Vec<(String, gtk::CheckButton, gtk::CheckButton)>,
     pub version: gtk::Label,
+    /// The festival drawing under the fields, and its small ones beside the window title.
+    pub festival: Festival,
+    /// The current theme's colours, over the app's own style sheet.
+    pub theme_css: gtk::CssProvider,
     pub action: adw::SplitButton,
     pub update: Update,
     pub prefs: Option<Prefs>,
@@ -442,7 +455,16 @@ pub fn build(
     web: webkit6::WebView,
 ) -> Widgets {
     install_css();
+    let theme_css = gtk::CssProvider::new();
+    if let Some(display) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &theme_css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+        );
+    }
     let header = adw::HeaderBar::new();
+    header.set_title_widget(Some(&label("Aetheryte", &["title"])));
 
     let region = gtk::MenuButton::builder()
         .tooltip_text("區域")
@@ -783,7 +805,6 @@ pub fn build(
     lower.append(&news_side);
 
     let card = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    card.add_css_class("card");
     card.add_css_class("login-card");
     card.set_size_request(360, -1);
     let account_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -812,7 +833,12 @@ pub fn build(
         .transition_type(gtk::StackTransitionType::Crossfade)
         .build();
     let form = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    form.append(&web);
+    web.set_vexpand(false);
+    let web_height = adw::Clamp::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .child(&web)
+        .build();
+    form.append(&web_height);
     stack.add_named(&form, Some("form"));
 
     let progress = gtk::Box::new(gtk::Orientation::Vertical, 10);
@@ -888,6 +914,15 @@ pub fn build(
     let sender = input.clone();
     action.connect_clicked(move |_| sender.emit(Msg::Action));
     card.append(&action);
+    // The drawings lie between the card's own background and what it holds.
+    let card_art = art_area();
+    let panel = gtk::Overlay::builder()
+        .child(&card_art)
+        .overflow(gtk::Overflow::Hidden)
+        .css_classes(["card"])
+        .build();
+    panel.add_overlay(&card);
+    panel.set_measure_overlay(&card, true);
     // A wrapping label's natural width is its whole line; the clamp keeps the card at 360.
     lower.append(
         &adw::Clamp::builder()
@@ -895,7 +930,7 @@ pub fn build(
             .tightening_threshold(360)
             // Set, not left alone: the progress text's hexpand would otherwise widen the card.
             .hexpand(false)
-            .child(&card)
+            .child(&panel)
             .build(),
     );
     content.append(&lower);
@@ -906,7 +941,27 @@ pub fn build(
     view.add_top_bar(&header);
     view.add_top_bar(&banner);
     view.set_content(Some(&toasts));
-    root.set_content(Some(&view));
+    let window_art = art_area();
+    let layers = gtk::Overlay::builder().child(&window_art).build();
+    layers.add_overlay(&view);
+    layers.set_measure_overlay(&view, true);
+    root.set_content(Some(&layers));
+    let festival = Festival::new(FestivalParts {
+        window_art,
+        card_art,
+        header,
+        banner: hero.clone(),
+        news_side,
+        news: news.clone(),
+        stack: stack.clone(),
+        version: version.clone(),
+        action: action.clone(),
+        paths: RefCell::default(),
+    });
+    update.pill.connect_visible_notify({
+        let festival = festival.clone();
+        move |_| festival.redraw()
+    });
 
     Widgets {
         toasts,
@@ -926,6 +981,7 @@ pub fn build(
         account_button,
         stack,
         web,
+        web_height,
         progress_title,
         spinner,
         bar,
@@ -937,6 +993,8 @@ pub fn build(
         conflicts,
         choices: Vec::new(),
         version,
+        festival,
+        theme_css,
         action,
         update,
         prefs: None,
@@ -1030,14 +1088,337 @@ fn folder_button(input: &relm4::Sender<Msg>, label: &str, msg: fn() -> Msg) -> g
     button
 }
 
+/// How strongly the login card's scene shows behind the version line and the fields.
+const SCENE_OPACITY: f32 = 0.34;
+
+fn art_area() -> gtk::DrawingArea {
+    gtk::DrawingArea::builder()
+        .css_classes(["theme-art"])
+        .can_target(false)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build()
+}
+
+/// A festival's drawings: motifs around the window and a scene in the login card.
+#[derive(Clone)]
+pub struct Festival(Rc<FestivalParts>);
+
+struct FestivalParts {
+    window_art: gtk::DrawingArea,
+    card_art: gtk::DrawingArea,
+    header: adw::HeaderBar,
+    banner: gtk::Overlay,
+    news_side: gtk::Box,
+    news: gtk::ListBox,
+    stack: gtk::Stack,
+    version: gtk::Label,
+    action: adw::SplitButton,
+    /// The motif, then the scene; none for a theme without drawings.
+    paths: RefCell<Option<(gsk::Path, gsk::Path)>>,
+}
+
+impl Festival {
+    fn new(parts: FestivalParts) -> Self {
+        let this = Self(Rc::new(parts));
+        let parts = Rc::downgrade(&this.0);
+        this.0.window_art.set_draw_func(move |_, cr, _, _| {
+            if let Some(parts) = parts.upgrade() {
+                parts.draw_window(cr);
+            }
+        });
+        let parts = Rc::downgrade(&this.0);
+        this.0.card_art.set_draw_func(move |_, cr, width, _| {
+            if let Some(parts) = parts.upgrade() {
+                parts.draw_card(cr, width.into());
+            }
+        });
+        let window_art = this.0.window_art.downgrade();
+        this.0.card_art.connect_resize(move |_, _, _| {
+            if let Some(area) = window_art.upgrade() {
+                area.queue_draw();
+            }
+        });
+        let card_art = this.0.card_art.downgrade();
+        let redraw = move || {
+            if let Some(area) = card_art.upgrade() {
+                area.queue_draw();
+            }
+        };
+        let again = redraw.clone();
+        this.0.stack.connect_visible_child_notify(move |_| redraw());
+        this.0.version.connect_visible_notify(move |_| again());
+        this
+    }
+
+    pub fn set(&self, art: Option<Art>) {
+        let path = |data| gsk::Path::parse(data).ok();
+        *self.0.paths.borrow_mut() = art.and_then(|art| path(art.motif).zip(path(art.scene)));
+        self.redraw();
+    }
+
+    fn redraw(&self) {
+        self.0.window_art.queue_draw();
+        self.0.card_art.queue_draw();
+    }
+}
+
+impl FestivalParts {
+    fn rect(&self, widget: &impl IsA<gtk::Widget>) -> Option<Rect> {
+        let bounds = widget.compute_bounds(&self.window_art)?;
+        Some(Rect {
+            x: bounds.x().into(),
+            y: bounds.y().into(),
+            w: bounds.width().into(),
+            h: bounds.height().into(),
+        })
+    }
+
+    fn spots(&self) -> Option<Vec<Spot>> {
+        let mut title_taken = vec![];
+        self.title_taken(self.header.upcast_ref(), &mut title_taken);
+        Some(scatter::spots(&Layout {
+            width: self.window_art.width().into(),
+            height: self.window_art.height().into(),
+            title_height: self.header.height().into(),
+            title_taken,
+            banner: self.rect(&self.banner)?,
+            news: self.rect(&self.news_side)?,
+            login: self.rect(&self.card_art)?,
+        }))
+    }
+
+    /// The title and every button in the bar; which side they are on is a desktop setting.
+    fn title_taken(&self, widget: &gtk::Widget, taken: &mut Vec<(f64, f64)>) {
+        if !widget.is_mapped() {
+            return;
+        }
+        if ["button", "label", "menubutton"].contains(&widget.css_name().as_str()) {
+            taken.extend(self.rect(widget).map(|rect| (rect.x, rect.x + rect.w)));
+            return;
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            self.title_taken(&widget, taken);
+            child = widget.next_sibling();
+        }
+    }
+
+    /// Everything outside the login card, fainter where the news list's card is.
+    fn draw_window(&self, cr: &gtk::cairo::Context) {
+        let paths = self.paths.borrow();
+        let (Some((motif, _)), Some(spots), Some(login), Some(news)) = (
+            paths.as_ref(),
+            self.spots(),
+            self.rect(&self.card_art),
+            self.rect(&self.news),
+        ) else {
+            return;
+        };
+        let (width, height) = (self.window_art.width(), self.window_art.height());
+        let color = self.window_art.color();
+        let _ = cr.save();
+        cr.set_fill_rule(gtk::cairo::FillRule::EvenOdd);
+        cr.rectangle(0.0, 0.0, width.into(), height.into());
+        rounded(cr, login);
+        rounded(cr, news);
+        cr.clip();
+        for spot in &spots {
+            stroke_spot(cr, motif, spot, color.with_alpha(spot.opacity as f32));
+        }
+        let _ = cr.restore();
+        rounded(cr, news);
+        cr.clip();
+        for spot in &spots {
+            stroke_spot(cr, motif, spot, color.with_alpha(spot.card_opacity as f32));
+        }
+    }
+
+    fn draw_card(&self, cr: &gtk::cairo::Context, width: f64) {
+        let paths = self.paths.borrow();
+        let (Some((motif, scene)), Some(spots), Some(card)) =
+            (paths.as_ref(), self.spots(), self.rect(&self.card_art))
+        else {
+            return;
+        };
+        let color = self.card_art.color();
+        // Only behind the login fields; downloads and a running game keep a plain card.
+        if self.stack.visible_child_name().as_deref() == Some("form") {
+            let below = if self.version.is_visible() {
+                self.rect(&self.version).map(|rect| rect.y)
+            } else {
+                self.rect(&self.action).map(|rect| rect.y - 4.0)
+            };
+            let scale = width / 320.0;
+            let _ = cr.save();
+            cr.translate(0.0, below.unwrap_or(card.h) - card.y - 92.0 * scale);
+            cr.scale(scale, scale);
+            scene.to_cairo(cr);
+            let _ = cr.restore();
+            stroke(cr, 1.2, color.with_alpha(SCENE_OPACITY));
+        }
+        cr.translate(-card.x, -card.y);
+        for spot in &spots {
+            stroke_spot(cr, motif, spot, color.with_alpha(spot.card_opacity as f32));
+        }
+    }
+}
+
+/// Adds a card's outline, with libadwaita's corner radius.
+fn rounded(cr: &gtk::cairo::Context, rect: Rect) {
+    use std::f64::consts::FRAC_PI_2;
+    let radius = 12.0_f64.min(rect.w / 2.0).min(rect.h / 2.0);
+    let (left, right) = (rect.x + radius, rect.x + rect.w - radius);
+    let (top, bottom) = (rect.y + radius, rect.y + rect.h - radius);
+    cr.new_sub_path();
+    for (corner, x, y) in [
+        (3.0, right, top),
+        (0.0, right, bottom),
+        (1.0, left, bottom),
+        (2.0, left, top),
+    ] {
+        cr.arc(x, y, radius, corner * FRAC_PI_2, (corner + 1.0) * FRAC_PI_2);
+    }
+    cr.close_path();
+}
+
+fn stroke_spot(cr: &gtk::cairo::Context, motif: &gsk::Path, spot: &Spot, color: gdk::RGBA) {
+    let _ = cr.save();
+    cr.translate(spot.x, spot.y);
+    cr.rotate(spot.turn.to_radians());
+    cr.scale(spot.size / 24.0, spot.size / 24.0);
+    cr.translate(-12.0, -12.0);
+    motif.to_cairo(cr);
+    let _ = cr.restore();
+    stroke(cr, spot.line, color);
+}
+
+/// Strokes the current path; the width is in logical pixels whatever the path's scale was.
+fn stroke(cr: &gtk::cairo::Context, line: f64, color: gdk::RGBA) {
+    cr.set_source_color(&color);
+    cr.set_line_width(line);
+    cr.set_line_cap(gtk::cairo::LineCap::Round);
+    cr.set_line_join(gtk::cairo::LineJoin::Round);
+    let _ = cr.stroke();
+}
+
+/// Draws a motif in the middle of a theme's card, in the theme's own colour.
+fn draw_sample(area: &gtk::DrawingArea, motif: &str, color: gdk::RGBA) {
+    let Ok(motif) = gsk::Path::parse(motif) else {
+        return;
+    };
+    area.set_draw_func(move |_, cr, width, height| {
+        let spot = Spot {
+            x: f64::from(width) / 2.0,
+            y: f64::from(height) / 2.0,
+            size: f64::from(height) * 0.85,
+            turn: 0.0,
+            line: 2.0,
+            opacity: 1.0,
+            card_opacity: 1.0,
+        };
+        stroke_spot(cr, &motif, &spot, color);
+    });
+}
+
+/// A card per theme: its colours or motif, then its name.
+fn theme_group(
+    input: &relm4::Sender<Msg>,
+    (group, title, description): (Group, &str, &str),
+    current: &Theme,
+    dark: bool,
+    first: &mut Option<gtk::ToggleButton>,
+) -> adw::PreferencesGroup {
+    let grid = gtk::FlowBox::builder()
+        .homogeneous(true)
+        .selection_mode(gtk::SelectionMode::None)
+        .min_children_per_line(3)
+        .max_children_per_line(3)
+        .row_spacing(6)
+        .column_spacing(6)
+        .build();
+    for theme in THEMES.iter().filter(|theme| theme.group == group) {
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let sample = gtk::DrawingArea::builder().content_height(44).build();
+        sample.add_css_class("theme-swatch");
+        sample.set_overflow(gtk::Overflow::Hidden);
+        if let (Some(art), Some(accent)) = (theme.art, if dark { theme.dark } else { theme.light })
+        {
+            let color = gdk::RGBA::parse(accent.link).unwrap_or(gdk::RGBA::BLACK);
+            draw_sample(&sample, art.motif, color);
+        } else {
+            sample.set_draw_func(|_, cr, width, height| {
+                let width = f64::from(width) / theme.swatch.len() as f64;
+                for (index, color) in theme.swatch.iter().enumerate() {
+                    cr.set_source_color(&gdk::RGBA::parse(*color).unwrap_or(gdk::RGBA::BLACK));
+                    cr.rectangle(width * index as f64, 0.0, width + 1.0, f64::from(height));
+                    let _ = cr.fill();
+                }
+            });
+        }
+        body.append(&sample);
+        body.append(&label(theme.name, &["heading"]));
+        if group != Group::Festival {
+            let about = label(theme.description, &["dim-label", "caption"]);
+            about.set_wrap(true);
+            about.set_justify(gtk::Justification::Center);
+            body.append(&about);
+        }
+        let card = gtk::ToggleButton::builder()
+            .child(&body)
+            .css_classes(["theme-card"])
+            .active(theme.id == current.id)
+            .build();
+        card.set_group(first.as_ref());
+        card.update_property(&[
+            gtk::accessible::Property::Label(theme.name),
+            gtk::accessible::Property::Description(theme.description),
+        ]);
+        let sender = input.clone();
+        card.connect_toggled(move |card| {
+            if card.is_active() {
+                sender.emit(Msg::PickTheme(theme.id));
+            }
+        });
+        first.get_or_insert(card.clone());
+        grid.insert(&card, -1);
+    }
+    let result = adw::PreferencesGroup::builder()
+        .title(title)
+        .description(description)
+        .build();
+    result.add(&grid);
+    result
+}
+
 /// Settings apply as soon as they change; there is no save button.
-pub fn preferences(input: &relm4::Sender<Msg>, prefix: &str, proton: &str, umu: &str) -> Prefs {
+pub fn preferences(
+    input: &relm4::Sender<Msg>,
+    prefix: &str,
+    proton: &str,
+    umu: &str,
+    theme: &Theme,
+) -> Prefs {
     let dialog = adw::PreferencesDialog::builder()
         .title("偏好設定")
         .search_enabled(true)
         .content_width(640)
         .content_height(720)
         .build();
+
+    let general = adw::PreferencesPage::builder()
+        .title("一般")
+        .icon_name("preferences-desktop-appearance-symbolic")
+        .build();
+    let dark = adw::StyleManager::default().is_dark();
+    let mut first = None;
+    for group in [
+        (Group::General, "一般主題", ""),
+        (Group::Game, "遊戲主題", ""),
+        (Group::Festival, "節慶主題", "底色跟隨系統的淺色或深色。"),
+    ] {
+        general.add(&theme_group(input, group, theme, dark, &mut first));
+    }
+    dialog.add(&general);
 
     let accounts_page = adw::PreferencesPage::builder()
         .title("帳號")
