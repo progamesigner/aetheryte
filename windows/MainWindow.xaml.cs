@@ -943,6 +943,8 @@ public sealed partial class MainWindow : Window
         TitleBarActions.Visibility = mainVisibility;
         AppTitleBar.IsBackButtonVisible = show;
         if (show && SettingsView.SelectedItem is null) SettingsView.SelectedItem = SettingsView.MenuItems[0];
+        // Motifs of a theme picked in the settings had no place while the main view was hidden.
+        if (!show) QueueSpots();
     }
 
     /// <summary>Opens settings on the page with this tag.</summary>
