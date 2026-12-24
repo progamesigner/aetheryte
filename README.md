@@ -7,8 +7,9 @@ installs and patches the game, logs you in and starts it. On macOS and Linux it 
 the Wine or Proton build the game runs on. It can remember several accounts in the system
 keychain and carry your character settings between computers through a folder you choose.
 
-Today it works with the Taiwan (Traditional Chinese) version of the game only, and its interface
-is in Traditional Chinese. This page gives the Chinese label of each button you need.
+Today it works with the Taiwan (Traditional Chinese) version of the game only. Its interface is in
+Traditional Chinese or English and follows your system until you [pick one](docs/languages.md).
+This page gives the Chinese label of each button and its meaning.
 
 ## Install
 
@@ -63,7 +64,7 @@ asks for the six-digit code.
    against a fixed SHA-256 before it unpacks anything.
 2. Tell it where the game is. The launcher suggests the folder the official installer uses,
    `FINAL FANTASY XIV TC` in your per-user application data. If the game is somewhere else, open
-   the settings (偏好設定 on Linux), go to 遊戲 and choose the folder that contains `game`.
+   the settings, go to 遊戲 (Game) and choose the folder that contains `game`.
 3. If that folder is empty, the button reads 安裝遊戲 (install the game) and the line above it
    says how much will be downloaded and how much disk space the game takes. Press it to install.
    An install you interrupt continues where it stopped the next time.
@@ -90,6 +91,8 @@ itself. If something fails, it comes back and says why.
   the game exits.
 - **News and world status.** The home page shows the official news and banners, and the title
   bar has the status of each world.
+- **Languages.** In the settings under 一般 (General) you can switch between Traditional Chinese
+  and English. It applies at once.
 - **Themes.** In the settings under 一般 you can pick a light or dark look, the colours of the
   game's own interface themes, or one of nine in-game festivals. The default follows your system.
 - **Launcher updates.** A pill in the title bar tells you about a new release. On macOS and with
@@ -101,6 +104,7 @@ itself. If something fails, it comes back and says why.
 |---|---|
 | Save a password or one-time password key and know what that risks | [Accounts](docs/accounts.md) |
 | Keep separate game settings, or use the same ones on two computers | [Profiles and sync](docs/profiles-and-sync.md) |
+| Change the launcher's language | [Languages](docs/languages.md) |
 | Change the launcher's colours | [Themes](docs/themes.md) |
 | Find my settings, the game log or the Wine and Proton files | [Files and the compatibility layer](docs/files.md) |
 | Know how a launcher update is checked, or update a copy by hand | [Launcher updates](docs/updates.md) |

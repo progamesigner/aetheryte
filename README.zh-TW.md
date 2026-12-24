@@ -4,7 +4,7 @@
 
 Aetheryte 是《FINAL FANTASY XIV》的非官方啟動器，Windows、macOS 和 Linux 都能用。它會安裝和更新遊戲、幫你登入，然後啟動遊戲。在 macOS 和 Linux 上，它也會下載遊戲執行時需要的 Wine 或 Proton。你可以把多個帳號存在系統的鑰匙圈裡，也可以透過自己選的資料夾，在不同電腦之間同步角色設定。
 
-目前只支援台灣版（繁體中文版），介面也只有繁體中文。
+目前只支援台灣版（繁體中文版）。介面有繁體中文和英文，預設跟隨系統，也可以[自己選](docs/languages.md)。
 
 ## 安裝
 
@@ -39,7 +39,7 @@ flatpak install --user aetheryte-<version>-linux-x86_64.flatpak
 你需要一個台灣版的遊戲帳號，而且已經設定好一次性密碼。登入時一定要輸入 6 位數的一次性密碼。
 
 1. 打開 Aetheryte。在 macOS 和 Linux 上，第一次啟動會下載遊戲執行時需要的相容層：macOS 約 100 MB，Linux 約 600 MB。每個下載的檔案都要先符合啟動器內建的 SHA-256，啟動器才會解壓縮。
-2. 告訴啟動器遊戲在哪裡。啟動器會先建議官方安裝程式使用的位置，也就是使用者應用程式資料夾裡的 `FINAL FANTASY XIV TC`。如果遊戲裝在別的地方，打開「設定」（Linux 是「偏好設定」），到「遊戲」的「遊戲資料夾」，選擇包含 `game` 的那個資料夾。
+2. 告訴啟動器遊戲在哪裡。啟動器會先建議官方安裝程式使用的位置，也就是使用者應用程式資料夾裡的 `FINAL FANTASY XIV TC`。如果遊戲裝在別的地方，打開「設定」，到「遊戲」的「遊戲資料夾」，選擇包含 `game` 的那個資料夾。
 3. 如果那個資料夾是空的，按鈕會顯示「安裝遊戲」，按鈕上方會說明要下載多少、安裝後佔多少空間。按下去就開始安裝。安裝到一半中斷也沒關係，下次會從中斷的地方繼續。
 4. 啟動器會確認遊戲版本，有修補檔就先下載並套用。完成後，按鈕會變成「啟動遊戲」。
 5. 輸入電子郵件、密碼和一次性密碼，按「啟動遊戲」。和官方啟動器一樣，登入前會先經過 reCAPTCHA 驗證，有時會要你選圖片。
@@ -52,6 +52,7 @@ flatpak install --user aetheryte-<version>-linux-x86_64.flatpak
 - **設定檔。** 每個設定檔有自己的按鍵、介面與角色設定。可以在設定裡選，也可以在啟動時加上 `--profile main`，或用連結 `aetheryte://launch?profile=main` 指定。
 - **同步。** 把「同步資料夾」設在 iCloud Drive、Dropbox 這類會在電腦之間同步的資料夾裡。啟動器會在登入前從那裡取回角色設定，遊戲結束後再存回去。
 - **最新消息和伺服器狀態。** 首頁會顯示官方的最新消息和公告，標題列可以看各伺服器的狀態。
+- **語言。** 在設定的「一般」可以切換繁體中文和英文，選了就立刻生效。
 - **主題。** 在設定的「一般」可以選淺色或深色、遊戲內建的四種介面配色，或九個遊戲節慶。預設會跟隨系統。
 - **啟動器更新。** 有新版本時，標題列會出現提示。macOS 版和 Windows 安裝版可以直接下載並安裝更新。
 
@@ -63,6 +64,7 @@ flatpak install --user aetheryte-<version>-linux-x86_64.flatpak
 |---|---|
 | 儲存密碼或一次性密碼金鑰，並了解有什麼風險 | [Accounts](docs/accounts.md) |
 | 把遊戲設定分成幾份，或在兩台電腦上用同一份 | [Profiles and sync](docs/profiles-and-sync.md) |
+| 更換啟動器的語言 | [Languages](docs/languages.md) |
 | 更換啟動器的配色 | [Themes](docs/themes.md) |
 | 找到我的設定、遊戲紀錄檔，或 Wine 和 Proton 的檔案 | [Files and the compatibility layer](docs/files.md) |
 | 了解啟動器怎麼驗證更新，或手動更新 | [Launcher updates](docs/updates.md) |

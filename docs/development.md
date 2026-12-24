@@ -94,6 +94,18 @@ flatpak-builder --user --install --arch=x86_64 --force-clean \
 The Flatpak build has no network access. It uses the login page and the vendored crates that the
 first two commands prepare.
 
+## Changing or adding interface text
+
+The words of all three apps are in `core/src/text/`, one JSON file per language with the same keys.
+A key that ends in `.mac`, `.win` or `.linux` is only for that app. `{name}` marks a value, and
+every language needs the same ones. The login page keeps its few words in `web/src/strings.ts`.
+
+Tests in `core/` and `xtask/` fail when a language lacks a key or a value, when an app names a key
+that does not exist or has Chinese of its own, and when nothing uses a text.
+
+To add a language, add its file and its entry in `core/src/text.rs`, and its words in
+`web/src/strings.ts`. The apps list the languages the core knows.
+
 ## Working on the login page
 
 `bun run dev` in `web/` serves the page in a browser. Outside an app it has no host to talk to,

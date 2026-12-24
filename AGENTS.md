@@ -8,7 +8,10 @@ Aetheryte is a FINAL FANTASY XIV launcher: a native app on Windows, macOS and Li
 - The three apps offer the same features in the same words, unless a platform makes one impossible, as Linux has no Touch ID or Windows Hello. Put behavior in the core, where one implementation serves all three. A change to one app is half done until the others have it, or the documentation says why they cannot.
 - The launcher runs what it downloads: its own updates, Wine, Proton and game patches. Each is checked first, against a signed manifest or a hash pinned in the source. Give a new download the same check, and let a failed check stop the work.
 - Patching and sync can be stopped at any point and run again safely, because players quit in the middle of a download. Keep that true.
-- Interface text is Traditional Chinese as written in Taiwan, and tells the player what to do next.
+- Interface text lives in `core/src/text/`, and the login page's in
+  `web/src/strings.ts`, with the same keys in every language. Chinese is
+  written as in Taiwan. The apps name keys and hold no words of their own, and an error reaches them
+  as a key, so what is on screen follows a change of language. Text tells the player what to do next.
 
 ## How to know a change is right
 
