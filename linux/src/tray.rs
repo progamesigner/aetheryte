@@ -6,6 +6,7 @@ use relm4::gtk::{gdk_pixbuf::Pixbuf, glib};
 
 use crate::app::{APP_ID, Msg};
 use crate::logic::{Phase, TrayEntry, tray_menu};
+use crate::words::t;
 
 const ICON: &str = "com.progamesigner.Aetheryte-symbolic";
 /// Neutral grey for the fallback pixmap, readable on light and dark panels alike.
@@ -69,7 +70,7 @@ impl ksni::Tray for Tray {
                 .into(),
                 TrayEntry::Separator => ksni::MenuItem::Separator,
                 TrayEntry::Quit => StandardItem {
-                    label: "結束 Aetheryte".into(),
+                    label: t("app.quit").into(),
                     activate: Box::new(|tray: &mut Self| tray.input.emit(Msg::Quit)),
                     ..Default::default()
                 }

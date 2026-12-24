@@ -8,10 +8,12 @@ use std::rc::Rc;
 
 use aetheryte_core::scatter::{self, Layout, Rect, Spot};
 use aetheryte_core::secrets::SecretKind;
+use aetheryte_core::text::Language;
 use aetheryte_core::theme::{Art, Group, THEMES, Theme};
 
 use crate::app::{AccountForm, AccountPart, Folder, Msg};
 use crate::config::Account;
+use crate::words::{live, t, tf};
 
 const CSS: &str = "
 .hero-frame { border-radius: 12px; }
@@ -103,8 +105,8 @@ impl Widgets {
         menu.append_section(
             None,
             &menu_of(&[
-                ("新增帳號…", "app.new-account"),
-                ("管理帳號…", "app.manage-accounts"),
+                (t("account.add_more"), "app.new-account"),
+                (t("account.manage"), "app.manage-accounts"),
             ]),
         );
         self.account_button.set_menu_model(Some(&menu));
@@ -164,20 +166,20 @@ impl Prefs {
         let mut rows = self.account_rows.borrow_mut();
         if accounts.is_empty() {
             let row = adw::ActionRow::builder()
-                .title("還沒有帳號")
-                .subtitle("新增帳號後，就能在登入區切換，也能儲存密碼。")
+                .title(t("account.none"))
+                .subtitle(t("account.none_about"))
                 .build();
             self.accounts_group.add(&row);
             rows.push(row);
         }
         for account in accounts {
             let saved = if account.saved_password {
-                "已儲存密碼"
+                t("account.password_saved")
             } else {
-                "未儲存密碼"
+                t("account.password_unsaved")
             };
             let otp = if account.saved_totp {
-                " · 一次性密碼存在這台電腦"
+                t("totp.stored_note")
             } else {
                 ""
             };
@@ -190,48 +192,48 @@ impl Prefs {
                 .build();
             let parts = gio::Menu::new();
             for (label, action) in [
-                ("編輯名稱與電子郵件…", "prefs.account-name"),
+                (t("account.edit"), "prefs.account-name"),
                 (
                     if account.saved_password {
-                        "更改密碼…"
+                        t("account.password_change")
                     } else {
-                        "儲存密碼…"
+                        t("account.password_save")
                     },
                     "prefs.account-password",
                 ),
                 (
                     if account.saved_totp {
-                        "更新一次性密碼金鑰…"
+                        t("totp.key_update")
                     } else {
-                        "產生一次性密碼…"
+                        t("totp.generate")
                     },
                     "prefs.account-totp",
                 ),
             ] {
-                let item = gio::MenuItem::new(Some(label), None);
+                let item = gio::MenuItem::new(Some(&format!("{label}…")), None);
                 item.set_action_and_target_value(Some(action), Some(&account.id.to_variant()));
                 parts.append_item(&item);
             }
             let edit = gtk::MenuButton::builder()
                 .icon_name("document-edit-symbolic")
                 .menu_model(&parts)
-                .tooltip_text("編輯")
+                .tooltip_text(t("common.edit"))
                 .valign(gtk::Align::Center)
                 .css_classes(["flat"])
                 .build();
-            edit.update_property(&[gtk::accessible::Property::Label(&format!(
-                "編輯 {}",
-                account.label()
+            edit.update_property(&[gtk::accessible::Property::Label(&tf(
+                "common.edit_named",
+                &[("name", account.label())],
             ))]);
             let remove = gtk::Button::builder()
                 .icon_name("user-trash-symbolic")
-                .tooltip_text("移除")
+                .tooltip_text(t("common.remove"))
                 .valign(gtk::Align::Center)
                 .css_classes(["flat"])
                 .build();
-            remove.update_property(&[gtk::accessible::Property::Label(&format!(
-                "移除 {}",
-                account.label()
+            remove.update_property(&[gtk::accessible::Property::Label(&tf(
+                "common.remove_named",
+                &[("name", account.label())],
             ))]);
             let id = account.id.clone();
             let sender = input.clone();
@@ -247,8 +249,8 @@ impl Prefs {
     pub fn set_profiles(&self, names: &[String], current: Option<&str>) {
         let menu = gio::Menu::new();
         let choices = gio::Menu::new();
-        for (label, value) in
-            std::iter::once(("預設", "")).chain(names.iter().map(|n| (n.as_str(), n.as_str())))
+        for (label, value) in std::iter::once((t("common.default"), ""))
+            .chain(names.iter().map(|n| (n.as_str(), n.as_str())))
         {
             let item = gio::MenuItem::new(Some(label), None);
             item.set_action_and_target_value(Some("prefs.profile"), Some(&value.to_variant()));
@@ -256,10 +258,10 @@ impl Prefs {
         }
         menu.append_section(None, &choices);
         let add = gio::Menu::new();
-        add.append(Some("新增設定檔…"), Some("prefs.new-profile"));
+        add.append(Some(t("profile.new_more")), Some("prefs.new-profile"));
         for (label, action) in [
-            ("重新命名", "prefs.rename-profile"),
-            ("刪除", "prefs.delete-profile"),
+            (t("common.rename"), "prefs.rename-profile"),
+            (t("common.delete"), "prefs.delete-profile"),
         ] {
             if names.is_empty() {
                 break;
@@ -274,7 +276,8 @@ impl Prefs {
         }
         menu.append_section(None, &add);
         self.profile_button.set_menu_model(Some(&menu));
-        self.profile_button.set_label(current.unwrap_or("預設"));
+        self.profile_button
+            .set_label(current.unwrap_or(t("common.default")));
         self.profile_action
             .set_state(&current.unwrap_or_default().to_variant());
     }
@@ -315,7 +318,7 @@ fn update_pill(input: &relm4::Sender<Msg>) -> Update {
     head.append(&titles);
     body.append(&head);
 
-    let notes_head = label("更新內容", &["dim-label", "caption-heading"]);
+    let notes_head = words("update.notes", &["dim-label", "caption-heading"]);
     notes_head.set_xalign(0.0);
     body.append(&notes_head);
     let notes = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -327,7 +330,7 @@ fn update_pill(input: &relm4::Sender<Msg>) -> Update {
         .max_content_height(200)
         .propagate_natural_height(true)
         .build();
-    notes_scroll.update_property(&[gtk::accessible::Property::Label("更新內容")]);
+    named(&notes_scroll, "update.notes");
     let fade = gtk::Box::builder()
         .css_classes(["update-notes-fade"])
         .valign(gtk::Align::End)
@@ -345,10 +348,10 @@ fn update_pill(input: &relm4::Sender<Msg>) -> Update {
     adjustment.connect_value_changed(render_fade);
     body.append(&notes_view);
     let full = gtk::Button::builder()
-        .label("完整更新說明")
         .css_classes(["link", "caption"])
         .halign(gtk::Align::Start)
         .build();
+    live(&full, |full| full.set_label(t("update.notes_full")));
     let sender = input.clone();
     full.connect_clicked(move |_| sender.emit(Msg::UpdateNotes));
     body.append(&full);
@@ -363,7 +366,8 @@ fn update_pill(input: &relm4::Sender<Msg>) -> Update {
 
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     buttons.set_halign(gtk::Align::End);
-    let later = gtk::Button::with_label("稍後");
+    let later = gtk::Button::new();
+    live(&later, |later| later.set_label(t("common.later")));
     let sender = input.clone();
     later.connect_clicked(move |_| sender.emit(Msg::UpdateLater));
     buttons.append(&later);
@@ -398,7 +402,7 @@ fn update_pill(input: &relm4::Sender<Msg>) -> Update {
 }
 
 /// An ⓘ button whose popover explains a row; the label is filled in by the caller.
-fn info_button(tooltip: &str) -> (gtk::MenuButton, gtk::Label) {
+fn info_button() -> (gtk::MenuButton, gtk::Label) {
     let text = gtk::Label::builder()
         .wrap(true)
         .max_width_chars(36)
@@ -409,11 +413,11 @@ fn info_button(tooltip: &str) -> (gtk::MenuButton, gtk::Label) {
         .build();
     let button = gtk::MenuButton::builder()
         .icon_name("help-about-symbolic")
-        .tooltip_text(tooltip)
         .valign(gtk::Align::Center)
         .css_classes(["flat", "circular"])
         .popover(&gtk::Popover::builder().child(&text).build())
         .build();
+    tip(&button, "common.help");
     (button, text)
 }
 
@@ -425,8 +429,45 @@ fn label(text: &str, classes: &[&str]) -> gtk::Label {
     label
 }
 
-fn menu(items: &[(&str, &str)]) -> gio::Menu {
-    menu_of(items)
+/// A label that shows a key's text in the language in use.
+fn words(key: &'static str, classes: &[&str]) -> gtk::Label {
+    let label = label("", classes);
+    live(&label, move |label| label.set_label(t(key)));
+    label
+}
+
+fn tip(widget: &impl IsA<gtk::Widget>, key: &'static str) {
+    live(widget.upcast_ref::<gtk::Widget>(), move |widget| {
+        widget.set_tooltip_text(Some(t(key)))
+    });
+}
+
+/// The name a screen reader says.
+fn named(widget: &impl IsA<gtk::Widget>, key: &'static str) {
+    live(widget.upcast_ref::<gtk::Widget>(), move |widget| {
+        widget.update_property(&[gtk::accessible::Property::Label(t(key))])
+    });
+}
+
+fn titled(row: &impl IsA<adw::PreferencesRow>, key: &'static str) {
+    live(row.upcast_ref::<adw::PreferencesRow>(), move |row| {
+        row.set_title(t(key))
+    });
+}
+
+fn preferences_page(key: &'static str, icon: &str) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::builder().icon_name(icon).build();
+    live(&page, move |page| page.set_title(t(key)));
+    page
+}
+
+fn preferences_group(title: &'static str, about: Option<&'static str>) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    live(&group, move |group| {
+        group.set_title(t(title));
+        group.set_description(about.map(t));
+    });
+    group
 }
 
 fn menu_of(items: &[(&str, &str)]) -> gio::Menu {
@@ -467,34 +508,43 @@ pub fn build(
     header.set_title_widget(Some(&label("Aetheryte", &["title"])));
 
     let region = gtk::MenuButton::builder()
-        .tooltip_text("區域")
         .child(&{
             let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             content.append(&gtk::Image::from_icon_name(
                 "preferences-desktop-locale-symbolic",
             ));
-            content.append(&label("台灣", &["heading"]));
+            content.append(&words("region.taiwan", &["heading"]));
             content
         })
         .always_show_arrow(true)
         .build();
-    region.update_property(&[gtk::accessible::Property::Label("區域：台灣")]);
+    tip(&region, "region.title");
+    live(&region, |region| {
+        let name = tf("region.current", &[("name", t("region.taiwan"))]);
+        region.update_property(&[gtk::accessible::Property::Label(&name)]);
+    });
     let regions = gtk::Box::new(gtk::Orientation::Vertical, 2);
     let mut group: Option<gtk::CheckButton> = None;
-    for (index, name) in ["台灣", "國際版（日本、北美、歐洲、大洋洲）", "韓國", "中國"]
-        .into_iter()
-        .enumerate()
+    for (index, name) in [
+        "region.taiwan",
+        "region.global",
+        "region.korea",
+        "region.china",
+    ]
+    .into_iter()
+    .enumerate()
     {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         row.add_css_class("region-row");
-        let radio = gtk::CheckButton::with_label(name);
+        let radio = gtk::CheckButton::new();
+        live(&radio, move |radio| radio.set_label(Some(t(name))));
         radio.set_hexpand(true);
         radio.set_group(group.as_ref());
         radio.set_active(index == 0);
         row.append(&radio);
         if index > 0 {
             radio.set_sensitive(false);
-            row.append(&label("尚未支援", &["dim-label", "caption"]));
+            row.append(&words("region.unsupported", &["dim-label", "caption"]));
         }
         group.get_or_insert(radio);
         regions.append(&row);
@@ -506,14 +556,16 @@ pub fn build(
 
     let main_menu = gtk::MenuButton::builder()
         .icon_name("emblem-system-symbolic")
-        .tooltip_text("主選單")
         .primary(true)
-        .menu_model(&menu(&[
-            ("偏好設定", "app.preferences"),
-            ("鍵盤快捷鍵", "app.shortcuts"),
-            ("關於 Aetheryte", "app.about"),
-        ]))
         .build();
+    tip(&main_menu, "app.menu");
+    live(&main_menu, |button| {
+        button.set_menu_model(Some(&menu_of(&[
+            (t("app.settings"), "app.preferences"),
+            (t("app.shortcuts"), "app.shortcuts"),
+            (&format!("{} Aetheryte", t("app.about")), "app.about"),
+        ])))
+    });
     header.pack_end(&main_menu);
 
     // GTK menus draw no per-item icons, so the site menu is a popover of icon rows.
@@ -526,20 +578,21 @@ pub fn build(
     if let Some(links) = aetheryte_core::feeds::region_links(aetheryte_core::region::Region::Taiwan)
     {
         for (title, icon, url) in [
-            ("會員中心", "avatar-default-symbolic", links.member),
-            ("商城", "aetheryte-store-symbolic", links.store),
-            ("購買遊戲", "aetheryte-cart-symbolic", links.upgrade),
+            ("links.account", "avatar-default-symbolic", links.member),
+            ("links.store", "aetheryte-store-symbolic", links.store),
+            ("links.buy", "aetheryte-cart-symbolic", links.upgrade),
         ] {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             row.append(&gtk::Image::from_icon_name(icon));
-            row.append(&gtk::Label::new(Some(title)));
+            row.append(&words(title, &[]));
             let button = gtk::Button::builder()
                 .child(&row)
                 .css_classes(["flat", "site-item"])
                 .build();
-            button.update_property(&[gtk::accessible::Property::Label(&format!(
-                "{title}（在瀏覽器開啟）"
-            ))]);
+            live(&button, move |button| {
+                let name = tf("common.opens_browser", &[("label", t(title))]);
+                button.update_property(&[gtk::accessible::Property::Label(&name)]);
+            });
             let sender = input.clone();
             let popover = site_popover.clone();
             button.connect_clicked(move |_| {
@@ -551,22 +604,21 @@ pub fn build(
     }
     let web_menu = gtk::MenuButton::builder()
         .icon_name("aetheryte-official-menu-symbolic")
-        .tooltip_text("官方網站：會員中心、商城、購買遊戲")
         .always_show_arrow(true)
         .popover(&site_popover)
         .visible(site.first_child().is_some())
         .build();
+    tip(&web_menu, "links.label");
     header.pack_end(&web_menu);
 
     let worlds = gtk::MenuButton::builder()
         .icon_name("aetheryte-world-status-symbolic")
-        .tooltip_text("伺服器狀態")
         .visible(false)
         .build();
     let world_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
     world_box.set_size_request(300, -1);
     let title_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    let title = label("伺服器狀態", &["heading"]);
+    let title = words("worlds.title", &["heading"]);
     title.set_hexpand(true);
     title.set_xalign(0.0);
     title_row.append(&title);
@@ -579,14 +631,18 @@ pub fn build(
     legend.set_halign(gtk::Align::Center);
     legend.add_css_class("caption");
     for (icon, class, text) in [
-        ("list-add-symbolic", "world-ok", "可建立新角色"),
-        ("window-close-symbolic", "world-down", "不可建立新角色"),
+        ("list-add-symbolic", "world-ok", "worlds.creation_open"),
+        (
+            "window-close-symbolic",
+            "world-down",
+            "worlds.creation_closed",
+        ),
     ] {
         let item = gtk::Box::new(gtk::Orientation::Horizontal, 5);
         let image = gtk::Image::from_icon_name(icon);
         image.add_css_class(class);
         item.append(&image);
-        item.append(&label(text, &["dim-label"]));
+        item.append(&words(text, &["dim-label"]));
         legend.append(&item);
     }
     world_box.append(&legend);
@@ -598,10 +654,11 @@ pub fn build(
     let update = update_pill(input);
     header.pack_end(&update.pill);
 
-    let banner = adw::Banner::builder()
-        .title(crate::logic::RECAPTCHA_UNAVAILABLE)
-        .button_label("重新載入")
-        .build();
+    let banner = adw::Banner::new("");
+    live(&banner, |banner| {
+        banner.set_title(t("login.verify_missing"));
+        banner.set_button_label(Some(t("common.reload")));
+    });
     let sender = input.clone();
     banner.connect_button_clicked(move |_| sender.emit(Msg::ReloadPage));
 
@@ -630,10 +687,9 @@ pub fn build(
         }
         glib::ControlFlow::Continue
     });
-    let arrow = |icon: &str, name: &str, align: gtk::Align, step: i32| {
+    let arrow = |icon: &str, name: &'static str, align: gtk::Align, step: i32| {
         let button = gtk::Button::builder()
             .icon_name(icon)
-            .tooltip_text(name)
             .halign(align)
             .valign(gtk::Align::Center)
             .margin_start(12)
@@ -641,13 +697,19 @@ pub fn build(
             .css_classes(["osd", "circular"])
             .visible(false)
             .build();
+        tip(&button, name);
         let sender = input.clone();
         button.connect_clicked(move |_| sender.emit(Msg::BannerStep(step)));
         hero.add_overlay(&button);
         button
     };
-    let previous = arrow("go-previous-symbolic", "上一則公告", gtk::Align::Start, -1);
-    let next = arrow("go-next-symbolic", "下一則公告", gtk::Align::End, 1);
+    let previous = arrow(
+        "go-previous-symbolic",
+        "banner.previous",
+        gtk::Align::Start,
+        -1,
+    );
+    let next = arrow("go-next-symbolic", "banner.next", gtk::Align::End, 1);
     let controls = gtk::Box::builder()
         .spacing(4)
         .halign(gtk::Align::Center)
@@ -662,9 +724,16 @@ pub fn build(
     controls.append(&dots);
     let pause = gtk::ToggleButton::builder()
         .icon_name("media-playback-pause-symbolic")
-        .tooltip_text("暫停輪播")
         .css_classes(["flat", "circular"])
         .build();
+    let pause_tip = |button: &gtk::ToggleButton| {
+        button.set_tooltip_text(Some(t(if button.is_active() {
+            "banner.resume"
+        } else {
+            "banner.pause"
+        })))
+    };
+    live(&pause, pause_tip);
     let sender = input.clone();
     pause.connect_toggled(move |button| {
         let paused = button.is_active();
@@ -673,11 +742,7 @@ pub fn build(
         } else {
             "media-playback-pause-symbolic"
         });
-        button.set_tooltip_text(Some(if paused {
-            "繼續輪播"
-        } else {
-            "暫停輪播"
-        }));
+        pause_tip(button);
         sender.emit(Msg::BannerPaused(paused));
     });
     controls.append(&pause);
@@ -695,16 +760,18 @@ pub fn build(
     let news_head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     let categories = adw::ToggleGroup::new();
     for (name, text) in [
-        ("all", "全部"),
-        ("event", "活動"),
-        ("update", "更新"),
-        ("maint", "維護"),
+        ("all", "news.all"),
+        ("event", "news.event"),
+        ("update", "news.update"),
+        ("maint", "news.maintenance"),
     ] {
-        categories.add(adw::Toggle::builder().name(name).label(text).build());
+        let toggle = adw::Toggle::builder().name(name).build();
+        live(&toggle, move |toggle| toggle.set_label(Some(t(text))));
+        categories.add(toggle);
     }
     categories.set_active_name(Some("all"));
     categories.set_visible(false);
-    categories.update_property(&[gtk::accessible::Property::Label("消息分類")]);
+    named(&categories, "news.categories");
     let sender = input.clone();
     categories.connect_active_name_notify(move |group| {
         sender.emit(Msg::Category(group.active_name().map(Into::into)))
@@ -714,10 +781,17 @@ pub fn build(
     spacer.set_hexpand(true);
     news_head.append(&spacer);
     let more = gtk::Button::builder()
-        .label("更多消息 ↗")
         .css_classes(["flat", "accent"])
         .build();
-    more.update_property(&[gtk::accessible::Property::Label("更多消息（在瀏覽器開啟）")]);
+    live(&more, |more| {
+        let text = t("news.more");
+        more.set_label(text);
+        let name = tf(
+            "common.opens_browser",
+            &[("label", text.trim_end_matches(" ↗"))],
+        );
+        more.update_property(&[gtk::accessible::Property::Label(&name)]);
+    });
     let sender = input.clone();
     more.connect_clicked(move |_| sender.emit(Msg::MoreNews));
     news_head.append(&more);
@@ -726,7 +800,7 @@ pub fn build(
     news.add_css_class("boxed-list");
     news.set_selection_mode(gtk::SelectionMode::None);
     news.set_valign(gtk::Align::Start);
-    news.update_property(&[gtk::accessible::Property::Label("最新消息")]);
+    named(&news, "news.title");
     let sender = input.clone();
     news.connect_row_activated(move |_, row| sender.emit(Msg::NewsActivated(row.index())));
     // No scrolling: the list shows the whole rows that fit, re-counted as the window resizes.
@@ -812,11 +886,11 @@ pub fn build(
     account_row.append(&avatar);
     let account_text = gtk::Box::new(gtk::Orientation::Vertical, 0);
     account_text.set_valign(gtk::Align::Center);
-    let account = label("帳號", &["heading"]);
+    let account = label("", &["heading"]);
     account.set_xalign(0.0);
     account.set_ellipsize(gtk::pango::EllipsizeMode::End);
     account_text.append(&account);
-    let region_label = label("台灣", &["dim-label", "caption"]);
+    let region_label = words("region.taiwan", &["dim-label", "caption"]);
     region_label.set_xalign(0.0);
     account_text.append(&region_label);
     account_row.append(&account_text);
@@ -824,8 +898,8 @@ pub fn build(
         .child(&account_row)
         .has_frame(false)
         .always_show_arrow(true)
-        .tooltip_text("切換帳號")
         .build();
+    tip(&account_button, "account.switch");
     card.append(&account_button);
 
     let stack = gtk::Stack::builder()
@@ -869,9 +943,9 @@ pub fn build(
     badge.add_css_class("running-badge");
     badge.set_halign(gtk::Align::Center);
     running.append(&badge);
-    running.append(&label("遊戲執行中", &["heading"]));
+    running.append(&words("running.title", &["heading"]));
     let elapsed = label("00:00:00", &["elapsed"]);
-    elapsed.update_property(&[gtk::accessible::Property::Label("遊玩時間")]);
+    named(&elapsed, "running.time");
     running.append(&elapsed);
     let pid = label("", &["dim-label", "caption", "numeric"]);
     running.append(&pid);
@@ -883,7 +957,7 @@ pub fn build(
     stack.add_named(&running, Some("running"));
 
     let conflict = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    let conflict_title = label("請逐一選擇要保留的角色設定版本", &["heading"]);
+    let conflict_title = words("sync.conflict_each", &["heading"]);
     conflict_title.set_wrap(true);
     conflict_title.set_xalign(0.0);
     conflict.append(&conflict_title);
@@ -899,18 +973,17 @@ pub fn build(
     card.append(&stack);
 
     let version = label("", &["dim-label", "caption", "numeric"]);
-    version.set_tooltip_text(Some("啟動器版本在「主選單 › 關於 Aetheryte」"));
+    tip(&version, "update.where");
     version.set_visible(false);
     card.append(&version);
-    let action = adw::SplitButton::builder()
-        .label("準備中…")
-        .height_request(40)
-        .dropdown_tooltip("更多啟動選項")
-        .menu_model(&menu(&[
-            ("打開遊戲資料夾", "app.open-game-dir"),
-            ("打開遊戲設定資料夾", "app.open-game-settings"),
-        ]))
-        .build();
+    let action = adw::SplitButton::builder().height_request(40).build();
+    live(&action, |action| {
+        action.set_dropdown_tooltip(t("login.more"));
+        action.set_menu_model(Some(&menu_of(&[
+            (t("login.open_game_folder"), "app.open-game-dir"),
+            (t("login.open_settings_folder"), "app.open-game-settings"),
+        ])));
+    });
     let sender = input.clone();
     action.connect_clicked(move |_| sender.emit(Msg::Action));
     card.append(&action);
@@ -1019,9 +1092,13 @@ pub fn world_row(name: &str, status: i64, can_create: bool) -> gtk::Box {
     row.append(&text);
     let can = can_create && status != 4;
     let (icon, class, words) = if can {
-        ("list-add-symbolic", "world-ok", "可建立新角色")
+        ("list-add-symbolic", "world-ok", t("worlds.creation_open"))
     } else {
-        ("window-close-symbolic", "world-down", "不可建立新角色")
+        (
+            "window-close-symbolic",
+            "world-down",
+            t("worlds.creation_closed"),
+        )
     };
     let mark = gtk::Image::from_icon_name(icon);
     mark.add_css_class(class);
@@ -1071,18 +1148,20 @@ pub fn banner_slide(
         .css_classes(["flat", "banner-slide"])
         .hexpand(true)
         .build();
-    let name = format!("官方公告 {} / {count}（在瀏覽器開啟）", index + 1);
-    button.update_property(&[gtk::accessible::Property::Label(&name)]);
+    live(&button, move |button| {
+        let (n, total) = ((index + 1).to_string(), count.to_string());
+        let label = tf("banner.position", &[("n", &n), ("total", &total)]);
+        let name = tf("common.opens_browser", &[("label", &label)]);
+        button.update_property(&[gtk::accessible::Property::Label(&name)]);
+    });
     let sender = input.clone();
     button.connect_clicked(move |_| sender.emit(Msg::BannerActivated(index)));
     (button, picture)
 }
 
-fn folder_button(input: &relm4::Sender<Msg>, label: &str, msg: fn() -> Msg) -> gtk::Button {
-    let button = gtk::Button::builder()
-        .label(label)
-        .valign(gtk::Align::Center)
-        .build();
+fn folder_button(input: &relm4::Sender<Msg>, label: &'static str, msg: fn() -> Msg) -> gtk::Button {
+    let button = gtk::Button::builder().valign(gtk::Align::Center).build();
+    live(&button, move |button| button.set_label(t(label)));
     let sender = input.clone();
     button.connect_clicked(move |_| sender.emit(msg()));
     button
@@ -1323,7 +1402,7 @@ fn draw_sample(area: &gtk::DrawingArea, motif: &str, color: gdk::RGBA) {
 /// A card per theme: its colours or motif, then its name.
 fn theme_group(
     input: &relm4::Sender<Msg>,
-    (group, title, description): (Group, &str, &str),
+    (group, title, about): (Group, &'static str, Option<&'static str>),
     current: &Theme,
     dark: bool,
     first: &mut Option<gtk::ToggleButton>,
@@ -1356,9 +1435,9 @@ fn theme_group(
             });
         }
         body.append(&sample);
-        body.append(&label(theme.name, &["heading"]));
+        body.append(&words(theme.name, &["heading"]));
         if group != Group::Festival {
-            let about = label(theme.description, &["dim-label", "caption"]);
+            let about = words(theme.description, &["dim-label", "caption"]);
             about.set_wrap(true);
             about.set_justify(gtk::Justification::Center);
             body.append(&about);
@@ -1369,10 +1448,12 @@ fn theme_group(
             .active(theme.id == current.id)
             .build();
         card.set_group(first.as_ref());
-        card.update_property(&[
-            gtk::accessible::Property::Label(theme.name),
-            gtk::accessible::Property::Description(theme.description),
-        ]);
+        live(&card, |card| {
+            card.update_property(&[
+                gtk::accessible::Property::Label(t(theme.name)),
+                gtk::accessible::Property::Description(t(theme.description)),
+            ])
+        });
         let sender = input.clone();
         card.connect_toggled(move |card| {
             if card.is_active() {
@@ -1382,91 +1463,117 @@ fn theme_group(
         first.get_or_insert(card.clone());
         grid.insert(&card, -1);
     }
-    let result = adw::PreferencesGroup::builder()
-        .title(title)
-        .description(description)
-        .build();
+    let result = preferences_group(title, about);
     result.add(&grid);
     result
+}
+
+/// Following the system comes first, then each language under its own name.
+fn language_group(input: &relm4::Sender<Msg>, saved: &str) -> adw::PreferencesGroup {
+    let names = gtk::StringList::new(&[""]);
+    for language in Language::ALL {
+        names.append(language.name());
+    }
+    let index = Language::ALL
+        .iter()
+        .position(|language| language.tag() == saved)
+        .map_or(0, |index| index + 1);
+    let row = adw::ComboRow::builder().model(&names).build();
+    titled(&row, "settings.language");
+    let sender = input.clone();
+    let picked = row.connect_selected_notify(move |row| {
+        let language = (row.selected() as usize)
+            .checked_sub(1)
+            .and_then(|index| Language::ALL.get(index));
+        sender.emit(Msg::PickLanguage(language.copied()));
+    });
+    live(&row, move |row| {
+        // Replacing the first name moves the selection; that is no choice of the player's.
+        row.block_signal(&picked);
+        let selected = row.selected();
+        names.splice(0, 1, &[t("settings.language_system")]);
+        row.set_selected(selected);
+        row.unblock_signal(&picked);
+    });
+    row.set_selected(index as u32);
+    let group = adw::PreferencesGroup::new();
+    group.add(&row);
+    group
 }
 
 /// Settings apply as soon as they change; there is no save button.
 pub fn preferences(
     input: &relm4::Sender<Msg>,
     prefix: &str,
-    proton: &str,
-    umu: &str,
+    proton: &'static str,
+    umu: &'static str,
     theme: &Theme,
+    language: &str,
 ) -> Prefs {
     let dialog = adw::PreferencesDialog::builder()
-        .title("偏好設定")
         .search_enabled(true)
         .content_width(640)
         .content_height(720)
         .build();
+    live(&dialog, |dialog| dialog.set_title(t("app.settings")));
 
-    let general = adw::PreferencesPage::builder()
-        .title("一般")
-        .icon_name("preferences-desktop-appearance-symbolic")
-        .build();
+    let general = preferences_page(
+        "settings.general",
+        "preferences-desktop-appearance-symbolic",
+    );
+    general.add(&language_group(input, language));
     let dark = adw::StyleManager::default().is_dark();
     let mut first = None;
     for group in [
-        (Group::General, "一般主題", ""),
-        (Group::Game, "遊戲主題", ""),
-        (Group::Festival, "節慶主題", "底色跟隨系統的淺色或深色。"),
+        (Group::General, "theme.group_general", None),
+        (Group::Game, "theme.group_game", None),
+        (
+            Group::Festival,
+            "theme.group_festival",
+            Some("theme.festival_note"),
+        ),
     ] {
         general.add(&theme_group(input, group, theme, dark, &mut first));
     }
     dialog.add(&general);
 
-    let accounts_page = adw::PreferencesPage::builder()
-        .title("帳號")
-        .icon_name("system-users-symbolic")
-        .build();
+    let accounts_page = preferences_page("account.title", "system-users-symbolic");
     let add_account = gtk::Button::builder()
         .icon_name("list-add-symbolic")
-        .tooltip_text("新增帳號")
         .valign(gtk::Align::Center)
         .css_classes(["flat"])
         .build();
-    add_account.update_property(&[gtk::accessible::Property::Label("新增帳號")]);
+    tip(&add_account, "account.add");
+    named(&add_account, "account.add");
     let sender = input.clone();
     add_account.connect_clicked(move |_| sender.emit(Msg::NewAccount));
-    let accounts_group = adw::PreferencesGroup::builder()
-        .title("台灣")
-        .description("密碼存在系統的鑰匙圈，Aetheryte 的設定檔裡只有名稱和電子郵件。")
-        .header_suffix(&add_account)
-        .build();
+    let accounts_group = preferences_group("region.taiwan", Some("account.stored"));
+    accounts_group.set_header_suffix(Some(&add_account));
     accounts_page.add(&accounts_group);
     dialog.add(&accounts_page);
 
-    let game_page = adw::PreferencesPage::builder()
-        .title("遊戲")
-        .icon_name("input-gaming-symbolic")
-        .build();
-    let folders = adw::PreferencesGroup::builder().title("遊戲").build();
-    let game = adw::ActionRow::builder()
-        .title("遊戲資料夾")
-        .subtitle_selectable(true)
-        .build();
-    let browse_game = folder_button(input, "選擇…", || Msg::PickFolder(Folder::Game));
+    let game_page = preferences_page("game.title", "input-gaming-symbolic");
+    let folders = preferences_group("game.title", None);
+    let game = adw::ActionRow::builder().subtitle_selectable(true).build();
+    titled(&game, "game.folder");
+    let browse_game = folder_button(input, "common.choose", || Msg::PickFolder(Folder::Game));
     game.add_suffix(&browse_game);
     folders.add(&game);
-    let user_dir = adw::ActionRow::builder()
-        .title("預設設定檔位置")
-        .subtitle_selectable(true)
-        .build();
-    let (user_info, user_text) = info_button("預設設定檔位置說明");
-    user_text.set_label("沒有選設定檔時，遊戲設定（FFXIV.cfg、角色設定、聊天記錄）存放的位置。");
-    let pick_user_dir = folder_button(input, "選擇…", || Msg::PickFolder(Folder::UserDefault));
-    let restore_user_dir = folder_button(input, "還原預設", || Msg::UserDir(None));
+    let user_dir = adw::ActionRow::builder().subtitle_selectable(true).build();
+    titled(&user_dir, "userdir.title");
+    let (user_info, user_text) = info_button();
+    live(&user_text, |text| text.set_label(t("userdir.about")));
+    let pick_user_dir = folder_button(input, "common.choose", || {
+        Msg::PickFolder(Folder::UserDefault)
+    });
+    let restore_user_dir = folder_button(input, "common.restore_default", || Msg::UserDir(None));
     user_dir.add_suffix(&user_info);
     user_dir.add_suffix(&pick_user_dir);
     user_dir.add_suffix(&restore_user_dir);
     folders.add(&user_dir);
-    let profile = adw::ActionRow::builder().title("設定檔").build();
-    let (profile_help, profile_info) = info_button("設定檔說明");
+    let profile = adw::ActionRow::new();
+    titled(&profile, "profile.title");
+    let (profile_help, profile_info) = info_button();
     let profile_button = gtk::MenuButton::builder()
         .always_show_arrow(true)
         .valign(gtk::Align::Center)
@@ -1518,26 +1625,22 @@ pub fn preferences(
     }
     dialog.insert_action_group("prefs", Some(&actions));
     game_page.add(&folders);
-    let sync_group = adw::PreferencesGroup::builder()
-        .title("角色設定同步")
-        .build();
-    let sync = adw::ActionRow::builder()
-        .title("同步資料夾")
-        .subtitle_selectable(true)
-        .build();
-    let browse_sync = folder_button(input, "選擇…", || Msg::PickFolder(Folder::Sync));
-    let clear = folder_button(input, "停用", || Msg::SyncDir(None));
-    let (info, sync_hint) = info_button("同步說明");
+    let sync_group = preferences_group("syncset.title", None);
+    let sync = adw::ActionRow::builder().subtitle_selectable(true).build();
+    titled(&sync, "sync.folder");
+    let browse_sync = folder_button(input, "common.choose", || Msg::PickFolder(Folder::Sync));
+    let clear = folder_button(input, "common.turn_off", || Msg::SyncDir(None));
+    let (info, sync_hint) = info_button();
     sync.add_suffix(&info);
     sync.add_suffix(&browse_sync);
     sync.add_suffix(&clear);
     sync_group.add(&sync);
     game_page.add(&sync_group);
     // AboutDialog takes no custom buttons, so the launcher's own update lives here.
-    let updates = adw::PreferencesGroup::builder().title("啟動器更新").build();
-    let update_row = adw::ActionRow::builder().title("尚未檢查更新").build();
+    let updates = preferences_group("update.title", None);
+    let update_row = adw::ActionRow::new();
     let update_spinner = adw::Spinner::builder().visible(false).build();
-    let update_label = gtk::Label::new(Some("檢查更新"));
+    let update_label = gtk::Label::new(None);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     content.append(&update_spinner);
     content.append(&update_label);
@@ -1552,19 +1655,18 @@ pub fn preferences(
     game_page.add(&updates);
     dialog.add(&game_page);
 
-    let compat = adw::PreferencesPage::builder()
-        .title("相容層")
-        .icon_name("applications-system-symbolic")
-        .build();
-    let runtime = adw::PreferencesGroup::builder()
-        .title("執行環境")
-        .description("內建版本已驗證 SHA-256。")
-        .build();
-    let version = adw::ActionRow::builder()
-        .title("Proton 版本")
-        .subtitle(format!("由 umu-launcher {umu} 啟動"))
-        .build();
-    version.add_suffix(&label(&format!("{proton}（內建）"), &["dim-label"]));
+    let compat = preferences_page("runtime.compat", "applications-system-symbolic");
+    let runtime = preferences_group("runtime.title", Some("runtime.verified"));
+    let version = adw::ActionRow::new();
+    titled(&version, "runtime.proton_version");
+    live(&version, move |version| {
+        version.set_subtitle(&tf("runtime.umu", &[("version", umu)]))
+    });
+    let builtin = label("", &["dim-label"]);
+    live(&builtin, move |builtin| {
+        builtin.set_label(&tf("runtime.builtin", &[("version", proton)]))
+    });
+    version.add_suffix(&builtin);
     runtime.add(&version);
     let prefix_row = adw::ActionRow::builder()
         .title("Wine Prefix")
@@ -1573,13 +1675,11 @@ pub fn preferences(
         .build();
     let open = gtk::Button::builder()
         .icon_name("folder-open-symbolic")
-        .tooltip_text("在「檔案」中打開")
         .valign(gtk::Align::Center)
         .css_classes(["flat"])
         .build();
-    open.update_property(&[gtk::accessible::Property::Label(
-        "在「檔案」中打開 Wine Prefix",
-    )]);
+    tip(&open, "runtime.open_files");
+    named(&open, "runtime.open_prefix");
     let sender = input.clone();
     open.connect_clicked(move |_| sender.emit(Msg::OpenPrefix));
     prefix_row.add_suffix(&open);
@@ -1619,7 +1719,7 @@ fn account_dialog(
     remove: Option<&str>,
 ) -> adw::AlertDialog {
     let dialog = adw::AlertDialog::new(Some(title), body);
-    dialog.add_response("cancel", "取消");
+    dialog.add_response("cancel", t("common.cancel"));
     if let Some(remove) = remove {
         dialog.add_response("remove", remove);
         dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
@@ -1644,7 +1744,7 @@ fn boxed_list(rows: &[&gtk::Widget]) -> gtk::ListBox {
 
 fn name_row(text: &str) -> adw::EntryRow {
     adw::EntryRow::builder()
-        .title("名稱（選填）")
+        .title(t("account.name_optional"))
         .max_length(32)
         .text(text)
         .build()
@@ -1652,7 +1752,7 @@ fn name_row(text: &str) -> adw::EntryRow {
 
 fn email_row(text: &str) -> adw::EntryRow {
     adw::EntryRow::builder()
-        .title("電子郵件")
+        .title(t("account.email"))
         .activates_default(true)
         .text(text)
         .build()
@@ -1668,21 +1768,21 @@ fn password_row(title: &str) -> adw::PasswordEntryRow {
 /// 新增帳號. A password filled in is saved; an empty one is not.
 pub fn add_account_dialog(input: &relm4::Sender<Msg>, email_hint: &str) -> adw::AlertDialog {
     let dialog = account_dialog(
-        "新增帳號",
-        Some("填了密碼就會存在系統的鑰匙圈，留空就不儲存。"),
-        "新增",
+        t("account.add"),
+        Some(t("account.password_hint")),
+        t("common.add"),
         None,
     );
     let (name, email, password) = (
         name_row(""),
         email_row(email_hint),
-        password_row("密碼（選填）"),
+        password_row(t("account.password_optional")),
     );
     let totp = adw::SwitchRow::builder()
-        .title("讓 Aetheryte 產生一次性密碼")
-        .subtitle("預設關閉。開啟後，密碼和一次性密碼都存在這台電腦")
+        .title(t("totp.enable"))
+        .subtitle(t("totp.off_about"))
         .build();
-    let key = TotpKeyRows::new("金鑰（otpauth:// 連結或 Base32）");
+    let key = TotpKeyRows::new(t("totp.key"));
     totp.bind_property("active", &key.key, "visible")
         .sync_create()
         .build();
@@ -1758,7 +1858,7 @@ pub fn add_account_dialog(input: &relm4::Sender<Msg>, email_hint: &str) -> adw::
 }
 
 pub fn name_dialog(input: &relm4::Sender<Msg>, account: &Account) -> adw::AlertDialog {
-    let dialog = account_dialog("編輯名稱與電子郵件", None, "儲存", None);
+    let dialog = account_dialog(t("account.edit"), None, t("common.save"), None);
     let (name, email) = (name_row(&account.name), email_row(&account.email));
     dialog.set_extra_child(Some(&boxed_list(&[name.upcast_ref(), email.upcast_ref()])));
     email.connect_changed(glib::clone!(
@@ -1781,20 +1881,20 @@ pub fn name_dialog(input: &relm4::Sender<Msg>, account: &Account) -> adw::AlertD
 pub fn password_dialog(input: &relm4::Sender<Msg>, account: &Account) -> adw::AlertDialog {
     let (title, body, field, remove) = if account.saved_password {
         (
-            "更改密碼",
-            "只更新這台電腦儲存的密碼，不會更改遊戲帳號本身的密碼。",
-            "新密碼",
-            Some("移除儲存的密碼"),
+            t("account.password_change"),
+            t("account.password_change_about"),
+            t("account.password_new"),
+            Some(t("account.password_remove")),
         )
     } else {
         (
-            "儲存密碼",
-            "密碼存在系統的鑰匙圈，選這個帳號時自動填入。",
-            "密碼",
+            t("account.password_save"),
+            t("account.password_autofill"),
+            t("account.password"),
             None,
         )
     };
-    let dialog = account_dialog(title, Some(body), "儲存", remove);
+    let dialog = account_dialog(title, Some(body), t("common.save"), remove);
     let password = password_row(field);
     dialog.set_extra_child(Some(&boxed_list(&[password.upcast_ref()])));
     dialog.set_response_enabled("save", false);
@@ -1812,12 +1912,15 @@ pub fn password_dialog(input: &relm4::Sender<Msg>, account: &Account) -> adw::Al
 /// Takes a new one-time password key; it can also forget the saved one.
 pub fn totp_dialog(input: &relm4::Sender<Msg>, account: &Account) -> adw::AlertDialog {
     let (title, field, remove) = if account.saved_totp {
-        ("更新一次性密碼金鑰", "新金鑰", Some("移除金鑰"))
+        (
+            t("totp.key_update"),
+            t("totp.key_new"),
+            Some(t("totp.key_remove")),
+        )
     } else {
-        ("產生一次性密碼", "金鑰", None)
+        (t("totp.generate"), t("totp.key"), None)
     };
-    let body = "貼上 otpauth:// 連結或 Base32 金鑰。";
-    let dialog = account_dialog(title, Some(body), "儲存", remove);
+    let dialog = account_dialog(title, None, t("common.save"), remove);
     let key = TotpKeyRows::new(field);
     dialog.set_extra_child(Some(&boxed_list(&[
         key.key.upcast_ref(),
@@ -1902,15 +2005,14 @@ impl TotpKeyRows {
         let normalized = aetheryte_core::totp::normalize(&self.key.text()).ok();
         match normalized.as_deref().map(aetheryte_core::totp::code_now) {
             Some(Ok(now)) => {
-                self.preview.set_title("目前的一次性密碼");
-                self.preview.set_subtitle("跟手機上的一樣嗎？");
+                self.preview.set_title(t("login.otp_ready"));
+                self.preview.set_subtitle(t("totp.compare"));
                 self.code
                     .set_label(&format!("{} {}", &now.code[..3], &now.code[3..]));
             }
             _ => {
-                self.preview.set_title("看不懂這個金鑰");
-                self.preview
-                    .set_subtitle("請貼上 otpauth:// 連結或 Base32 金鑰");
+                self.preview.set_title("");
+                self.preview.set_subtitle(t("totp.key_bad"));
                 self.code.set_label("");
             }
         }
@@ -1921,18 +2023,17 @@ impl TotpKeyRows {
 /// Explains what keeping the key here gives up; only 我了解風險 lets `answered` get true.
 pub fn totp_risk_dialog(answered: impl Fn(bool) + 'static) -> adw::AlertDialog {
     let dialog = adw::AlertDialog::new(
-        Some("讓 Aetheryte 產生一次性密碼？"),
-        Some(
-            "一次性密碼原本在你的手機上，是登入的第二道關卡。開啟後，密碼和一次性密碼都會存在這台電腦。\
-             能使用這台電腦帳號的人，就能直接登入你的遊戲帳號。\n\n\
-             只在你自己使用、有開機密碼的電腦上開啟。手機上的驗證器請保留，換電腦或重灌時還需要它。",
-        ),
+        Some(t("totp.enable_title")),
+        Some(&format!("{}\n\n{}", t("totp.risk"), t("totp.risk_advice"))),
     );
-    dialog.add_responses(&[("cancel", "取消"), ("enable", "開啟")]);
+    dialog.add_responses(&[
+        ("cancel", t("common.cancel")),
+        ("enable", t("common.turn_on")),
+    ]);
     dialog.set_response_appearance("enable", adw::ResponseAppearance::Destructive);
     dialog.set_close_response("cancel");
     dialog.set_response_enabled("enable", false);
-    let understood = gtk::CheckButton::with_label("我了解風險");
+    let understood = gtk::CheckButton::with_label(t("totp.understood"));
     understood.connect_toggled(glib::clone!(
         #[weak]
         dialog,
@@ -1946,18 +2047,20 @@ pub fn totp_risk_dialog(answered: impl Fn(bool) + 'static) -> adw::AlertDialog {
 /// Asks before removing an account and its saved password.
 pub fn remove_account_dialog(input: &relm4::Sender<Msg>, account: &Account) -> adw::AlertDialog {
     let dialog = adw::AlertDialog::new(
-        Some("移除帳號？"),
-        Some(&format!(
-            "「{}」和它儲存的{}都會從這台電腦移除。",
-            account.label(),
+        Some(t("account.remove_title")),
+        Some(&tf(
             if account.saved_totp {
-                "密碼、一次性密碼金鑰"
+                "account.remove_password_totp"
             } else {
-                "密碼"
-            }
+                "account.remove_password"
+            },
+            &[("name", account.label())],
         )),
     );
-    dialog.add_responses(&[("cancel", "取消"), ("remove", "移除")]);
+    dialog.add_responses(&[
+        ("cancel", t("common.cancel")),
+        ("remove", t("common.remove")),
+    ]);
     dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
     dialog.set_close_response("cancel");
     let id = account.id.clone();
@@ -1971,9 +2074,9 @@ pub fn remove_account_dialog(input: &relm4::Sender<Msg>, account: &Account) -> a
 pub fn new_profile(input: &relm4::Sender<Msg>, existing: Vec<String>) -> adw::AlertDialog {
     let sender = input.clone();
     profile_name_dialog(
-        "新增設定檔",
+        t("profile.new"),
         None,
-        "建立",
+        t("common.create"),
         "",
         existing,
         move |name| sender.emit(Msg::CreateProfile(name)),
@@ -1989,9 +2092,9 @@ pub fn rename_profile(
     let sender = input.clone();
     let old = from.to_owned();
     profile_name_dialog(
-        &format!("重新命名「{from}」"),
-        Some(crate::logic::rename_note(syncs)),
-        "重新命名",
+        &tf("profile.rename_title", &[("name", from)]),
+        Some(&crate::logic::rename_note(syncs)),
+        t("common.rename"),
         from,
         others,
         move |to| {
@@ -2006,10 +2109,13 @@ pub fn rename_profile(
 /// Asks before a profile's folder goes to the trash.
 pub fn delete_profile(input: &relm4::Sender<Msg>, name: &str, syncs: bool) -> adw::AlertDialog {
     let dialog = adw::AlertDialog::new(
-        Some(&format!("刪除設定檔「{name}」？")),
-        Some(crate::logic::delete_note(syncs)),
+        Some(&tf("profile.delete_title", &[("name", name)])),
+        Some(&crate::logic::delete_note(syncs)),
     );
-    dialog.add_responses(&[("cancel", "取消"), ("delete", "刪除")]);
+    dialog.add_responses(&[
+        ("cancel", t("common.cancel")),
+        ("delete", t("common.delete")),
+    ]);
     dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
     dialog.set_close_response("cancel");
     let sender = input.clone();
@@ -2029,16 +2135,15 @@ fn profile_name_dialog(
     existing: Vec<String>,
     apply: impl Fn(String) + 'static,
 ) -> adw::AlertDialog {
-    const HINT: &str = "英數字、- 或 _，最多 32 字";
     let dialog = adw::AlertDialog::new(Some(title), body);
-    dialog.add_responses(&[("cancel", "取消"), ("create", action)]);
+    dialog.add_responses(&[("cancel", t("common.cancel")), ("create", action)]);
     dialog.set_response_appearance("create", adw::ResponseAppearance::Suggested);
     dialog.set_default_response(Some("create"));
     dialog.set_close_response("cancel");
     dialog.set_response_enabled("create", false);
     let name = adw::EntryRow::builder()
         .text(initial)
-        .title("名稱")
+        .title(t("common.name"))
         .max_length(32)
         .activates_default(true)
         .build();
@@ -2047,7 +2152,7 @@ fn profile_name_dialog(
         .css_classes(["boxed-list"])
         .build();
     list.append(&name);
-    let hint = label(HINT, &["dim-label", "caption"]);
+    let hint = label(t("profile.name_rule"), &["dim-label", "caption"]);
     hint.set_xalign(0.0);
     hint.set_wrap(true);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -2058,7 +2163,7 @@ fn profile_name_dialog(
     name.connect_changed(move |name| {
         let text = name.text();
         let result = crate::logic::check_new_profile(&text, &existing);
-        hint.set_label(result.err().unwrap_or(HINT));
+        hint.set_label(result.err().unwrap_or(t("profile.name_rule")));
         if result.is_err() {
             hint.remove_css_class("dim-label");
             hint.add_css_class("error");
@@ -2074,10 +2179,13 @@ fn profile_name_dialog(
 
 pub fn shortcuts() -> adw::ShortcutsDialog {
     let dialog = adw::ShortcutsDialog::new();
-    let section = adw::ShortcutsSection::new(Some("一般"));
-    section.add(adw::ShortcutsItem::new("偏好設定", "<Control>comma"));
-    section.add(adw::ShortcutsItem::new("鍵盤快捷鍵", "<Control>question"));
-    section.add(adw::ShortcutsItem::new("關閉視窗", "<Control>w"));
+    let section = adw::ShortcutsSection::new(Some(t("settings.general")));
+    section.add(adw::ShortcutsItem::new(t("app.settings"), "<Control>comma"));
+    section.add(adw::ShortcutsItem::new(
+        t("app.shortcuts"),
+        "<Control>question",
+    ));
+    section.add(adw::ShortcutsItem::new(t("app.close_window"), "<Control>w"));
     dialog.add(section);
     dialog
 }

@@ -3,8 +3,11 @@
 use aetheryte_core::feeds::{NewsCategory, NewsItem, World};
 use aetheryte_core::layout::RegionLayout;
 use aetheryte_core::patch::version::Repository;
+use aetheryte_core::text::{Language, Message};
 use aetheryte_core::theme::{Surfaces, Theme};
 use serde_json::{Value, json};
+
+use crate::words::{self, sentences, t, tf};
 
 /// What the login panel shows; the main button and the page lock follow from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,22 +46,22 @@ impl Phase {
     /// `form_ready` is the page's validity and reCAPTCHA state; `choices_made` counts for Conflict.
     pub fn button(self, form_ready: bool, choices_made: bool) -> Button {
         let (label, enabled, primary) = match self {
-            Self::Idle | Self::Runtime => ("準備中…", false, false),
-            Self::Checking => ("檢查中…", false, false),
+            Self::Idle | Self::Runtime => (t("login.preparing"), false, false),
+            Self::Checking => (t("update.checking"), false, false),
             // The core cannot pause a patch yet.
-            Self::Patching => ("暫停修補", false, false),
-            Self::Offer { resume: false } => ("安裝遊戲", true, true),
-            Self::Offer { resume: true } => ("繼續安裝遊戲", true, true),
-            Self::Ready => ("啟動遊戲", form_ready, true),
+            Self::Patching => (t("patch.pause"), false, false),
+            Self::Offer { resume: false } => (t("patch.install"), true, true),
+            Self::Offer { resume: true } => (t("patch.install_resume"), true, true),
+            Self::Ready => (t("login.start"), form_ready, true),
             // Progress goes on the card line; the button just stays pressed.
             Self::Submitting | Self::Verifying | Self::LoggingIn | Self::Launching => {
-                ("啟動遊戲", false, true)
+                (t("login.start"), false, true)
             }
 
-            Self::Running => ("隱藏啟動器", true, false),
-            Self::Syncing => ("同步中…", false, false),
-            Self::Conflict => ("套用", choices_made, true),
-            Self::Failed => ("重試", true, false),
+            Self::Running => (t("running.hide"), true, false),
+            Self::Syncing => (t("sync.running_short"), false, false),
+            Self::Conflict => (t("common.apply"), choices_made, true),
+            Self::Failed => (t("common.retry"), true, false),
         };
         Button {
             label,
@@ -310,15 +313,20 @@ pub fn patch_target<'a>(
         .map(str::to_owned)
 }
 
-/// "遊戲 a → b" while patching, "遊戲 a · 已是最新" once current; nothing until a version is known.
+/// What the game changes to while patching, or that it is current; nothing until a version is known.
 pub fn version_line(
     installed: Option<&str>,
     target: Option<&str>,
     patching: bool,
 ) -> Option<String> {
     match (installed, target) {
-        (Some(installed), Some(target)) if patching => Some(format!("遊戲 {installed} → {target}")),
-        (Some(installed), None) if !patching => Some(format!("遊戲 {installed} · 已是最新")),
+        (Some(installed), Some(target)) if patching => Some(tf(
+            "patch.version_change",
+            &[("from", installed), ("to", target)],
+        )),
+        (Some(installed), None) if !patching => {
+            Some(tf("patch.version_latest", &[("version", installed)]))
+        }
         _ => None,
     }
 }
@@ -335,9 +343,18 @@ pub fn size_text(bytes: u64) -> String {
 
 pub fn remaining_text(seconds: u64) -> String {
     match seconds {
-        0..60 => "剩餘不到 1 分鐘".to_owned(),
-        60..3600 => format!("剩餘約 {} 分鐘", seconds.div_ceil(60)),
-        _ => format!("剩餘約 {} 小時 {} 分", seconds / 3600, seconds % 3600 / 60),
+        0..60 => t("patch.left_soon").to_owned(),
+        60..3600 => tf(
+            "patch.left_minutes",
+            &[("minutes", &seconds.div_ceil(60).to_string())],
+        ),
+        _ => tf(
+            "patch.left_hours",
+            &[
+                ("hours", &(seconds / 3600).to_string()),
+                ("minutes", &(seconds % 3600 / 60).to_string()),
+            ],
+        ),
     }
 }
 
@@ -358,20 +375,23 @@ pub fn elapsed_text(seconds: u64) -> String {
 
 pub fn updated_text(seconds_ago: u64) -> String {
     match seconds_ago / 60 {
-        0 => "剛剛更新".to_owned(),
-        minutes @ 1..60 => format!("{minutes} 分鐘前更新"),
-        _ => format!("{} 小時前更新", seconds_ago / 3600),
+        0 => t("worlds.updated_now").to_owned(),
+        minutes @ 1..60 => tf("worlds.updated_minutes", &[("n", &minutes.to_string())]),
+        _ => tf(
+            "worlds.updated_hours",
+            &[("n", &(seconds_ago / 3600).to_string())],
+        ),
     }
 }
 
 pub fn world_status_text(status: i64) -> &'static str {
     match status {
-        0 => "維護中",
-        1 => "一般",
-        2 => "特別優待",
-        3 => "優待",
-        4 => "擁擠",
-        _ => "未知",
+        0 => t("worlds.maintenance"),
+        1 => t("worlds.normal"),
+        2 => t("worlds.preferred_plus"),
+        3 => t("worlds.preferred"),
+        4 => t("worlds.congested"),
+        _ => t("common.unknown"),
     }
 }
 
@@ -404,9 +424,9 @@ impl WorldTone {
     /// The button's tooltip and accessible name, in words rather than colour alone.
     pub fn summary(self) -> &'static str {
         match self {
-            Self::Down => "伺服器狀態：有伺服器維護中",
-            Self::Normal => "伺服器狀態",
-            Self::Unknown => "伺服器狀態：無法載入",
+            Self::Down => t("worlds.maintenance_label"),
+            Self::Normal => t("worlds.title"),
+            Self::Unknown => t("worlds.unavailable_label"),
         }
     }
 }
@@ -431,10 +451,10 @@ pub fn world_dot_class(status: i64) -> &'static str {
 
 pub fn category_label(category: NewsCategory) -> &'static str {
     match category {
-        NewsCategory::Event => "活動",
-        NewsCategory::Update => "更新",
-        NewsCategory::Maint => "維護",
-        NewsCategory::Other => "其他",
+        NewsCategory::Event => t("news.event"),
+        NewsCategory::Update => t("news.update"),
+        NewsCategory::Maint => t("news.maintenance"),
+        NewsCategory::Other => t("news.other"),
     }
 }
 
@@ -458,14 +478,23 @@ pub fn stretch_rows(base: &[i32], target: i32) -> Vec<i32> {
 
 /// A timed-out login; unlike `reset` it keeps the typed email and password.
 pub fn timeout_result() -> Value {
-    json!({ "type": "login_result", "ok": false, "message": "安全驗證逾時，請再試一次" })
+    json!({ "type": "login_result", "ok": false, "message": t("login.verify_timeout") })
+}
+
+/// The page's language; `error` puts a login error it still shows into that language too.
+pub fn locale_message(error: Option<&Message>) -> Value {
+    json!({
+        "type": "locale",
+        "value": words::language().tag(),
+        "error": error.map(words::show),
+    })
 }
 
 /// Everything a fresh page needs after `ready`; the email comes back as a prefill once known.
 pub fn ready_messages(theme: Value, locked: bool, email: &str) -> Vec<Value> {
     let mut messages = vec![
         theme,
-        json!({ "type": "locale", "value": "zh-TW" }),
+        locale_message(None),
         json!({ "type": "lock", "value": locked }),
     ];
     if !email.is_empty() {
@@ -500,12 +529,6 @@ impl PageLock {
     }
 }
 
-/// The popover body while no world list was ever loaded.
-pub const WORLDS_UNAVAILABLE: &str = "目前無法載入伺服器狀態。";
-
-/// The banner when the page cannot load reCAPTCHA; the same words on every platform.
-pub const RECAPTCHA_UNAVAILABLE: &str = "無法載入安全驗證，請確認網路連線後重新開啟 Aetheryte";
-
 /// The world list to show, and whether it is a new one. A failed or empty refresh keeps the
 /// last good list and its time, so it neither looks updated nor delays the next fetch.
 pub fn worlds_after_fetch(
@@ -531,8 +554,8 @@ fn is_default(name: &str) -> bool {
 
 /// A run under 10 s brings the launcher back; any longer run is a normal end, whatever the code
 /// (the game exits with 1 on a normal quit).
-pub fn game_exit_error(seconds: u64, code: i32) -> Option<String> {
-    (seconds < 10).then(|| format!("遊戲啟動後立即結束（結束代碼 {code}），請再試一次。"))
+pub fn game_exit_error(seconds: u64, code: i32) -> Option<Message> {
+    (seconds < 10).then(|| Message::key("login.quick_exit").with("code", code.to_string()))
 }
 
 /// A game session is still going: quitting now skips this run's settings upload.
@@ -556,18 +579,18 @@ pub enum TrayEntry {
 /// The tray icon's menu: a status line only during a game session, then the window toggle and 結束.
 pub fn tray_menu(phase: Phase, after_game: bool, window_visible: bool) -> Vec<TrayEntry> {
     let status = match phase {
-        Phase::Running => Some("遊戲執行中"),
-        Phase::Syncing if after_game => Some("正在同步角色設定…"),
+        Phase::Running => Some(t("running.title")),
+        Phase::Syncing if after_game => Some(t("sync.running")),
         _ => None,
     };
     let toggle = if window_visible {
         TrayEntry::Toggle {
-            label: "隱藏 Aetheryte",
+            label: t("app.hide"),
             show: false,
         }
     } else {
         TrayEntry::Toggle {
-            label: "顯示 Aetheryte",
+            label: t("app.show"),
             show: true,
         }
     };
@@ -581,8 +604,8 @@ pub fn tray_menu(phase: Phase, after_game: bool, window_visible: bool) -> Vec<Tr
 /// What a toast says when the keyring failed, by the core's error kind.
 pub fn keyring_error(kind: &str) -> &'static str {
     match kind {
-        "unavailable" => "找不到系統的鑰匙圈，無法讀取或儲存密碼",
-        _ => "無法存取系統鑰匙圈裡的密碼",
+        "unavailable" => t("secrets.missing"),
+        _ => t("secrets.denied"),
     }
 }
 
@@ -608,8 +631,8 @@ pub fn sync_key(profile: Option<&str>) -> &str {
 
 pub fn sync_caption(profile: Option<&str>) -> String {
     match profile {
-        None => "在電腦之間同步預設設定。".to_owned(),
-        Some(profile) => format!("在電腦之間同步設定檔「{profile}」。"),
+        None => t("syncset.default").to_owned(),
+        Some(profile) => tf("syncset.profile", &[("name", profile)]),
     }
 }
 
@@ -629,14 +652,14 @@ pub fn listed_profiles(names: impl IntoIterator<Item = String>) -> Vec<String> {
 /// Why a typed profile name cannot be used; an empty name is left to the caller.
 pub fn check_new_profile(name: &str, existing: &[String]) -> Result<(), &'static str> {
     if is_default(name) {
-        Err("default 是保留名稱")
+        Err(t("profile.name_reserved"))
     } else if !name
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        Err("名稱只能使用英數字、- 或 _")
+        Err(t("profile.name_bad"))
     } else if existing.iter().any(|other| other == name) {
-        Err("已經有同名的設定檔")
+        Err(t("profile.name_taken"))
     } else {
         Ok(())
     }
@@ -657,28 +680,31 @@ pub fn forget_sync(layout: &RegionLayout, profile: &str) -> std::io::Result<()> 
     }
 }
 
-pub fn rename_note(syncs: bool) -> &'static str {
+pub fn rename_note(syncs: bool) -> String {
+    let links = t("profile.rename_links");
     if syncs {
-        "用舊名稱的連結或捷徑也要一起改。之後會用新名稱同步，其他電腦上的設定檔不會跟著改名。"
+        sentences(links, t("profile.rename_sync"))
     } else {
-        "用舊名稱的連結或捷徑也要一起改。"
+        links.to_owned()
     }
 }
 
-pub fn delete_note(syncs: bool) -> &'static str {
+pub fn delete_note(syncs: bool) -> String {
+    let about = t("profile.delete_about");
     if syncs {
-        "這台電腦上的按鍵、介面與角色設定、截圖和聊天記錄會移到垃圾桶。同步資料夾裡的資料會保留，之後新增同名的設定檔就會取回。"
+        sentences(about, t("profile.delete_sync"))
     } else {
-        "這台電腦上的按鍵、介面與角色設定、截圖和聊天記錄會移到垃圾桶。"
+        about.to_owned()
     }
 }
 
 pub fn profile_info(link: Option<&str>) -> String {
-    let base = "每個設定檔有自己的按鍵、介面與角色設定。也可以用 --profile main 或 aetheryte://launch?profile=main 指定，這時以指定的為準。";
+    let about = t("profile.about");
     match link {
-        None => base.to_owned(),
+        None => about.to_owned(),
         Some(link) => {
-            format!("{base}\n\n這次由連結或 --profile 指定為「{link}」，儲存的選擇不變。")
+            let link = tf("profile.from_link", &[("name", link)]);
+            format!("{about}\n\n{link}")
         }
     }
 }
@@ -699,7 +725,7 @@ pub fn card_line(
         return None;
     }
     if phase == Phase::Ready && !page_ready {
-        return Some("正在載入安全驗證…".to_owned());
+        return Some(t("login.verify_loading").to_owned());
     }
     version
 }
@@ -707,17 +733,17 @@ pub fn card_line(
 /// The title and body when 打開遊戲設定資料夾 finds no folder yet.
 pub fn missing_settings_folder(path: &str) -> (&'static str, String) {
     (
-        "找不到遊戲設定資料夾",
-        format!("遊戲第一次執行後才會建立這個資料夾。\n{path}"),
+        t("login.settings_folder_missing"),
+        format!("{}\n{path}", t("login.settings_folder_hint")),
     )
 }
 
 /// The host's status line during a login; errors and timeouts are shown by the page only.
 pub fn login_status(phase: Phase) -> Option<&'static str> {
     match phase {
-        Phase::Submitting | Phase::Verifying => Some("安全驗證…"),
-        Phase::LoggingIn => Some("登入伺服器…"),
-        Phase::Launching => Some("正在啟動遊戲…"),
+        Phase::Submitting | Phase::Verifying => Some(t("login.verifying")),
+        Phase::LoggingIn => Some(t("login.connecting")),
+        Phase::Launching => Some(t("login.starting")),
         _ => None,
     }
 }
@@ -770,9 +796,9 @@ pub fn filter_news(items: &[NewsItem], category: Option<NewsCategory>) -> Vec<&N
 /// The launcher quits once the game exits and any sync succeeds; failures bring it back.
 pub fn running_hint(syncs: bool) -> &'static str {
     if syncs {
-        "遊戲結束並同步角色設定後，啟動器會自動關閉"
+        t("running.closes_sync")
     } else {
-        "遊戲結束後，啟動器會自動關閉"
+        t("running.closes")
     }
 }
 
@@ -820,18 +846,18 @@ impl Install {
 
     pub fn note(self) -> &'static str {
         match self {
-            Self::Flatpak => "這份是 Flatpak 版，會由「軟體」或 flatpak update 一起更新。",
-            Self::Deb => "這份是用 apt 或 dnf 安裝的，請用系統的更新工具更新。",
-            Self::Aur => "這份來自 AUR，請用 yay 或 paru 更新。",
-            Self::Tarball => "壓縮檔版本要手動下載新版，解壓縮後覆蓋舊的資料夾。",
+            Self::Flatpak => t("update.flatpak"),
+            Self::Deb => t("update.package"),
+            Self::Aur => t("update.aur"),
+            Self::Tarball => t("update.archive"),
         }
     }
 
-    pub fn action(self, version: &str) -> String {
+    pub fn action(self) -> &'static str {
         match self {
-            Self::Flatpak => "打開「軟體」".to_owned(),
-            Self::Deb | Self::Aur => "查看更新說明".to_owned(),
-            Self::Tarball => format!("下載 {version}"),
+            Self::Flatpak => t("update.open_software"),
+            Self::Deb | Self::Aur => t("update.notes_view"),
+            Self::Tarball => t("update.goto"),
         }
     }
 
@@ -845,10 +871,13 @@ impl Install {
     }
 }
 
-/// The release notes in Traditional Chinese, else the first language the manifest has.
-pub fn update_highlights(notes: &std::collections::BTreeMap<String, Vec<String>>) -> &[String] {
+/// The release notes in `language`, else the first language the manifest has.
+pub fn update_highlights(
+    notes: &std::collections::BTreeMap<String, Vec<String>>,
+    language: Language,
+) -> &[String] {
     notes
-        .get("zh-TW")
+        .get(language.tag())
         .or_else(|| notes.values().next())
         .map(Vec::as_slice)
         .unwrap_or_default()
@@ -887,47 +916,56 @@ pub fn update_status(checks: &UpdateChecks, now: i64) -> UpdateStatus {
         opens_update,
     };
     if checks.checking {
-        return status("正在檢查更新…".into(), None, "檢查中", false, false);
+        return status(
+            t("update.checking_now").into(),
+            None,
+            t("update.checking"),
+            false,
+            false,
+        );
     }
     if checks.failure == Some("not_configured") {
-        let line = "這個版本沒有內建更新金鑰，不會檢查更新".into();
-        return status(line, None, "檢查更新", false, false);
+        let line = t("update.no_key").into();
+        return status(line, None, t("update.check"), false, false);
     }
     if let Some(version) = checks.found {
         let line = match checks.last_checked {
-            Some(at) => format!("有新版本 {version} · 上次檢查：{}", when(at)),
-            None => format!("有新版本 {version}"),
+            Some(at) => tf("update.found", &[("version", version), ("time", &when(at))]),
+            None => tf("update.released", &[("version", version)]),
         };
-        return status(line, None, "查看更新", true, true);
+        return status(line, None, t("update.view"), true, true);
     }
     if let (Some(kind), Some(attempt)) = (checks.failure, checks.last_attempt) {
         let reason = match kind {
-            "network" => "無法連線到更新伺服器",
-            "signature" => "更新資訊的簽章驗證失敗",
-            "format" => "無法辨識更新資訊",
-            _ => "檢查更新時發生錯誤",
+            "network" => t("update.offline"),
+            "signature" => t("update.bad_signature"),
+            "format" => t("update.unreadable"),
+            _ => t("update.check_failed"),
         };
         let detail = checks
             .last_checked
-            .map(|at| format!("上次成功檢查：{}", when(at)));
-        let line = format!("{reason} · 上次嘗試：{}", when(attempt));
-        return status(line, detail, "檢查更新", true, false);
+            .map(|at| tf("update.last_success", &[("time", &when(at))]));
+        let line = tf(
+            "update.last_tried",
+            &[("message", reason), ("time", &when(attempt))],
+        );
+        return status(line, detail, t("update.check"), true, false);
     }
     let line = match checks.last_checked {
-        Some(at) => format!("已是最新版本 · 上次檢查：{}", when(at)),
-        None => "尚未檢查更新".into(),
+        Some(at) => tf("update.latest", &[("time", &when(at))]),
+        None => t("update.never").into(),
     };
-    status(line, None, "檢查更新", true, false)
+    status(line, None, t("update.check"), true, false)
 }
 
-/// 今天 14:32, 昨天 09:10, else the full date; both arguments are local wall-clock seconds.
+/// Today or yesterday with the time, else the full date; both arguments are local wall-clock seconds.
 pub fn update_time_label(at: i64, now: i64) -> String {
     const DAY: i64 = 86_400;
     let (day, second) = (at.div_euclid(DAY), at.rem_euclid(DAY));
     let time = format!("{:02}:{:02}", second / 3600, second % 3600 / 60);
     match now.div_euclid(DAY) - day {
-        0 => format!("今天 {time}"),
-        1 => format!("昨天 {time}"),
+        0 => tf("update.today", &[("time", &time)]),
+        1 => tf("update.yesterday", &[("time", &time)]),
         _ => {
             let (y, m, d) = civil_date(day);
             format!("{y}/{m:02}/{d:02} {time}")
@@ -1276,14 +1314,9 @@ mod tests {
             assert!(!refreshed(worlds_after_fetch(good.clone(), result.clone())));
             assert_eq!(len(worlds_after_fetch(None, result)), None);
         }
-        assert_eq!(WORLDS_UNAVAILABLE, "目前無法載入伺服器狀態。");
         let fetched = worlds_after_fetch(good, Ok(vec![world(0), world(1)]));
         assert!(refreshed(fetched.clone()));
         assert_eq!(len(fetched), Some(2));
-        assert_eq!(
-            RECAPTCHA_UNAVAILABLE,
-            "無法載入安全驗證，請確認網路連線後重新開啟 Aetheryte"
-        );
         assert_eq!(WorldTone::Unknown.summary(), "伺服器狀態：無法載入");
     }
 
@@ -1476,11 +1509,11 @@ mod tests {
             assert_eq!(game_exit_error(3600, code), None, "{code}");
         }
         assert_eq!(
-            game_exit_error(9, 0).as_deref(),
+            game_exit_error(9, 0).as_ref().map(words::show).as_deref(),
             Some("遊戲啟動後立即結束（結束代碼 0），請再試一次。")
         );
         assert_eq!(
-            game_exit_error(2, 3).as_deref(),
+            game_exit_error(2, 3).as_ref().map(words::show).as_deref(),
             Some("遊戲啟動後立即結束（結束代碼 3），請再試一次。")
         );
     }
@@ -1905,7 +1938,7 @@ mod tests {
         assert_eq!(Install::Tarball.target(notes, file), tarball);
         assert_eq!(Install::Tarball.target(notes, Some("http://x")), notes);
         assert_eq!(Install::Tarball.target(notes, None), notes);
-        assert_eq!(Install::Tarball.action("0.3.0"), "下載 0.3.0");
+        assert_eq!(Install::Tarball.action(), "前往下載");
         for install in [Install::Flatpak, Install::Deb, Install::Aur] {
             assert_eq!(install.file_key(), None);
         }
@@ -1918,13 +1951,14 @@ mod tests {
     }
 
     #[test]
-    fn highlights_prefer_traditional_chinese() {
+    fn highlights_prefer_the_chosen_language() {
         let mut notes = std::collections::BTreeMap::new();
-        assert!(update_highlights(&notes).is_empty());
+        assert!(update_highlights(&notes, Language::Chinese).is_empty());
         notes.insert("en".to_owned(), vec!["New".to_owned()]);
-        assert_eq!(update_highlights(&notes), ["New"]);
+        assert_eq!(update_highlights(&notes, Language::Chinese), ["New"]);
         notes.insert("zh-TW".to_owned(), vec!["新功能".to_owned()]);
-        assert_eq!(update_highlights(&notes), ["新功能"]);
+        assert_eq!(update_highlights(&notes, Language::Chinese), ["新功能"]);
+        assert_eq!(update_highlights(&notes, Language::English), ["New"]);
     }
 
     // 2026-12-20 14:32 as local wall-clock seconds.

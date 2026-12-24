@@ -8,6 +8,8 @@ mod logic;
 mod tray;
 #[cfg(target_os = "linux")]
 mod ui;
+#[cfg(target_os = "linux")]
+mod words;
 
 #[cfg(target_os = "linux")]
 fn main() {
