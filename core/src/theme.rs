@@ -8,6 +8,7 @@ pub struct Theme {
     /// What the settings file keeps; never rename one.
     pub id: &'static str,
     pub group: Group,
+    /// Keys of the texts that name and describe it.
     pub name: &'static str,
     pub description: &'static str,
     /// The appearance the theme needs; `None` follows the system.
@@ -135,7 +136,7 @@ const fn festival(
         id,
         group: Group::Festival,
         name,
-        description: "底色跟隨系統的淺色或深色",
+        description: "theme.festival_note",
         scheme: None,
         surfaces: None,
         light: Some(light),
@@ -149,29 +150,29 @@ const fn festival(
 pub const THEMES: &[Theme] = &[
     general(
         "system",
-        "跟隨系統",
-        "跟著系統切換淺色或深色",
+        "theme.system",
+        "theme.system_about",
         None,
         &["#F3F3F3", "#202020"],
     ),
     general(
         "light",
-        "淺色",
-        "一直使用淺色",
+        "theme.light",
+        "theme.light_about",
         Some(Scheme::Light),
         &["#F3F3F3", "#FDFDFD", "#005FB8"],
     ),
     general(
         "dark",
-        "深色",
-        "一直使用深色",
+        "theme.dark",
+        "theme.dark_about",
         Some(Scheme::Dark),
         &["#202020", "#333333", "#60CDFF"],
     ),
     game(
         "game-dark",
-        "遊戲深色",
-        "遊戲預設的深灰與金色",
+        "theme.game_dark",
+        "theme.game_dark_about",
         Scheme::Dark,
         Surfaces {
             window: "#303030",
@@ -193,8 +194,8 @@ pub const THEMES: &[Theme] = &[
     ),
     game(
         "game-light",
-        "遊戲亮色",
-        "遊戲經典亮色主題",
+        "theme.game_light",
+        "theme.game_light_about",
         Scheme::Light,
         Surfaces {
             window: "#F7DAB8",
@@ -216,8 +217,8 @@ pub const THEMES: &[Theme] = &[
     ),
     game(
         "classic-ff",
-        "經典 FF",
-        "經典 FF 遊戲主題配色",
+        "theme.classic_ff",
+        "theme.classic_ff_about",
         Scheme::Dark,
         Surfaces {
             window: "#22009C",
@@ -239,8 +240,8 @@ pub const THEMES: &[Theme] = &[
     ),
     game(
         "clear-blue",
-        "透明藍",
-        "遊戲透明藍主題配色",
+        "theme.clear_blue",
+        "theme.clear_blue_about",
         Scheme::Dark,
         Surfaces {
             window: "#1B3062",
@@ -262,7 +263,7 @@ pub const THEMES: &[Theme] = &[
     ),
     festival(
         "heavensturn",
-        "降神祭",
+        "theme.heavensturn",
         Accent {
             accent: "#537334",
             on_accent: "#FFFFFF",
@@ -280,7 +281,7 @@ pub const THEMES: &[Theme] = &[
     ),
     festival(
         "valentiones-day",
-        "戀人節",
+        "theme.valentiones",
         Accent {
             accent: "#BA012D",
             on_accent: "#FFFFFF",
@@ -298,7 +299,7 @@ pub const THEMES: &[Theme] = &[
     ),
     festival(
         "little-ladies-day",
-        "女兒節",
+        "theme.little_ladies",
         Accent {
             accent: "#A33B70",
             on_accent: "#FFFFFF",
@@ -316,7 +317,7 @@ pub const THEMES: &[Theme] = &[
     ),
     festival(
         "hatching-tide",
-        "彩蛋狩獵",
+        "theme.hatching_tide",
         Accent {
             accent: "#0F6E7C",
             on_accent: "#FFFFFF",
@@ -334,7 +335,7 @@ pub const THEMES: &[Theme] = &[
     ),
     festival(
         "make-it-rain",
-        "金碟嘉年華",
+        "theme.make_it_rain",
         Accent {
             accent: "#7D5A0C",
             on_accent: "#FFFFFF",
@@ -352,7 +353,7 @@ pub const THEMES: &[Theme] = &[
     ),
     festival(
         "moonfire-faire",
-        "紅蓮祭",
+        "theme.moonfire",
         Accent {
             accent: "#B84C00",
             on_accent: "#FFFFFF",
@@ -370,7 +371,7 @@ pub const THEMES: &[Theme] = &[
     ),
     festival(
         "the-rising",
-        "新生祭",
+        "theme.rising",
         Accent {
             accent: "#2E6C99",
             on_accent: "#FFFFFF",
@@ -388,7 +389,7 @@ pub const THEMES: &[Theme] = &[
     ),
     festival(
         "all-saints-wake",
-        "守護天節",
+        "theme.all_saints",
         Accent {
             accent: "#453D99",
             on_accent: "#FFFFFF",
@@ -406,7 +407,7 @@ pub const THEMES: &[Theme] = &[
     ),
     festival(
         "starlight",
-        "星芒祭",
+        "theme.starlight",
         Accent {
             accent: "#664229",
             on_accent: "#FFFFFF",
@@ -511,6 +512,21 @@ mod tests {
                 assert!(path.starts_with('M'), "{}", theme.id);
                 let known = |c: char| "MLHVCSQTAZlhvcsqtaz-. 0123456789".contains(c);
                 assert!(path.chars().all(known), "{}", theme.id);
+            }
+        }
+    }
+
+    #[test]
+    fn every_language_names_every_theme() {
+        for language in crate::text::Language::ALL {
+            let texts = crate::text::texts(language, crate::text::Platform::Linux);
+            for theme in THEMES {
+                assert!(texts.contains_key(theme.name), "{}", theme.name);
+                assert!(
+                    texts.contains_key(theme.description),
+                    "{}",
+                    theme.description
+                );
             }
         }
     }

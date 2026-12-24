@@ -140,23 +140,14 @@ pub enum PatchError {
     Checksum { file: String, block: usize },
     #[error("cannot apply {file}: {source}")]
     Apply { file: String, source: ZiPatchError },
-    #[error(
-        "磁碟空間不足：更新約需 {:.1} GB，但遊戲資料夾所在的磁碟只剩 {:.1} GB",
-        gigabytes(.needed),
-        gigabytes(.free)
-    )]
+    #[error("not enough disk space: {needed} bytes needed, {free} free")]
     NoSpace { needed: u64, free: u64 },
-    #[error("{0} 不是遊戲安裝資料夾，也不是空資料夾；請選擇空資料夾來安裝遊戲")]
+    #[error("{0} is neither a game installation nor an empty folder")]
     NotEmpty(PathBuf),
     #[error("update cancelled")]
     Cancelled,
     #[error(transparent)]
     Io(#[from] io::Error),
-}
-
-/// In the binary gigabytes that Windows and most file managers call GB.
-fn gigabytes(bytes: &u64) -> f64 {
-    *bytes as f64 / f64::from(1 << 30)
 }
 
 /// Reads the installed versions and asks the region's server what is missing.
@@ -879,14 +870,6 @@ pub(crate) mod tests {
         };
         assert_eq!(free, 1 << 29);
         assert!(needed > 1 << 30);
-        assert_eq!(
-            PatchError::NoSpace {
-                needed: 5 << 29,
-                free: 3 << 29
-            }
-            .to_string(),
-            "磁碟空間不足：更新約需 2.5 GB，但遊戲資料夾所在的磁碟只剩 1.5 GB"
-        );
         assert!(f.server.requests.lock().unwrap().is_empty());
         assert!(!f.game_dir.join(CACHE_DIR).exists());
 
@@ -930,7 +913,6 @@ pub(crate) mod tests {
         fs::write(root.join("notes.txt"), "mine").unwrap();
         let error = state(root).unwrap_err();
         assert!(matches!(error, PatchError::NotEmpty(_)));
-        assert!(error.to_string().contains("不是遊戲安裝資料夾"));
         assert!(matches!(begin(root, true), Err(PatchError::NotEmpty(_))));
         assert!(!root.join(INSTALLING_MARKER).exists());
         fs::create_dir_all(root.join("game")).unwrap();

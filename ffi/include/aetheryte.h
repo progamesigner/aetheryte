@@ -53,7 +53,11 @@ char *aetheryte_worlds_json(const char *request_json);
 char *aetheryte_news_json(const char *request_json);
 /* region links: {"member","store","upgrade","news"}, or a null result for unsupported regions; no network. */
 char *aetheryte_region_links_json(const char *request_json);
-/* themes, the default first: [{"id","group":"general|game|festival","name","description","scheme":"light|dark"|null,
+/* {"saved":"<tag>"|null,"system":"zh-Hant-TW","platform":"mac|win|linux"} gives {"language","texts":{key: text},
+   "languages":[{"tag","name"}]}: the interface's words, with {name} where a value goes; no network.
+   Every "error" is either a string to show as it is or {"key","args":{name: error}} for these texts. */
+char *aetheryte_texts_json(const char *request_json);
+/* themes, the default first: [{"id","group":"general|game|festival","name","description" (text keys),"scheme":"light|dark"|null,
    "surfaces":{"window","card","field","line","frame","frame_width","text","secondary","ok"}|null,"light":accent|null,
    "dark":accent|null,"art":{"motif","scene"}|null,"swatch":["#RRGGBB"]}]; accent is {"accent","on_accent","link"}. */
 char *aetheryte_themes_json(void);

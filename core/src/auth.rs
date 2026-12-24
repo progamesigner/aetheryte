@@ -45,8 +45,15 @@ pub enum AuthError {
     MissingField(&'static str),
     #[error("OTP must be 6 ASCII digits")]
     InvalidOtp,
-    #[error("無法連線到登入伺服器，請確認網路連線。")]
+    #[error("login server unreachable: {0}")]
     Network(String),
+    #[error("unexpected login reply (HTTP {0})")]
+    Http(u16),
+    #[error("the login server returned no login token")]
+    NoToken,
+    #[error("the login server returned no session")]
+    NoSession,
+    /// The server's own words, already meant for the player.
     #[error("{0}")]
     Rejected(String),
 }
@@ -117,7 +124,7 @@ fn login_taiwan(creds: &LoginCredentials) -> Result<LoginSession, AuthError> {
         .get("token")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| AuthError::Rejected("登入伺服器沒有回傳登入憑證。".into()))?;
+        .ok_or(AuthError::NoToken)?;
 
     let second = post_json(
         &client,
@@ -129,7 +136,7 @@ fn login_taiwan(creds: &LoginCredentials) -> Result<LoginSession, AuthError> {
         .get("sessionId")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| AuthError::Rejected("登入伺服器沒有回傳工作階段。".into()))?;
+        .ok_or(AuthError::NoSession)?;
 
     Ok(LoginSession {
         session_id: session_id.to_string(),
@@ -152,9 +159,7 @@ fn post_json(
         .map_err(|e| AuthError::Network(e.to_string()))?;
 
     let status = resp.status();
-    let data: Value = resp.json().map_err(|_| {
-        AuthError::Rejected(format!("登入伺服器回應異常（HTTP {}）。", status.as_u16()))
-    })?;
+    let data: Value = resp.json().map_err(|_| AuthError::Http(status.as_u16()))?;
 
     if let Some(reason) = ERROR_KEYS.iter().find_map(|key| {
         data.get(*key)
@@ -165,10 +170,7 @@ fn post_json(
     }
 
     if !status.is_success() || !data.is_object() {
-        return Err(AuthError::Rejected(format!(
-            "登入伺服器回應異常（HTTP {}）。",
-            status.as_u16()
-        )));
+        return Err(AuthError::Http(status.as_u16()));
     }
 
     Ok(data)
@@ -214,18 +216,5 @@ mod tests {
         .unwrap_err();
 
         assert!(matches!(err, AuthError::InvalidOtp));
-    }
-
-    #[test]
-    fn login_errors_read_as_plain_chinese() {
-        // The server's reason is already user-facing; the apps show it as-is.
-        assert_eq!(
-            AuthError::Rejected("驗證碼錯誤。".into()).to_string(),
-            "驗證碼錯誤。"
-        );
-        assert_eq!(
-            AuthError::Network("dns error".into()).to_string(),
-            "無法連線到登入伺服器，請確認網路連線。"
-        );
     }
 }

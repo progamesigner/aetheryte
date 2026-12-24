@@ -13,6 +13,7 @@ use aetheryte_core::region::Region;
 use aetheryte_core::scatter::{self, Layout};
 use aetheryte_core::secrets::{self, SecretError, SecretKind};
 use aetheryte_core::sync::{self, Side, SyncOutcome, SyncSpec};
+use aetheryte_core::text::{self, Language, Message, Platform};
 use aetheryte_core::theme;
 use aetheryte_core::totp;
 use aetheryte_core::update::{self, CheckRequest, DownloadRequest};
@@ -150,14 +151,18 @@ pub unsafe extern "C" fn aetheryte_dispatch_json(
 pub unsafe extern "C" fn aetheryte_login_json(request_json: *const c_char) -> *mut c_char {
     let raw = match read_c_str(request_json) {
         Ok(s) => s,
-        Err(msg) => return into_c_string(json!({ "ok": false, "error": msg }).to_string()),
+        Err(msg) => {
+            return into_c_string(
+                json!({ "ok": false, "error": Message::internal(msg) }).to_string(),
+            );
+        }
     };
 
     let creds: LoginCredentials = match serde_json::from_str(raw) {
         Ok(c) => c,
         Err(err) => {
             return into_c_string(
-                json!({ "ok": false, "error": format!("invalid login request: {err}") })
+                json!({ "ok": false, "error": Message::internal(format!("invalid login request: {err}")) })
                     .to_string(),
             );
         }
@@ -165,7 +170,7 @@ pub unsafe extern "C" fn aetheryte_login_json(request_json: *const c_char) -> *m
 
     match auth::login(&creds) {
         Ok(session) => into_c_string(json!({ "ok": true, "session": session }).to_string()),
-        Err(err) => into_c_string(json!({ "ok": false, "error": err.to_string() }).to_string()),
+        Err(err) => into_c_string(json!({ "ok": false, "error": Message::from(&err) }).to_string()),
     }
 }
 
@@ -176,14 +181,18 @@ pub unsafe extern "C" fn aetheryte_login_json(request_json: *const c_char) -> *m
 pub unsafe extern "C" fn aetheryte_prepare_launch_json(request_json: *const c_char) -> *mut c_char {
     let raw = match read_c_str(request_json) {
         Ok(s) => s,
-        Err(msg) => return into_c_string(json!({ "ok": false, "error": msg }).to_string()),
+        Err(msg) => {
+            return into_c_string(
+                json!({ "ok": false, "error": Message::internal(msg) }).to_string(),
+            );
+        }
     };
 
     let spec: LaunchSpec = match serde_json::from_str(raw) {
         Ok(s) => s,
         Err(err) => {
             return into_c_string(
-                json!({ "ok": false, "error": format!("invalid launch request: {err}") })
+                json!({ "ok": false, "error": Message::internal(format!("invalid launch request: {err}")) })
                     .to_string(),
             );
         }
@@ -191,7 +200,7 @@ pub unsafe extern "C" fn aetheryte_prepare_launch_json(request_json: *const c_ch
 
     match launch::prepare_game_launch(&spec) {
         Ok(resolved) => into_c_string(json!({ "ok": true, "launch": resolved }).to_string()),
-        Err(err) => into_c_string(json!({ "ok": false, "error": err.to_string() }).to_string()),
+        Err(err) => into_c_string(json!({ "ok": false, "error": Message::from(&err) }).to_string()),
     }
 }
 
@@ -202,14 +211,18 @@ pub unsafe extern "C" fn aetheryte_prepare_launch_json(request_json: *const c_ch
 pub unsafe extern "C" fn aetheryte_launch_game_json(request_json: *const c_char) -> *mut c_char {
     let raw = match read_c_str(request_json) {
         Ok(s) => s,
-        Err(msg) => return into_c_string(json!({ "ok": false, "error": msg }).to_string()),
+        Err(msg) => {
+            return into_c_string(
+                json!({ "ok": false, "error": Message::internal(msg) }).to_string(),
+            );
+        }
     };
 
     let spec: LaunchSpec = match serde_json::from_str(raw) {
         Ok(s) => s,
         Err(err) => {
             return into_c_string(
-                json!({ "ok": false, "error": format!("invalid launch request: {err}") })
+                json!({ "ok": false, "error": Message::internal(format!("invalid launch request: {err}")) })
                     .to_string(),
             );
         }
@@ -217,13 +230,13 @@ pub unsafe extern "C" fn aetheryte_launch_game_json(request_json: *const c_char)
 
     match launch::spawn_game(&spec) {
         Ok(pid) => into_c_string(json!({ "ok": true, "pid": pid }).to_string()),
-        Err(err) => into_c_string(json!({ "ok": false, "error": err.to_string() }).to_string()),
+        Err(err) => into_c_string(json!({ "ok": false, "error": Message::from(&err) }).to_string()),
     }
 }
 
-fn parse_request<T: DeserializeOwned>(ptr: *const c_char) -> Result<T, String> {
-    let raw = read_c_str(ptr).map_err(str::to_string)?;
-    serde_json::from_str(raw).map_err(|err| format!("invalid request: {err}"))
+fn parse_request<T: DeserializeOwned>(ptr: *const c_char) -> Result<T, Message> {
+    let raw = read_c_str(ptr).map_err(Message::internal)?;
+    serde_json::from_str(raw).map_err(|err| Message::internal(format!("invalid request: {err}")))
 }
 
 fn emit(callback: AetheryteEventFn, context: *mut c_void, event: Value) {
@@ -265,7 +278,7 @@ pub unsafe extern "C" fn aetheryte_wine_install_json(
             )
         }) {
             Ok(()) => json!({ "ok": true }),
-            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+            Err(err) => json!({ "ok": false, "error": Message::from(&err) }),
         },
         Err(err) => json!({ "ok": false, "error": err }),
     };
@@ -292,7 +305,7 @@ pub unsafe extern "C" fn aetheryte_run_game_json(
             )
         }) {
             Ok(code) => json!({ "ok": true, "exit_code": code }),
-            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+            Err(err) => json!({ "ok": false, "error": Message::from(&err) }),
         },
         Err(err) => json!({ "ok": false, "error": err }),
     };
@@ -309,7 +322,7 @@ pub unsafe extern "C" fn aetheryte_patch_check_json(request_json: *const c_char)
     let payload = match parse_request::<PatchRequest>(request_json) {
         Ok(req) => match patch::check(&req) {
             Ok(result) => json!({ "ok": true, "result": result }),
-            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+            Err(err) => json!({ "ok": false, "error": Message::from(&err) }),
         },
         Err(err) => json!({ "ok": false, "error": err }),
     };
@@ -422,7 +435,7 @@ pub unsafe extern "C" fn aetheryte_secret_json(request_json: *const c_char) -> *
     };
     let payload = match reply {
         Ok(result) => json!({ "ok": true, "result": result }),
-        Err(err) => json!({ "ok": false, "error": err.to_string(), "kind": err.kind() }),
+        Err(err) => json!({ "ok": false, "error": Message::from(&err), "kind": err.kind() }),
     };
     into_c_string(payload.to_string())
 }
@@ -434,7 +447,7 @@ fn feed_reply<T: serde::Serialize>(
     let payload = match parse_request::<RegionRequest>(request_json) {
         Ok(req) => match fetch(req.region) {
             Ok(result) => json!({ "ok": true, "result": result }),
-            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+            Err(err) => json!({ "ok": false, "error": Message::from(&err) }),
         },
         Err(err) => json!({ "ok": false, "error": err }),
     };
@@ -469,6 +482,36 @@ pub unsafe extern "C" fn aetheryte_news_json(request_json: *const c_char) -> *mu
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aetheryte_region_links_json(request_json: *const c_char) -> *mut c_char {
     feed_reply(request_json, |region| Ok(feeds::region_links(region)))
+}
+
+#[derive(Deserialize)]
+struct TextsRequest {
+    saved: Option<String>,
+    #[serde(default)]
+    system: String,
+    platform: Platform,
+}
+
+/// The interface's words in the saved language, or the one that suits the system's:
+/// `{"ok":true,"result":{"language","texts":{key: text},"languages":[{"tag","name"}]}}`.
+///
+/// # Safety
+///
+/// `request_json` must be null or a NUL-terminated string that stays valid during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aetheryte_texts_json(request_json: *const c_char) -> *mut c_char {
+    let payload = match parse_request::<TextsRequest>(request_json) {
+        Ok(req) => {
+            let language = Language::choose(req.saved.as_deref(), &req.system);
+            json!({ "ok": true, "result": {
+                "language": language,
+                "texts": text::texts(language, req.platform),
+                "languages": Language::ALL.map(|l| json!({ "tag": l.tag(), "name": l.name() })),
+            } })
+        }
+        Err(err) => json!({ "ok": false, "error": err }),
+    };
+    into_c_string(payload.to_string())
 }
 
 /// Every theme in the order to list them, the default first; no network access.
@@ -511,7 +554,7 @@ pub unsafe extern "C" fn aetheryte_patch_install_json(
             )
         }) {
             Ok(()) => json!({ "ok": true }),
-            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+            Err(err) => json!({ "ok": false, "error": Message::from(&err) }),
         },
         Err(err) => json!({ "ok": false, "error": err }),
     };
@@ -528,7 +571,7 @@ pub unsafe extern "C" fn aetheryte_update_check_json(request_json: *const c_char
     let payload = match parse_request::<CheckRequest>(request_json) {
         Ok(req) => match update::check(&req) {
             Ok(result) => json!({ "ok": true, "result": result }),
-            Err(err) => json!({ "ok": false, "error": err.to_string(), "kind": err.kind() }),
+            Err(err) => json!({ "ok": false, "error": Message::from(&err), "kind": err.kind() }),
         },
         Err(err) => json!({ "ok": false, "error": err }),
     };
@@ -555,7 +598,7 @@ pub unsafe extern "C" fn aetheryte_update_download_json(
             )
         }) {
             Ok(()) => json!({ "ok": true }),
-            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+            Err(err) => json!({ "ok": false, "error": Message::from(&err) }),
         },
         Err(err) => json!({ "ok": false, "error": err }),
     };
@@ -576,7 +619,7 @@ fn sync_reply<T: DeserializeOwned>(
     let payload = match parse_request::<T>(request_json) {
         Ok(req) => match run(req) {
             Ok(result) => json!({ "ok": true, "result": result }),
-            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+            Err(err) => json!({ "ok": false, "error": Message::from(&err) }),
         },
         Err(err) => json!({ "ok": false, "error": err }),
     };
@@ -650,6 +693,23 @@ mod tests {
         assert_eq!(classic["scheme"], "dark");
         assert_eq!(classic["surfaces"]["window"], "#22009C");
         assert_eq!(classic["dark"]["on_accent"], "#FFFFFF");
+    }
+
+    #[test]
+    fn texts_come_in_the_saved_language_or_the_systems() {
+        let ask = |request: Value| {
+            let request = CString::new(request.to_string()).unwrap();
+            take(unsafe { aetheryte_texts_json(request.as_ptr()) })["result"].clone()
+        };
+        let system = ask(json!({ "saved": null, "system": "zh-Hant-TW", "platform": "mac" }));
+        assert_eq!(system["language"], "zh-TW");
+        assert_eq!(system["texts"]["app.settings"], "設定");
+        assert_eq!(
+            system["languages"][1],
+            json!({ "tag": "en", "name": "English" })
+        );
+        let saved = ask(json!({ "saved": "en", "system": "zh-Hant-TW", "platform": "win" }));
+        assert_eq!(saved["texts"]["app.settings"], "Settings");
     }
 
     #[test]
@@ -764,7 +824,7 @@ mod tests {
             take(unsafe { aetheryte_run_game_json(req.as_ptr(), None, std::ptr::null_mut()) });
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(out["ok"], false);
-        assert_eq!(out["error"], "Wine runtime is not installed");
+        assert_eq!(out["error"]["key"], "error.wine_missing");
     }
 
     #[test]
@@ -787,14 +847,10 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
 
         assert_eq!(checked["ok"], false);
-        assert!(
-            checked["error"]
-                .as_str()
-                .unwrap()
-                .contains("不是遊戲安裝資料夾")
-        );
+        assert_eq!(checked["error"]["key"], "error.not_game_folder");
         assert_eq!(installed["ok"], false);
-        assert!(installed["error"].as_str().unwrap().contains("Global"));
+        let detail = &installed["error"]["args"]["detail"];
+        assert!(detail.as_str().unwrap().contains("Global"));
         assert_eq!(bad["ok"], false);
         let default_dir = default_dir["result"].as_str().unwrap();
         assert!(default_dir.ends_with("FINAL FANTASY XIV TC"));
@@ -815,8 +871,8 @@ mod tests {
         let bad = take(unsafe { aetheryte_worlds_json(std::ptr::null()) });
 
         assert_eq!(worlds["ok"], false);
-        assert_eq!(worlds["error"], "unsupported region");
-        assert_eq!(news["error"], "unsupported region");
+        assert_eq!(worlds["error"]["args"]["detail"], "unsupported region");
+        assert_eq!(news["error"], worlds["error"]);
         assert_eq!(none["ok"], true);
         assert_eq!(none["result"], Value::Null);
         assert!(

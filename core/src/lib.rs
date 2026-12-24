@@ -11,6 +11,7 @@ pub mod runtime;
 pub mod scatter;
 pub mod secrets;
 pub mod sync;
+pub mod text;
 pub mod theme;
 pub mod totp;
 pub mod update;
