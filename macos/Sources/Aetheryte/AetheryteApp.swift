@@ -113,7 +113,7 @@ struct AetheryteApp: App {
                     if started { session.hide() }
                 }
         }
-        .defaultSize(width: 1200, height: 860)
+        .defaultSize(SessionWindow.openingSize)
         .windowResizability(.contentMinSize)
 
         Settings {
@@ -209,15 +209,18 @@ final class SessionWindow: ObservableObject {
         window?.orderOut(nil)
     }
 
-    /// Every launch opens centred on the display under the pointer; only the size is remembered.
+    static let openingSize = CGSize(width: 1200, height: 860)
+
+    /// Every launch opens at the same size, centred on the display under the pointer.
     func place(_ window: NSWindow) {
         let pointer = NSEvent.mouseLocation
         guard let screen = NSScreen.screens.first(where: { NSMouseInRect(pointer, $0.frame, false) })
             ?? NSScreen.screens.first else { return }
         let area = screen.visibleFrame
         var frame = window.frame
-        frame.size.width = min(frame.width, area.width)
-        frame.size.height = min(frame.height, area.height)
+        // SwiftUI has already put back the size of the last launch.
+        frame.size.width = min(Self.openingSize.width, area.width)
+        frame.size.height = min(Self.openingSize.height, area.height)
         frame.origin = NSPoint(x: area.midX - frame.width / 2, y: area.midY - frame.height / 2)
         window.setFrame(frame, display: true)
     }
