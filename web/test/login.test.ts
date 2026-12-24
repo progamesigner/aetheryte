@@ -164,4 +164,30 @@ describe('the login page', () => {
     expect(alert?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
     expect(alert?.textContent?.trim()).toBe('驗證碼錯誤。');
   });
+
+  it('changes language without losing what was typed or shown', async () => {
+    await ready();
+    const alert = () =>
+      document.querySelector('[role="alert"]')?.textContent?.trim();
+    host.send(VALID);
+    host.send({ type: 'login_result', ok: false, message: '驗證碼錯誤。' });
+    host.send({ type: 'locale', value: 'en', error: 'Wrong code.' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(alert()).toBe('Wrong code.');
+    const password = document.querySelector<HTMLInputElement>(
+      'input[name="password"]',
+    );
+    expect(password?.value).toBe('pässwörd');
+    expect(document.querySelector('main')?.lang).toBe('en');
+
+    // The page's own error needs no words from the host, and a cleared one stays cleared.
+    host.send({ type: 'login_result', ok: false });
+    host.send({ type: 'locale', value: 'zh-TW', error: '驗證碼錯誤。' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(alert()).toBe('登入失敗');
+    host.send({ type: 'reset' });
+    host.send({ type: 'locale', value: 'en', error: 'Wrong code.' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(alert() ?? '').toBe('');
+  });
 });

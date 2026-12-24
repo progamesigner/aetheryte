@@ -32,7 +32,8 @@ export type HostInbound =
       scheme?: 'light' | 'dark';
       vars?: Record<string, string>;
     }
-  | { type: 'locale'; value: Locale }
+  /** `error` is the host's last login error in this language, for a page that still shows one. */
+  | { type: 'locale'; value: Locale; error?: string | null }
   | {
       type: 'prefill';
       email?: string;

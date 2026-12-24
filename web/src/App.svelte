@@ -13,6 +13,10 @@
   } from './bridge';
   import { STRINGS } from './strings';
 
+  // The page's own errors by name, so they follow the language; the host's in its words.
+  type ShownError =
+    'loginFailed' | 'recaptchaMissing' | 'recaptchaFailed' | { said: string };
+
   const OTP_PERIOD_MS = 30_000;
   // The HTML spec's own valid-email rule, so this agrees with type="email".
   const EMAIL_RE =
@@ -36,7 +40,7 @@
   let platform = $state<Platform>('macos');
   let focusStyle = $state<string | null>(null);
   let locale = $state<Locale>('zh-TW');
-  let errorMessage = $state('');
+  let error = $state<ShownError | null>(null);
   let focusPasswordOnUnlock = false;
   // The attempt whose reCAPTCHA is running; reset and login_result abandon it.
   let attempt: number | null = null;
@@ -47,6 +51,9 @@
   let passwordInput: HTMLInputElement;
 
   const s = $derived(STRINGS[locale]);
+  const errorMessage = $derived(
+    error === null ? '' : typeof error === 'string' ? s[error] : error.said,
+  );
   // Pasted codes often carry spaces or dashes; the field keeps the six digits only.
   function keepDigits(el: HTMLInputElement) {
     const digits = el.value.replace(/\D/g, '').slice(0, 6);
@@ -113,7 +120,7 @@
   }
 
   function onEdit(el: HTMLInputElement) {
-    errorMessage = '';
+    error = null;
     syncFieldAria(el);
     reportValidity();
   }
@@ -146,7 +153,7 @@
       return;
     }
     if (!recaptchaReady) {
-      errorMessage = s.recaptchaMissing;
+      error = 'recaptchaMissing';
       postToHost({
         type: 'submit_error',
         attempt: id,
@@ -158,7 +165,7 @@
 
     submitting = true;
     attempt = id;
-    errorMessage = '';
+    error = null;
     postToHost({ type: 'verifying', attempt: id });
     try {
       const recaptchaToken = await executeRecaptchaLogin();
@@ -175,16 +182,16 @@
       if (attempt !== id) return;
       submitting = false;
       attempt = null;
-      const message =
+      const failed =
         err instanceof RecaptchaMissing
-          ? s.recaptchaMissing
-          : s.recaptchaFailed;
-      errorMessage = message;
+          ? 'recaptchaMissing'
+          : 'recaptchaFailed';
+      error = failed;
       postToHost({
         type: 'submit_error',
         attempt: id,
         reason: 'recaptcha',
-        message,
+        message: s[failed],
       });
     }
   }
@@ -241,6 +248,8 @@
           break;
         case 'locale':
           if (msg.value in STRINGS) locale = msg.value;
+          if (msg.error && error !== null && typeof error !== 'string')
+            error = { said: msg.error };
           break;
         case 'prefill':
           if (msg.email !== undefined) email = msg.email;
@@ -258,10 +267,10 @@
           submitting = false;
           attempt = null;
           if (msg.ok) {
-            errorMessage = '';
+            error = null;
             clearSecrets();
           } else {
-            errorMessage = msg.message ?? s.loginFailed;
+            error = msg.message ? { said: msg.message } : 'loginFailed';
             focusPasswordOnUnlock = true;
             void focusPasswordWhenEnabled();
           }
@@ -274,7 +283,7 @@
           submitting = false;
           attempt = null;
           locked = false;
-          errorMessage = '';
+          error = null;
           focusPasswordOnUnlock = false;
           clearSecrets();
           break;
