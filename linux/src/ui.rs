@@ -563,7 +563,7 @@ pub fn build(
         button.set_menu_model(Some(&menu_of(&[
             (t("app.settings"), "app.preferences"),
             (t("app.shortcuts"), "app.shortcuts"),
-            (&format!("{} Aetheryte", t("app.about")), "app.about"),
+            (t("app.about_app"), "app.about"),
         ])))
     });
     header.pack_end(&main_menu);

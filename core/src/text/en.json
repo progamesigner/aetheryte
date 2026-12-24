@@ -1,6 +1,7 @@
 {
   "app.settings": "Settings",
   "app.about": "About",
+  "app.about_app.linux": "About Aetheryte",
   "app.show": "Show Aetheryte",
   "app.hide": "Hide Aetheryte",
   "app.quit": "Quit Aetheryte",

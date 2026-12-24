@@ -24,16 +24,19 @@ pub enum Language {
     Chinese,
     #[serde(rename = "en")]
     English,
+    #[serde(rename = "ja")]
+    Japanese,
 }
 
 impl Language {
     /// In the order to offer them, after the choice that follows the system.
-    pub const ALL: [Self; 2] = [Self::Chinese, Self::English];
+    pub const ALL: [Self; 3] = [Self::Chinese, Self::English, Self::Japanese];
 
     pub fn tag(self) -> &'static str {
         match self {
             Self::Chinese => "zh-TW",
             Self::English => "en",
+            Self::Japanese => "ja",
         }
     }
 
@@ -42,24 +45,26 @@ impl Language {
         match self {
             Self::Chinese => "繁體中文",
             Self::English => "English",
+            Self::Japanese => "日本語",
         }
     }
 
     /// The saved choice, or else what suits the system's language, such as `zh-Hant-TW` or `zh_TW.UTF-8`.
     pub fn choose(saved: Option<&str>, system: &str) -> Self {
-        let chosen = Self::ALL.into_iter().find(|lang| Some(lang.tag()) == saved);
-        let primary = system.split(['-', '_', '.']).next().unwrap_or_default();
-        chosen.unwrap_or(if primary.eq_ignore_ascii_case("zh") {
-            Self::Chinese
-        } else {
-            Self::English
-        })
+        fn primary(tag: &str) -> &str {
+            tag.split(['-', '_', '.']).next().unwrap_or_default()
+        }
+        let find = |suits: &dyn Fn(&str) -> bool| Self::ALL.into_iter().find(|l| suits(l.tag()));
+        find(&|tag| Some(tag) == saved)
+            .or_else(|| find(&|tag| primary(tag).eq_ignore_ascii_case(primary(system))))
+            .unwrap_or(Self::English)
     }
 
     fn source(self) -> &'static str {
         match self {
             Self::Chinese => include_str!("text/zh-TW.json"),
             Self::English => include_str!("text/en.json"),
+            Self::Japanese => include_str!("text/ja.json"),
         }
     }
 }
@@ -81,7 +86,7 @@ const PLATFORMS: [(&str, Platform); 3] = [
 
 pub type Texts = HashMap<&'static str, &'static str>;
 
-static SOURCES: LazyLock<[Texts; 2]> = LazyLock::new(|| {
+static SOURCES: LazyLock<[Texts; Language::ALL.len()]> = LazyLock::new(|| {
     Language::ALL.map(|lang| serde_json::from_str(lang.source()).expect("checked by a test"))
 });
 
@@ -384,19 +389,35 @@ mod tests {
 
     #[test]
     fn every_language_has_the_same_keys_and_values() {
-        let [chinese, english] = &*SOURCES;
-        assert_eq!(chinese.len(), english.len());
-        for (key, text) in chinese {
-            let other = english
-                .get(key)
-                .unwrap_or_else(|| panic!("{key} in English"));
-            assert_eq!(names(text), names(other), "{key}");
-            assert!(!text.is_empty() && !other.is_empty(), "{key}");
+        let chinese = &SOURCES[Language::Chinese as usize];
+        for (language, texts) in Language::ALL.into_iter().zip(&*SOURCES) {
+            assert_eq!(chinese.len(), texts.len(), "{language:?}");
+            for (key, text) in chinese {
+                let other = texts
+                    .get(key)
+                    .unwrap_or_else(|| panic!("{key} in {language:?}"));
+                assert_eq!(names(text), names(other), "{key} in {language:?}");
+                assert!(!other.is_empty(), "{key} in {language:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_language_keeps_words_of_another() {
+        let has = |text: &str, script: std::ops::RangeInclusive<char>| {
+            text.chars().any(|c| script.contains(&c))
+        };
+        for (key, text) in &SOURCES[Language::Chinese as usize] {
+            assert!(!has(text, '\u{3040}'..='\u{30ff}'), "{key}: {text}");
+        }
+        for (key, text) in &SOURCES[Language::English as usize] {
+            assert!(!has(text, '\u{3000}'..='\u{9fff}'), "{key}: {text}");
+        }
+        for (key, text) in &SOURCES[Language::Japanese as usize] {
+            let sentence = text.contains(['。', '？']);
             assert!(
-                !other
-                    .chars()
-                    .any(|c| ('\u{3000}'..='\u{9fff}').contains(&c)),
-                "{key}: {other}"
+                !sentence || has(text, '\u{3040}'..='\u{30ff}'),
+                "{key}: {text}"
             );
         }
     }
@@ -417,7 +438,10 @@ mod tests {
         for system in ["zh-Hant-TW", "zh_TW.UTF-8", "zh-CN", "ZH"] {
             assert_eq!(Language::choose(None, system), Language::Chinese);
         }
-        for system in ["en-US", "ja-JP", "C.UTF-8", ""] {
+        for system in ["ja-JP", "ja_JP.UTF-8", "ja"] {
+            assert_eq!(Language::choose(None, system), Language::Japanese);
+        }
+        for system in ["en-US", "ko-KR", "C.UTF-8", ""] {
             assert_eq!(Language::choose(None, system), Language::English);
         }
         assert_eq!(Language::choose(Some("en"), "zh-TW"), Language::English);
