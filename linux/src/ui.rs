@@ -1435,7 +1435,10 @@ fn theme_group(
             });
         }
         body.append(&sample);
-        body.append(&words(theme.name, &["heading"]));
+        let name = words(theme.name, &["heading"]);
+        name.set_wrap(true);
+        name.set_justify(gtk::Justification::Center);
+        body.append(&name);
         if group != Group::Festival {
             let about = words(theme.description, &["dim-label", "caption"]);
             about.set_wrap(true);

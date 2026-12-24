@@ -347,6 +347,7 @@ impl Component for App {
         words::set_language(chosen_language(&config));
         let input = sender.input_sender().clone();
         let widgets = ui::build(&root, &input, login_view(input.clone()));
+        words::typeset(root.upcast_ref());
         install_actions(&input);
         let style = adw::StyleManager::default();
         for name in ["dark", "accent-color", "high-contrast"] {

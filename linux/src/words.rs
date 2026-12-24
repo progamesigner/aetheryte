@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use aetheryte_core::text::{Language, Message, Platform, Texts, texts};
-use relm4::gtk::{glib, prelude::*};
+use relm4::gtk::{self, glib, pango, prelude::*};
 
 static TEXTS: LazyLock<[Texts; Language::ALL.len()]> =
     LazyLock::new(|| Language::ALL.map(|language| texts(language, Platform::Linux)));
@@ -29,6 +29,21 @@ pub fn set_language(language: Language) {
     let mut widgets = LIVE.take();
     widgets.retain(|show| show());
     LIVE.with_borrow_mut(|live| live.append(&mut widgets));
+    for window in gtk::Window::list_toplevels() {
+        typeset(&window);
+    }
+}
+
+/// Draws the characters that Chinese and Japanese share in the shapes of the language in use.
+pub fn typeset(widget: &gtk::Widget) {
+    let language = pango::Language::from_string(language().tag());
+    widget.pango_context().set_language(Some(&language));
+    widget.queue_resize();
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        typeset(&widget);
+        child = widget.next_sibling();
+    }
 }
 
 /// The text of a key; an unknown key shows itself.
@@ -60,6 +75,9 @@ pub fn sentences(first: &str, second: &str) -> String {
 /// Sets a widget's words now and again whenever the language changes, for as long as it lives.
 pub fn live<W: IsA<glib::Object>>(widget: &W, show: impl Fn(&W) + 'static) {
     show(widget);
+    if let Some(widget) = widget.dynamic_cast_ref::<gtk::Widget>() {
+        typeset(widget);
+    }
     let widget = widget.downgrade();
     LIVE.with_borrow_mut(|live| {
         live.push(Box::new(move || {
