@@ -149,6 +149,10 @@ fn receive(
     stop: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> Result<(), PatchError> {
+    // A crash can leave every block verified but the .part file still awaiting rename.
+    if *done == patch.size && !patch.hashes.is_empty() {
+        return Ok(());
+    }
     let (mut reader, resumed) = source.open(patch, *done)?;
     if !resumed && *done > 0 {
         // The server ignored the range: start over rather than splice mismatched bytes.
@@ -382,6 +386,41 @@ pub(crate) mod tests {
         assert_eq!(*source.requests.borrow(), [2_000]);
         assert_eq!(seen.first(), Some(&2_000));
         assert_eq!(seen.last(), Some(&10_000));
+    }
+
+    #[test]
+    fn recovers_a_verified_part_after_a_crash_before_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("p.patch");
+        let data = content(2_500);
+        let patch = patch_for(&data, 1_000);
+        fs::write(part_path(&dest), &data).unwrap();
+        // The fake server ignores a range starting at EOF and resends the whole file.
+        let source = Script::new(data.clone(), vec![(None, None, false)]);
+        let mut seen = Vec::new();
+        fetch(&source, &patch, &dest, &AtomicBool::new(false), &mut |n| {
+            seen.push(n)
+        })
+        .unwrap();
+        assert!(source.requests.borrow().is_empty());
+        assert_eq!(seen, [patch.size]);
+        assert_eq!(fs::read(&dest).unwrap(), data);
+        assert!(!part_path(&dest).exists());
+    }
+
+    #[test]
+    fn repairs_a_full_length_part_with_a_corrupt_final_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("p.patch");
+        let data = content(2_500);
+        let patch = patch_for(&data, 1_000);
+        let mut broken = data.clone();
+        broken[2_400] ^= 1;
+        fs::write(part_path(&dest), broken).unwrap();
+        let source = Script::new(data.clone(), vec![]);
+        fetch(&source, &patch, &dest, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert_eq!(*source.requests.borrow(), [2_000]);
+        assert_eq!(fs::read(&dest).unwrap(), data);
     }
 
     #[test]
