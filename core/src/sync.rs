@@ -147,8 +147,13 @@ fn sync(spec: &SyncSpec, direction: Direction) -> Result<SyncOutcome> {
 /// Settles a conflict: every differing path takes the chosen side, then the result is pushed.
 pub fn resolve(spec: &SyncSpec, choices: &BTreeMap<String, Side>) -> Result<SyncOutcome> {
     let ctx = Context::load(spec)?;
-    let empty = Tree::new();
-    let remote = ctx.remote.as_ref().map_or(&empty, |(_, files)| files);
+    // A missing head cannot authorize deletions, but an empty snapshot can.
+    let Some((_, remote)) = &ctx.remote else {
+        return Err(SyncError::Corrupt(format!(
+            "{}*.json",
+            ctx.store.snapshot_prefix
+        )));
+    };
     let mut merged = remote.clone();
     for path in differing(&ctx.local, remote) {
         match choices.get(path) {
@@ -923,6 +928,60 @@ mod tests {
             SyncOutcome::Conflict { .. }
         ));
         assert_eq!(b.raw("MACROSYS.DAT").unwrap(), b"b");
+    }
+
+    #[test]
+    fn losing_the_store_during_a_conflict_preserves_local_files_and_state() {
+        let root = temp_dir();
+        let live = root.path().join("live");
+        let offline = root.path().join("offline");
+        let a = Machine::new(&live, "a");
+        let b = Machine::new(&live, "b");
+        let writer = &a.spec;
+        let reader = &b.spec;
+        let file = "HOTBAR.DAT";
+        fs::write(writer.user_path.join(file), b"base").unwrap();
+        push(writer).unwrap();
+        pull(reader).unwrap();
+        let state = fs::read(&reader.state_file).unwrap();
+        fs::write(writer.user_path.join(file), b"remote").unwrap();
+        push(writer).unwrap();
+        fs::write(reader.user_path.join(file), b"local").unwrap();
+        assert!(matches!(
+            pull(reader).unwrap(),
+            SyncOutcome::Conflict { .. }
+        ));
+
+        let choices = BTreeMap::from([(file.into(), Side::Remote)]);
+        fs::rename(&live, &offline).unwrap();
+        let result = resolve(reader, &choices);
+        assert_eq!(b.raw(file), Some(b"local".to_vec()));
+        assert!(matches!(result, Err(SyncError::Corrupt(_))));
+        assert_eq!(fs::read(&reader.state_file).unwrap(), state);
+        assert!(!live.exists());
+
+        fs::rename(offline, live).unwrap();
+        resolve(reader, &choices).unwrap();
+        assert_eq!(b.raw(file).unwrap(), b"remote");
+    }
+
+    #[test]
+    fn choosing_an_empty_remote_snapshot_still_deletes_the_local_file() {
+        let (_store, a, b) = setup();
+        let file = "HOTBAR.DAT";
+        fs::write(a.spec.user_path.join(file), b"base").unwrap();
+        push(&a.spec).unwrap();
+        pull(&b.spec).unwrap();
+        fs::remove_file(a.spec.user_path.join(file)).unwrap();
+        push(&a.spec).unwrap();
+        fs::write(b.spec.user_path.join(file), b"edited").unwrap();
+        assert!(matches!(
+            pull(&b.spec).unwrap(),
+            SyncOutcome::Conflict { .. }
+        ));
+        resolve(&b.spec, &BTreeMap::from([(file.into(), Side::Remote)])).unwrap();
+        assert_eq!(b.raw(file), None);
+        assert_eq!(pull(&b.spec).unwrap(), SyncOutcome::UpToDate);
     }
 
     #[test]
