@@ -104,44 +104,44 @@ struct LocalState {
 
 /// Before the game starts: bring remote changes into `user_path` when local is untouched.
 pub fn pull(spec: &SyncSpec) -> Result<SyncOutcome> {
-    let ctx = Context::load(spec)?;
-    let Some((head, remote)) = ctx.remote.as_ref() else {
-        return Ok(ctx.unchanged_or(SyncOutcome::LocalAhead));
-    };
-    if ctx.remote_at_base() {
-        return Ok(ctx.unchanged_or(SyncOutcome::LocalAhead));
-    }
-    if &ctx.local == remote {
-        save_state(spec, Some(head))?;
-        return Ok(SyncOutcome::UpToDate);
-    }
-    if !ctx.diverged && ctx.local == ctx.base {
-        apply(spec, &ctx.store, &ctx.local, remote)?;
-        save_state(spec, Some(head))?;
-        return Ok(SyncOutcome::Pulled {
-            snapshot: head.clone(),
-        });
-    }
-    Ok(ctx.conflict())
+    sync(spec, Direction::Pull)
 }
 
 /// After the game exits: record local changes as a new snapshot on top of the remote head.
 pub fn push(spec: &SyncSpec) -> Result<SyncOutcome> {
+    sync(spec, Direction::Push)
+}
+
+enum Direction {
+    Pull,
+    Push,
+}
+
+fn sync(spec: &SyncSpec, direction: Direction) -> Result<SyncOutcome> {
     let ctx = Context::load(spec)?;
-    if let Some((head, remote)) = ctx.remote.as_ref()
-        && !ctx.remote_at_base()
+    if let Some((head, remote)) = &ctx.remote
+        && (ctx.diverged || !ctx.has_base || *remote != ctx.base)
     {
-        if &ctx.local == remote {
-            save_state(spec, Some(head))?;
+        if ctx.local == *remote {
+            save_state(spec, head)?;
             return Ok(SyncOutcome::UpToDate);
+        }
+        if matches!(direction, Direction::Pull) && !ctx.diverged && ctx.local == ctx.base {
+            apply(spec, &ctx.store, &ctx.local, remote)?;
+            save_state(spec, head)?;
+            return Ok(SyncOutcome::Pulled {
+                snapshot: head.clone(),
+            });
         }
         return Ok(ctx.conflict());
     }
-    if ctx.local == ctx.base && (ctx.base_id.is_some() || ctx.local.is_empty()) {
+    if ctx.local == ctx.base {
         return Ok(SyncOutcome::UpToDate);
     }
-    let id = ctx.commit(spec, ctx.heads.clone(), &ctx.local)?;
-    Ok(SyncOutcome::Pushed { snapshot: id })
+    match direction {
+        Direction::Pull => Ok(SyncOutcome::LocalAhead),
+        Direction::Push => ctx.store.commit(spec, ctx.heads, ctx.local),
+    }
 }
 
 /// Settles a conflict: every differing path takes the chosen side, then the result is pushed.
@@ -151,28 +151,27 @@ pub fn resolve(spec: &SyncSpec, choices: &BTreeMap<String, Side>) -> Result<Sync
     let remote = ctx.remote.as_ref().map_or(&empty, |(_, files)| files);
     let mut merged = remote.clone();
     for path in differing(&ctx.local, remote) {
-        match choices.get(&path) {
+        match choices.get(path) {
             Some(Side::Remote) => {}
-            Some(Side::Local) => match ctx.local.get(&path) {
+            Some(Side::Local) => match ctx.local.get(path) {
                 Some(hash) => {
-                    merged.insert(path, hash.clone());
+                    merged.insert(path.clone(), hash.clone());
                 }
                 None => {
-                    merged.remove(&path);
+                    merged.remove(path);
                 }
             },
-            None => return Err(SyncError::MissingChoice(path)),
+            None => return Err(SyncError::MissingChoice(path.clone())),
         }
     }
     apply(spec, &ctx.store, &ctx.local, &merged)?;
-    let id = ctx.commit(spec, ctx.heads.clone(), &merged)?;
-    Ok(SyncOutcome::Pushed { snapshot: id })
+    ctx.store.commit(spec, ctx.heads, merged)
 }
 
 struct Context {
     store: Store,
     local: Tree,
-    base_id: Option<String>,
+    has_base: bool,
     base: Tree,
     heads: Vec<String>,
     /// Heads hold different files, so only the user can merge them.
@@ -185,93 +184,38 @@ impl Context {
     fn load(spec: &SyncSpec) -> Result<Self> {
         allow_cloud_downloads();
         let store = Store::new(spec)?;
-        let snapshots = store.snapshots()?;
+        // Read the base early, but report store and scan errors before state errors as before.
+        let state = load_state(spec);
+        let base_id = state.as_ref().ok().and_then(|s| s.base.as_deref());
+        let (base, heads) = store.snapshots(base_id)?;
         let local = scan(&spec.user_path)?;
-        let base_id = load_state(spec)?
-            .base
-            .filter(|id| snapshots.contains_key(id));
-        let base = base_id
-            .as_ref()
-            .map_or_else(Tree::new, |id| snapshots[id].files.clone());
-        let referenced: BTreeSet<&String> = snapshots.values().flat_map(|s| &s.parents).collect();
-        let heads: Vec<String> = snapshots
-            .keys()
-            .filter(|id| !referenced.contains(id))
-            .cloned()
-            .collect();
-        let remote = heads
-            .iter()
-            .max_by_key(|id| (snapshots[*id].created_at, *id))
-            .map(|id| (id.clone(), snapshots[id].files.clone()));
-        let diverged = remote
-            .as_ref()
-            .is_some_and(|(_, files)| heads.iter().any(|id| snapshots[id].files != *files));
+        state?;
+        let remote = heads.iter().max_by_key(|(id, s)| (s.created_at, *id));
+        let diverged =
+            remote.is_some_and(|(_, newest)| heads.values().any(|s| s.files != newest.files));
         Ok(Self {
             store,
             local,
-            base_id,
-            base,
-            heads,
+            has_base: base.is_some(),
+            base: base.unwrap_or_default(),
+            remote: remote.map(|(id, s)| (id.clone(), s.files.clone())),
+            heads: heads.into_keys().collect(),
             diverged,
-            remote,
         })
-    }
-
-    /// True when every remote head holds the files local last matched; ids may differ.
-    fn remote_at_base(&self) -> bool {
-        self.base_id.is_some()
-            && !self.diverged
-            && self
-                .remote
-                .as_ref()
-                .is_some_and(|(_, files)| *files == self.base)
-    }
-
-    fn unchanged_or(&self, changed: SyncOutcome) -> SyncOutcome {
-        if self.local == self.base {
-            SyncOutcome::UpToDate
-        } else {
-            changed
-        }
     }
 
     fn conflict(&self) -> SyncOutcome {
         let empty = Tree::new();
         let remote = self.remote.as_ref().map_or(&empty, |(_, files)| files);
         let files = differing(&self.local, remote)
-            .into_iter()
             .map(|path| ConflictFile {
-                base: self.base.get(&path).cloned(),
-                local: self.local.get(&path).cloned(),
-                remote: remote.get(&path).cloned(),
-                path,
+                base: self.base.get(path).cloned(),
+                local: self.local.get(path).cloned(),
+                remote: remote.get(path).cloned(),
+                path: path.clone(),
             })
             .collect();
         SyncOutcome::Conflict { files }
-    }
-
-    /// Uploads local-only objects, then the snapshot, so a snapshot never precedes its data.
-    fn commit(&self, spec: &SyncSpec, parents: Vec<String>, files: &Tree) -> Result<String> {
-        for (path, hash) in files {
-            if !self.store.has_object(hash) {
-                let data = read(&spec.user_path.join(path))?;
-                if sha256_hex(&data) != *hash {
-                    return Err(SyncError::Corrupt(format!("{path} changed while syncing")));
-                }
-                self.store.put_object(hash, &data)?;
-            }
-        }
-        let snapshot = Snapshot {
-            parents,
-            machine: spec.machine.clone(),
-            created_at: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs()),
-            files: files.clone(),
-        };
-        let id = self.store.put_snapshot(&snapshot)?;
-        save_state(spec, Some(&id))?;
-        Ok(id)
     }
 }
 
@@ -297,13 +241,26 @@ fn allow_cloud_downloads() {
 #[cfg(not(target_os = "macos"))]
 fn allow_cloud_downloads() {}
 
-fn differing(a: &Tree, b: &Tree) -> Vec<String> {
-    let paths: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
-    paths
-        .into_iter()
-        .filter(|p| a.get(*p) != b.get(*p))
-        .cloned()
-        .collect()
+/// Walk the two sorted trees once, skipping equal entries.
+fn differing<'a>(a: &'a Tree, b: &'a Tree) -> impl Iterator<Item = &'a String> {
+    let mut a = a.iter().peekable();
+    let mut b = b.iter().peekable();
+    std::iter::from_fn(move || {
+        loop {
+            match (a.peek(), b.peek()) {
+                (Some(&(left, x)), Some(&(right, y))) if left == right => {
+                    a.next();
+                    b.next();
+                    if x != y {
+                        return Some(left);
+                    }
+                }
+                (Some((left, _)), Some((right, _))) if left > right => return Some(b.next()?.0),
+                (Some(_), _) => return Some(a.next()?.0),
+                (None, _) => return Some(b.next()?.0),
+            }
+        }
+    })
 }
 
 /// Makes `user_path` match `target`; every needed object is verified before the first write.
@@ -420,12 +377,33 @@ impl Store {
         })
     }
 
-    fn object_path(&self, hash: &str) -> PathBuf {
-        self.root.join(format!("{}{hash}", self.object_prefix))
+    /// Uploads local-only objects, then the snapshot, so a snapshot never precedes its data.
+    fn commit(&self, spec: &SyncSpec, parents: Vec<String>, files: Tree) -> Result<SyncOutcome> {
+        for (path, hash) in &files {
+            let object = self.object_path(hash);
+            if !object.is_file() {
+                let data = read(&spec.user_path.join(path))?;
+                if sha256_hex(&data) != *hash {
+                    return Err(SyncError::Corrupt(format!("{path} changed while syncing")));
+                }
+                write_atomic(&object, &data)?;
+            }
+        }
+        let snapshot = Snapshot {
+            parents,
+            machine: spec.machine.clone(),
+            created_at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+            files,
+        };
+        let id = self.put_snapshot(&snapshot)?;
+        save_state(spec, &id)?;
+        Ok(SyncOutcome::Pushed { snapshot: id })
     }
 
-    fn has_object(&self, hash: &str) -> bool {
-        self.object_path(hash).is_file()
+    fn object_path(&self, hash: &str) -> PathBuf {
+        self.root.join(format!("{}{hash}", self.object_prefix))
     }
 
     fn get_object(&self, hash: &str) -> Result<Vec<u8>> {
@@ -443,10 +421,6 @@ impl Store {
         Ok(data)
     }
 
-    fn put_object(&self, hash: &str, data: &[u8]) -> Result<()> {
-        write_atomic(&self.object_path(hash), data)
-    }
-
     fn put_snapshot(&self, snapshot: &Snapshot) -> Result<String> {
         let json = serde_json::to_vec(snapshot).expect("snapshot serializes");
         let id = sha256_hex(&json);
@@ -456,15 +430,21 @@ impl Store {
     }
 
     /// Ignores names a sync service invents (such as conflicted copies); rejects damaged ones.
-    fn snapshots(&self) -> Result<BTreeMap<String, Snapshot>> {
+    fn snapshots(
+        &self,
+        base_id: Option<&str>,
+    ) -> Result<(Option<Tree>, BTreeMap<String, Snapshot>)> {
         let dir = &self.root;
-        let mut out = BTreeMap::new();
+        let mut heads = BTreeMap::new();
+        let mut base = None;
+        let mut referenced = BTreeSet::new();
         if !dir.exists() {
-            return Ok(out);
+            return Ok((base, heads));
         }
         for entry in fs::read_dir(dir).map_err(io_err("read", dir))? {
             let entry = entry.map_err(io_err("read", dir))?;
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
             let id = name
                 .strip_prefix(self.snapshot_prefix.as_str())
                 .and_then(|rest| rest.strip_suffix(".json"))
@@ -476,14 +456,24 @@ impl Store {
                     "snapshot {id} does not match its hash"
                 )));
             }
-            let snapshot: Snapshot = serde_json::from_slice(&json)
+            let mut snapshot: Snapshot = serde_json::from_slice(&json)
                 .map_err(|e| SyncError::Corrupt(format!("snapshot {id}: {e}")))?;
             for path in snapshot.files.keys() {
                 check_path(path)?;
             }
-            out.insert(id.to_owned(), snapshot);
+            if Some(id) == base_id {
+                base = Some(snapshot.files.clone());
+            }
+            // A parent may appear before or after its child in read_dir.
+            for parent in snapshot.parents.drain(..) {
+                heads.remove(&parent);
+                referenced.insert(parent);
+            }
+            if !referenced.contains(id) {
+                heads.insert(id.to_owned(), snapshot);
+            }
         }
-        Ok(out)
+        Ok((base, heads))
     }
 }
 
@@ -495,9 +485,9 @@ fn load_state(spec: &SyncSpec) -> Result<LocalState> {
     }
 }
 
-fn save_state(spec: &SyncSpec, base: Option<&String>) -> Result<()> {
+fn save_state(spec: &SyncSpec, base: &str) -> Result<()> {
     let state = LocalState {
-        base: base.cloned(),
+        base: Some(base.to_owned()),
     };
     write_atomic(
         &spec.state_file,
@@ -538,10 +528,13 @@ fn is_hex64(s: &str) -> bool {
 }
 
 fn sha256_hex(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for byte in Sha256::digest(data) {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 15) as usize] as char);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -634,6 +627,19 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(64))]
 
         #[test]
+        fn differences_are_sorted_unique_and_complete(
+            local in prop::collection::btree_map("[a-z]{1,2}", "[0-2]", 0..64),
+            remote in prop::collection::btree_map("[a-z]{1,2}", "[0-2]", 0..64),
+        ) {
+            let mut expected: Vec<_> = local.keys().chain(remote.keys())
+                .filter(|path| local.get(*path) != remote.get(*path))
+                .cloned().collect();
+            expected.sort();
+            expected.dedup();
+            prop_assert_eq!(differing(&local, &remote).cloned().collect::<Vec<_>>(), expected);
+        }
+
+        #[test]
         fn push_then_pull_reproduces_bytes(first in files(), second in files()) {
             let (_store, a, b) = setup();
             fs::write(b.spec.user_path.join("FFXIV.cfg"), b"b's display settings").unwrap();
@@ -697,6 +703,68 @@ mod tests {
             prop_assert_eq!(a.files(), expected);
             prop_assert_eq!(push(&a.spec).unwrap(), SyncOutcome::UpToDate);
         }
+    }
+
+    #[test]
+    fn snapshot_and_object_ids_keep_their_lowercase_sha256_encoding() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn a_damaged_ancestor_blocks_an_unchanged_pull() {
+        let (store, a, _) = setup();
+        let file = a.spec.user_path.join("HOTBAR.DAT");
+        fs::write(&file, b"original").unwrap();
+        let SyncOutcome::Pushed { snapshot } = push(&a.spec).unwrap() else {
+            panic!()
+        };
+        fs::write(&file, b"edited").unwrap();
+        push(&a.spec).unwrap();
+        let state = fs::read(&a.spec.state_file).unwrap();
+        fs::write(
+            store.path().join(format!("main.snapshot.{snapshot}.json")),
+            b"{}",
+        )
+        .unwrap();
+        assert!(matches!(pull(&a.spec), Err(SyncError::Corrupt(_))));
+        assert_eq!(fs::read(file).unwrap(), b"edited");
+        assert_eq!(fs::read(&a.spec.state_file).unwrap(), state);
+    }
+
+    #[test]
+    fn a_diverged_head_blocks_fast_forward_even_when_the_base_is_a_head() {
+        let (_store, a, _) = setup();
+        fs::write(a.spec.user_path.join("HOTBAR.DAT"), b"base").unwrap();
+        let SyncOutcome::Pushed { snapshot } = push(&a.spec).unwrap() else {
+            panic!()
+        };
+        let store = Store::new(&a.spec).unwrap();
+        let other = store
+            .put_snapshot(&Snapshot {
+                parents: vec![],
+                machine: "other".into(),
+                created_at: u64::MAX,
+                files: Tree::new(),
+            })
+            .unwrap();
+        assert!(matches!(
+            pull(&a.spec).unwrap(),
+            SyncOutcome::Conflict { .. }
+        ));
+        assert_eq!(a.raw("HOTBAR.DAT").unwrap(), b"base");
+        let choices = BTreeMap::from([("HOTBAR.DAT".into(), Side::Local)]);
+        let SyncOutcome::Pushed { snapshot: merged } = resolve(&a.spec, &choices).unwrap() else {
+            panic!()
+        };
+        let path = a.spec.store.join(format!("main.snapshot.{merged}.json"));
+        let saved: Snapshot = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let mut parents = vec![snapshot, other];
+        parents.sort();
+        assert_eq!(saved.parents, parents);
+        assert_eq!(pull(&a.spec).unwrap(), SyncOutcome::UpToDate);
     }
 
     #[test]
