@@ -85,6 +85,7 @@ internal sealed class LaunchController
     public LaunchPhase Phase { get; private set; } = LaunchPhase.Idle;
     public InstallOffer? Offer { get; private set; }
     public IReadOnlyList<ConflictFile> ConflictFiles { get; private set; } = [];
+    private string _conflictRevision = "";
     public bool ConflictAfterGame { get; private set; }
     public Message? FailureMessage { get; private set; }
     public uint? GamePid { get; private set; }
@@ -332,6 +333,7 @@ internal sealed class LaunchController
     private void SyncAgain()
     {
         ConflictFiles = [];
+        _conflictRevision = "";
         if (WaitsOnSyncBeforeLogin)
         {
             FailureMessage = null;
@@ -581,6 +583,7 @@ internal sealed class LaunchController
         var request = Json.Object(w =>
         {
             WriteSpec(w, spec);
+            w.WriteString("revision", _conflictRevision);
             w.WriteStartObject("choices");
             foreach (var (path, side) in choices) w.WriteString(path, side == SyncSide.Local ? "local" : "remote");
             w.WriteEndObject();
@@ -589,10 +592,10 @@ internal sealed class LaunchController
         Run(async () =>
         {
             var reply = await Background(() => _core.SyncResolveJson(request));
-            switch (ParseSync(reply, out var files, out var error))
+            switch (ParseSync(reply, out var files, out var revision, out var error))
             {
                 case SyncOutcome.Conflict:
-                    ShowConflict(files, afterGame);
+                    ShowConflict(files, revision, afterGame);
                     break;
                 case SyncOutcome.Done:
                     if (afterGame) Finish();
@@ -720,10 +723,10 @@ internal sealed class LaunchController
         Set(LaunchPhase.Syncing);
         var json = SpecJson(spec);
         var reply = await Background(() => _core.SyncPullJson(json));
-        switch (ParseSync(reply, out var files, out var error))
+        switch (ParseSync(reply, out var files, out var revision, out var error))
         {
             case SyncOutcome.Conflict:
-                ShowConflict(files, afterGame: false);
+                ShowConflict(files, revision, afterGame: false);
                 break;
             case SyncOutcome.Done:
                 Set(LaunchPhase.Ready);
@@ -769,10 +772,10 @@ internal sealed class LaunchController
         Set(LaunchPhase.Syncing);
         var json = SpecJson(spec);
         var reply = await Background(() => _core.SyncPushJson(json));
-        switch (ParseSync(reply, out var files, out var error))
+        switch (ParseSync(reply, out var files, out var revision, out var error))
         {
             case SyncOutcome.Conflict:
-                ShowConflict(files, afterGame: true);
+                ShowConflict(files, revision, afterGame: true);
                 RequestAttention(Message.Key("sync.conflict"));
                 break;
             case SyncOutcome.Done:
@@ -833,9 +836,10 @@ internal sealed class LaunchController
         Set(LaunchPhase.Failed);
     }
 
-    private void ShowConflict(IReadOnlyList<ConflictFile> files, bool afterGame)
+    private void ShowConflict(IReadOnlyList<ConflictFile> files, string revision, bool afterGame)
     {
         ConflictFiles = files;
+        _conflictRevision = revision;
         ConflictAfterGame = afterGame;
         Set(LaunchPhase.Conflict);
     }
@@ -984,14 +988,18 @@ internal sealed class LaunchController
 
     private enum SyncOutcome { Done, Conflict, Failed }
 
-    private static SyncOutcome ParseSync(string reply, out IReadOnlyList<ConflictFile> files, out Message error)
+    private static SyncOutcome ParseSync(
+        string reply, out IReadOnlyList<ConflictFile> files, out string revision, out Message error)
     {
         files = [];
+        revision = "";
         using var doc = JsonDocument.Parse(reply);
         var root = doc.RootElement;
         error = Json.Error(root);
         if (!Json.IsOk(root) || !root.TryGetProperty("result", out var result)) return SyncOutcome.Failed;
         if (Json.String(result, "outcome") != "conflict") return SyncOutcome.Done;
+        revision = Json.String(result, "revision") ?? "";
+        if (revision.Length == 0) return SyncOutcome.Failed;
         var list = new List<ConflictFile>();
         if (result.TryGetProperty("files", out var entries) && entries.ValueKind == JsonValueKind.Array)
         {

@@ -20,8 +20,9 @@ struct LoginPanel: View {
             AccountMenu(
                 email: controller.accountEmail, accounts: accounts, list: accounts.list,
                 enabled: controller.canChangeSettings)
-            if case .conflict(let files, _) = controller.phase {
-                ConflictView(files: files) { controller.resolve($0) }
+            if case .conflict(let conflict, _) = controller.phase {
+                ConflictView(files: conflict.files) { controller.resolve($0, revision: conflict.revision) }
+                    .id(conflict.revision)
             } else {
                 form
                 PhaseView(controller: controller)

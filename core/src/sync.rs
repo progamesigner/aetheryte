@@ -66,6 +66,7 @@ pub enum SyncOutcome {
         snapshot: String,
     },
     Conflict {
+        revision: String,
         files: Vec<ConflictFile>,
     },
 }
@@ -122,7 +123,7 @@ enum Direction {
 fn sync(spec: &SyncSpec, direction: Direction) -> Result<SyncOutcome> {
     let ctx = Context::load(spec)?;
     if let Some((head, remote)) = &ctx.remote
-        && (ctx.diverged || !ctx.has_base || *remote != ctx.base)
+        && (ctx.diverged || ctx.base_id.is_none() || *remote != ctx.base)
     {
         if ctx.local == *remote {
             save_state(spec, head)?;
@@ -135,7 +136,7 @@ fn sync(spec: &SyncSpec, direction: Direction) -> Result<SyncOutcome> {
                 snapshot: head.clone(),
             });
         }
-        return Ok(ctx.conflict());
+        return Ok(ctx.conflict(ctx.revision(spec)));
     }
     if ctx.local == ctx.base {
         return Ok(SyncOutcome::UpToDate);
@@ -146,16 +147,28 @@ fn sync(spec: &SyncSpec, direction: Direction) -> Result<SyncOutcome> {
     }
 }
 
-/// Settles a conflict: every differing path takes the chosen side, then the result is pushed.
-pub fn resolve(spec: &SyncSpec, choices: &BTreeMap<String, Side>) -> Result<SyncOutcome> {
+/// Apply choices only to the versions the player reviewed. A changed conflict needs a new choice.
+pub fn resolve(
+    spec: &SyncSpec,
+    revision: &str,
+    choices: &BTreeMap<String, Side>,
+) -> Result<SyncOutcome> {
     let ctx = Context::load(spec)?;
     // A missing head cannot authorize deletions, but an empty snapshot can.
-    let Some((_, remote)) = &ctx.remote else {
+    let Some((head, remote)) = &ctx.remote else {
         return Err(SyncError::Corrupt(format!(
             "{}*.json",
             ctx.store.snapshot_prefix
         )));
     };
+    if ctx.local == *remote {
+        save_state(spec, head)?;
+        return Ok(SyncOutcome::UpToDate);
+    }
+    let current = ctx.revision(spec);
+    if current != revision {
+        return Ok(ctx.conflict(current));
+    }
     let mut merged = remote.clone();
     for path in differing(&ctx.local, remote) {
         match choices.get(path) {
@@ -178,7 +191,7 @@ pub fn resolve(spec: &SyncSpec, choices: &BTreeMap<String, Side>) -> Result<Sync
 struct Context {
     store: Store,
     local: Tree,
-    has_base: bool,
+    base_id: Option<String>,
     base: Tree,
     heads: Vec<String>,
     /// Heads hold different files, so only the user can merge them.
@@ -196,7 +209,7 @@ impl Context {
         let base_id = state.as_ref().ok().and_then(|s| s.base.as_deref());
         let (base, heads) = store.snapshots(base_id)?;
         let local = scan(&spec.user_path)?;
-        state?;
+        let base_id = state?.base.filter(|_| base.is_some());
         let remote = heads.iter().max_by_key(|(id, s)| (s.created_at, *id));
         let mut diverged = false;
         if let Some((_, newest)) = remote {
@@ -213,7 +226,7 @@ impl Context {
         Ok(Self {
             store,
             local,
-            has_base: base.is_some(),
+            base_id,
             base: base.unwrap_or_default(),
             remote: remote.map(|(id, s)| (id.clone(), s.files.clone())),
             heads: heads.into_keys().collect(),
@@ -221,7 +234,13 @@ impl Context {
         })
     }
 
-    fn conflict(&self) -> SyncOutcome {
+    // Head IDs cover the immutable snapshots, including every parent a merge would consume.
+    fn revision(&self, spec: &SyncSpec) -> String {
+        let inputs = (&spec.profile, &self.base_id, &self.heads, &self.local);
+        sha256_hex(&serde_json::to_vec(&inputs).expect("sync revision serializes"))
+    }
+
+    fn conflict(&self, revision: String) -> SyncOutcome {
         let empty = Tree::new();
         let remote = self.remote.as_ref().map_or(&empty, |(_, files)| files);
         let files = differing(&self.local, remote)
@@ -232,7 +251,7 @@ impl Context {
                 path: path.clone(),
             })
             .collect();
-        SyncOutcome::Conflict { files }
+        SyncOutcome::Conflict { revision, files }
     }
 }
 
@@ -640,6 +659,13 @@ mod tests {
         (store, a, b)
     }
 
+    fn review(spec: &SyncSpec) -> String {
+        let SyncOutcome::Conflict { revision, .. } = pull(spec).unwrap() else {
+            panic!("expected a conflict");
+        };
+        revision
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
 
@@ -694,10 +720,10 @@ mod tests {
                 prop_assert_eq!(pulled, SyncOutcome::UpToDate);
                 return Ok(());
             }
-            let SyncOutcome::Conflict { files } = pulled else {
+            let SyncOutcome::Conflict { revision, files } = pulled else {
                 return Err(TestCaseError::fail("pull did not report a conflict"));
             };
-            prop_assert_eq!(pushed, SyncOutcome::Conflict { files: files.clone() });
+            prop_assert_eq!(pushed, SyncOutcome::Conflict { revision: revision.clone(), files: files.clone() });
 
             let choices: BTreeMap<String, Side> = files
                 .iter()
@@ -713,7 +739,7 @@ mod tests {
                     };
                 }
             }
-            resolve(&b.spec, &choices).unwrap();
+            resolve(&b.spec, &revision, &choices).unwrap();
             prop_assert_eq!(b.files(), expected.clone());
             let settled = !matches!(pull(&a.spec).unwrap(), SyncOutcome::Conflict { .. });
             prop_assert!(settled);
@@ -767,13 +793,12 @@ mod tests {
                 files: Tree::new(),
             })
             .unwrap();
-        assert!(matches!(
-            pull(&a.spec).unwrap(),
-            SyncOutcome::Conflict { .. }
-        ));
+        let revision = review(&a.spec);
         assert_eq!(a.raw("HOTBAR.DAT").unwrap(), b"base");
         let choices = BTreeMap::from([("HOTBAR.DAT".into(), Side::Local)]);
-        let SyncOutcome::Pushed { snapshot: merged } = resolve(&a.spec, &choices).unwrap() else {
+        let SyncOutcome::Pushed { snapshot: merged } =
+            resolve(&a.spec, &revision, &choices).unwrap()
+        else {
             panic!()
         };
         let path = a.spec.store.join(format!("main.snapshot.{merged}.json"));
@@ -811,7 +836,7 @@ mod tests {
         fs::write(&file, b"edited").unwrap();
         blocked(push(spec));
         let choices = BTreeMap::from([("MACROSYS.DAT".into(), Side::Remote)]);
-        blocked(resolve(spec, &choices));
+        blocked(resolve(spec, "previous", &choices));
         assert_eq!(fs::read(file).unwrap(), b"edited");
         assert_eq!(fs::read(&spec.state_file).unwrap(), state);
         assert_eq!(store.snapshots(None).unwrap().1, heads);
@@ -835,7 +860,7 @@ mod tests {
             .unwrap();
         let choices = BTreeMap::from([("HOTBAR.DAT".into(), Side::Remote)]);
         assert!(matches!(
-            resolve(&a.spec, &choices),
+            resolve(&a.spec, "previous", &choices),
             Err(SyncError::HiddenVersion(path)) if path == "HOTBAR.DAT"
         ));
         assert_eq!(fs::read(file).unwrap(), b"edited");
@@ -1000,6 +1025,89 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_deletion_becomes_the_base_before_another_computer_restores_the_file() {
+        let (_store, a, b) = setup();
+        let file = "HOTBAR.DAT";
+        let remote = a.spec.user_path.join(file);
+        fs::write(&remote, b"original").unwrap();
+        push(&a.spec).unwrap();
+        pull(&b.spec).unwrap();
+        fs::remove_file(b.spec.user_path.join(file)).unwrap();
+        fs::write(&remote, b"offered").unwrap();
+        push(&a.spec).unwrap();
+        let revision = review(&b.spec);
+        fs::remove_file(&remote).unwrap();
+        push(&a.spec).unwrap();
+        let choices = BTreeMap::from([(file.into(), Side::Remote)]);
+        let tmp = b
+            .spec
+            .state_file
+            .with_file_name(format!("sync-state.json{TEMP_SUFFIX}"));
+        fs::create_dir(&tmp).unwrap();
+        assert!(matches!(
+            resolve(&b.spec, &revision, &choices),
+            Err(SyncError::Io { .. })
+        ));
+        fs::remove_dir(tmp).unwrap();
+        assert_eq!(
+            resolve(&b.spec, &revision, &choices).unwrap(),
+            SyncOutcome::UpToDate
+        );
+        assert_eq!(
+            load_state(&a.spec).unwrap().base,
+            load_state(&b.spec).unwrap().base
+        );
+        fs::write(&remote, b"original").unwrap();
+        push(&a.spec).unwrap();
+        assert!(matches!(
+            push(&b.spec).unwrap(),
+            SyncOutcome::Conflict { .. }
+        ));
+        pull(&a.spec).unwrap();
+        assert_eq!(a.raw(file).unwrap(), b"original");
+    }
+
+    #[test]
+    fn a_new_parent_and_a_later_local_edit_each_require_another_review() {
+        let (_store, a, b) = setup();
+        let file = "HOTBAR.DAT";
+        fs::write(a.spec.user_path.join(file), b"remote").unwrap();
+        push(&a.spec).unwrap();
+        fs::write(b.spec.user_path.join(file), b"local").unwrap();
+        let first = review(&b.spec);
+        let store = Store::new(&a.spec).unwrap();
+        store
+            .put_snapshot(&Snapshot {
+                parents: vec![],
+                machine: "another".into(),
+                created_at: 0,
+                files: scan(&a.spec.user_path).unwrap(),
+            })
+            .unwrap();
+        let heads = store.snapshots(None).unwrap().1;
+        let choices = BTreeMap::from([(file.into(), Side::Remote)]);
+        let resolve_again = |revision: &str| {
+            let result = resolve(&b.spec, revision, &choices).unwrap();
+            assert_eq!(result, pull(&b.spec).unwrap());
+            assert!(!b.spec.state_file.exists());
+            assert_eq!(store.snapshots(None).unwrap().1, heads);
+            let SyncOutcome::Conflict { revision, .. } = result else {
+                panic!()
+            };
+            revision
+        };
+        let second = resolve_again(&first);
+        assert_ne!(first, second);
+        fs::write(b.spec.user_path.join(file), b"later").unwrap();
+        let third = resolve_again(&second);
+        assert_ne!(second, third);
+        assert_eq!(resolve_again(&first), third);
+        assert_eq!(b.raw(file).unwrap(), b"later");
+        resolve(&b.spec, &third, &choices).unwrap();
+        assert_eq!(b.raw(file).unwrap(), b"remote");
+    }
+
+    #[test]
     fn losing_the_store_during_a_conflict_preserves_local_files_and_state() {
         let root = temp_dir();
         let live = root.path().join("live");
@@ -1016,21 +1124,18 @@ mod tests {
         fs::write(writer.user_path.join(file), b"remote").unwrap();
         push(writer).unwrap();
         fs::write(reader.user_path.join(file), b"local").unwrap();
-        assert!(matches!(
-            pull(reader).unwrap(),
-            SyncOutcome::Conflict { .. }
-        ));
+        let revision = review(reader);
 
         let choices = BTreeMap::from([(file.into(), Side::Remote)]);
         fs::rename(&live, &offline).unwrap();
-        let result = resolve(reader, &choices);
+        let result = resolve(reader, &revision, &choices);
         assert_eq!(b.raw(file), Some(b"local".to_vec()));
         assert!(matches!(result, Err(SyncError::Corrupt(_))));
         assert_eq!(fs::read(&reader.state_file).unwrap(), state);
         assert!(!live.exists());
 
         fs::rename(offline, live).unwrap();
-        resolve(reader, &choices).unwrap();
+        resolve(reader, &revision, &choices).unwrap();
         assert_eq!(b.raw(file).unwrap(), b"remote");
     }
 
@@ -1044,11 +1149,13 @@ mod tests {
         fs::remove_file(a.spec.user_path.join(file)).unwrap();
         push(&a.spec).unwrap();
         fs::write(b.spec.user_path.join(file), b"edited").unwrap();
-        assert!(matches!(
-            pull(&b.spec).unwrap(),
-            SyncOutcome::Conflict { .. }
-        ));
-        resolve(&b.spec, &BTreeMap::from([(file.into(), Side::Remote)])).unwrap();
+        let revision = review(&b.spec);
+        resolve(
+            &b.spec,
+            &revision,
+            &BTreeMap::from([(file.into(), Side::Remote)]),
+        )
+        .unwrap();
         assert_eq!(b.raw(file), None);
         assert_eq!(pull(&b.spec).unwrap(), SyncOutcome::UpToDate);
     }
@@ -1060,7 +1167,7 @@ mod tests {
         push(&a.spec).unwrap();
         b.set(&BTreeMap::from([("MACROSYS.DAT".into(), b"b".to_vec())]));
         assert!(matches!(
-            resolve(&b.spec, &BTreeMap::new()),
+            resolve(&b.spec, &review(&b.spec), &BTreeMap::new()),
             Err(SyncError::MissingChoice(_))
         ));
     }

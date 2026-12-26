@@ -24,7 +24,7 @@ public final class LaunchController: ObservableObject {
         case loggingIn
         case gameRunning(pid: UInt32?)
         /// A conflict found after the game ends finishes the session once it is resolved.
-        case conflict([ConflictFile], afterGame: Bool)
+        case conflict(SyncConflict, afterGame: Bool)
         case failed(Message)
     }
 
@@ -685,8 +685,8 @@ public final class LaunchController: ObservableObject {
 
     private func applyPull(_ result: SyncResult) {
         switch result.result {
-        case .conflict(let files)?:
-            phase = .conflict(files, afterGame: false)
+        case .conflict(let conflict)?:
+            phase = .conflict(conflict, afterGame: false)
         case _? where result.ok:
             phase = .ready
         default:
@@ -782,8 +782,8 @@ public final class LaunchController: ObservableObject {
         let result = await Self.background { core.syncPush(spec) }
         syncCallInFlight = false
         switch result.result {
-        case .conflict(let files)?:
-            phase = .conflict(files, afterGame: true)
+        case .conflict(let conflict)?:
+            phase = .conflict(conflict, afterGame: true)
             onAttention?(.key("sync.conflict"))
         case _? where result.ok:
             finish()
@@ -794,18 +794,19 @@ public final class LaunchController: ObservableObject {
     }
 
     /// Applies the user's choice per conflicting file and pushes the merged settings.
-    public func resolve(_ choices: [String: SyncSide]) {
-        guard case .conflict(_, let afterGame) = phase, let spec = syncSpec, beginFlow(.syncing) else { return }
+    public func resolve(_ choices: [String: SyncSide], revision: String) {
+        guard case .conflict(let conflict, let afterGame) = phase, conflict.revision == revision,
+              let spec = syncSpec, beginFlow(.syncing) else { return }
         syncCallInFlight = true
         let generation = syncGeneration
         let core = core
         Task {
-            let result = await Self.background { core.syncResolve(spec, choices: choices) }
+            let result = await Self.background { core.syncResolve(spec, revision: revision, choices: choices) }
             syncCallInFlight = false
             guard generation == syncGeneration else { return }
             switch result.result {
-            case .conflict(let files)?:
-                phase = .conflict(files, afterGame: afterGame)
+            case .conflict(let conflict)?:
+                phase = .conflict(conflict, afterGame: afterGame)
             case _? where result.ok:
                 if afterGame { finish() } else { phase = .ready }
             default:

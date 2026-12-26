@@ -87,8 +87,9 @@ public final class CoreBridge: CoreAPI, @unchecked Sendable {
         Self.syncResult(Self.take(aetheryte_sync_push_json(JSON.encode(spec))))
     }
 
-    public func syncResolve(_ spec: SyncSpec, choices: [String: SyncSide]) -> SyncResult {
-        Self.syncResult(Self.take(aetheryte_sync_resolve_json(JSON.resolveRequest(spec, choices: choices))))
+    public func syncResolve(_ spec: SyncSpec, revision: String, choices: [String: SyncSide]) -> SyncResult {
+        let request = JSON.resolveRequest(spec, revision: revision, choices: choices)
+        return Self.syncResult(Self.take(aetheryte_sync_resolve_json(request)))
     }
 
     public func patchCheck(_ request: PatchRequest) -> PatchCheckResult {

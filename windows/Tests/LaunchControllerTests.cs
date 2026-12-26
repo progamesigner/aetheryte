@@ -7,7 +7,7 @@ namespace Aetheryte.Windows.Tests;
 public sealed class LaunchControllerTests : IDisposable
 {
     private const string ConflictReply =
-        """{"ok":true,"result":{"outcome":"conflict","files":[{"path":"FFXIV_CHR01/HOTBAR.DAT","base":"a","local":"b","remote":"c"}]}}""";
+        """{"ok":true,"result":{"outcome":"conflict","revision":"first","files":[{"path":"FFXIV_CHR01/HOTBAR.DAT","base":"a","local":"b","remote":"c"}]}}""";
 
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"aetheryte-tests-{Guid.NewGuid():N}");
     private int _finished;
@@ -317,6 +317,24 @@ public sealed class LaunchControllerTests : IDisposable
         await WaitFor(() => controller.Phase == LaunchPhase.Ready);
         Assert.Equal("""{"FFXIV_CHR01/HOTBAR.DAT":"local"}""", core.LastResolve!["choices"]!.ToJsonString());
         Assert.Equal(0, _finished);
+    }
+
+    [Fact]
+    public async Task ARefreshedConflictRequiresAnotherChoiceWithItsOwnRevision()
+    {
+        var core = new FakeCore { PullReply = ConflictReply, ResolveReply = ConflictReply.Replace("first", "second") };
+        var controller = MakeController(core, GameDir(), syncDir: "/sync");
+        controller.Start([]);
+        await WaitFor(() => controller.Phase == LaunchPhase.Conflict);
+        var files = controller.ConflictFiles;
+        controller.Resolve(new Dictionary<string, SyncSide> { ["FFXIV_CHR01/HOTBAR.DAT"] = SyncSide.Remote });
+        await WaitFor(() => controller.Phase == LaunchPhase.Conflict && controller.ConflictFiles != files);
+        Assert.Equal("first", (string?)core.LastResolve!["revision"]);
+        Assert.False(controller.CanLogin);
+        core.ResolveReply = """{"ok":true,"result":{"outcome":"pushed"}}""";
+        controller.Resolve(new Dictionary<string, SyncSide> { ["FFXIV_CHR01/HOTBAR.DAT"] = SyncSide.Local });
+        await WaitFor(() => controller.Phase == LaunchPhase.Ready);
+        Assert.Equal("second", (string?)core.LastResolve!["revision"]);
     }
 
     [Fact]

@@ -277,14 +277,19 @@ public struct ConflictFile: Decodable, Equatable, Sendable {
     public var remoteChanged: Bool { remote != base }
 }
 
+public struct SyncConflict: Decodable, Equatable, Sendable {
+    public let revision: String
+    public let files: [ConflictFile]
+}
+
 public enum SyncOutcome: Decodable, Equatable, Sendable {
     case upToDate
     case localAhead
     case pulled
     case pushed
-    case conflict([ConflictFile])
+    case conflict(SyncConflict)
 
-    private enum Key: String, CodingKey { case outcome, files }
+    private enum Key: String, CodingKey { case outcome }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
@@ -293,7 +298,7 @@ public enum SyncOutcome: Decodable, Equatable, Sendable {
         case "local_ahead": self = .localAhead
         case "pulled": self = .pulled
         case "pushed": self = .pushed
-        case "conflict": self = .conflict(try c.decode([ConflictFile].self, forKey: .files))
+        case "conflict": self = .conflict(try SyncConflict(from: decoder))
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .outcome, in: c, debugDescription: other)
         }
@@ -362,7 +367,7 @@ public protocol CoreAPI: Sendable {
     func runGame(_ request: GameRunRequest, started: @escaping @Sendable (UInt32) -> Void) -> CallResult
     func syncPull(_ spec: SyncSpec) -> SyncResult
     func syncPush(_ spec: SyncSpec) -> SyncResult
-    func syncResolve(_ spec: SyncSpec, choices: [String: SyncSide]) -> SyncResult
+    func syncResolve(_ spec: SyncSpec, revision: String, choices: [String: SyncSide]) -> SyncResult
     func patchCheck(_ request: PatchRequest) -> PatchCheckResult
     /// The folder to suggest when none is set: the platform's equivalent of the official one.
     func defaultGameDir() -> String?
@@ -382,11 +387,11 @@ enum JSON {
     }
 
     /// Resolve requests carry file paths as keys, which the snake_case strategy would rewrite.
-    static func resolveRequest(_ spec: SyncSpec, choices: [String: SyncSide]) -> String {
+    static func resolveRequest(_ spec: SyncSpec, revision: String, choices: [String: SyncSide]) -> String {
         let object: [String: Any] = [
             "user_path": spec.userPath, "store": spec.store, "profile": spec.profile,
             "state_file": spec.stateFile,
-            "machine": spec.machine, "choices": choices.mapValues(\.rawValue),
+            "machine": spec.machine, "revision": revision, "choices": choices.mapValues(\.rawValue),
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: object) else { return "{}" }
         return String(decoding: data, as: UTF8.self)

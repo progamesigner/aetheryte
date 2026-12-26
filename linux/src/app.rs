@@ -279,6 +279,7 @@ pub struct App {
     installing: bool,
     retry: Retry,
     sync_generation: u64,
+    conflict_revision: String,
     /// The last email the page reported, sent back as a prefill after every ready.
     email: String,
     page_lock: logic::PageLock,
@@ -401,6 +402,7 @@ impl Component for App {
             installing: false,
             retry: Retry::Prepare,
             sync_generation: 0,
+            conflict_revision: String::new(),
             email: String::new(),
             page_lock: logic::PageLock::default(),
             worlds: None,
@@ -652,7 +654,8 @@ impl Component for App {
             Msg::Synced(_, result, after_game) => {
                 self.after_game = after_game;
                 match result {
-                    Ok(SyncOutcome::Conflict { files }) => {
+                    Ok(SyncOutcome::Conflict { revision, files }) => {
+                        self.conflict_revision = revision;
                         while let Some(child) = widgets.conflicts.first_child() {
                             widgets.conflicts.remove(&child);
                         }
@@ -1347,6 +1350,7 @@ impl App {
     /// The single path for a sync-folder change before launch; see logic::after_sync_folder_change.
     fn sync_folder_changed(&mut self, widgets: &mut Widgets, sender: &ComponentSender<Self>) {
         self.sync_generation += 1;
+        self.conflict_revision.clear();
         while let Some(child) = widgets.conflicts.first_child() {
             widgets.conflicts.remove(&child);
         }
@@ -1573,9 +1577,9 @@ impl App {
         widgets: &Widgets,
         sender: &ComponentSender<Self>,
         after_game: bool,
-        choices: Option<BTreeMap<String, Side>>,
+        resolution: Option<(String, BTreeMap<String, Side>)>,
     ) {
-        self.retry = if choices.is_some() {
+        self.retry = if resolution.is_some() {
             Retry::Resolve
         } else if after_game {
             Retry::Push
@@ -1590,8 +1594,8 @@ impl App {
         std::thread::spawn(move || {
             let result = match spec {
                 None => Ok(SyncOutcome::UpToDate),
-                Some(spec) => match choices {
-                    Some(choices) => sync::resolve(&spec, &choices),
+                Some(spec) => match resolution {
+                    Some((revision, choices)) => sync::resolve(&spec, &revision, &choices),
                     None if after_game => sync::push(&spec),
                     None => sync::pull(&spec),
                 },
@@ -1613,7 +1617,8 @@ impl App {
             };
             choices.insert(path.clone(), side);
         }
-        self.synchronize(widgets, sender, self.after_game, Some(choices));
+        let resolution = (self.conflict_revision.clone(), choices);
+        self.synchronize(widgets, sender, self.after_game, Some(resolution));
     }
 
     /// Launch is reserved now, before the page answers, so a relaunch cannot slip in.

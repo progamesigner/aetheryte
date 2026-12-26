@@ -363,6 +363,7 @@ requests! {
 struct ResolveRequest {
     #[serde(flatten)]
     spec: SyncSpec,
+    revision: String,
     choices: BTreeMap<String, Side>,
 }
 
@@ -372,7 +373,7 @@ requests! {
     aetheryte_sync_push_json, |spec: SyncSpec| reply(sync::push(&spec), success);
 
     aetheryte_sync_resolve_json, |req: ResolveRequest| {
-        reply(sync::resolve(&req.spec, &req.choices), success)
+        reply(sync::resolve(&req.spec, &req.revision, &req.choices), success)
     };
 }
 
@@ -748,34 +749,72 @@ mod tests {
         assert_eq!(bad["ok"], false);
     }
 
+    fn sync_spec(root: &std::path::Path, name: &str) -> Value {
+        json!({
+            "user_path": root.join(name).join("ffxivConfig"),
+            "store": root.join("store"),
+            "profile": "main",
+            "state_file": root.join(name).join("state.json"),
+            "machine": name,
+        })
+    }
+
+    fn sync_call(f: unsafe extern "C" fn(*const c_char) -> *mut c_char, req: Value) -> Value {
+        let req = CString::new(req.to_string()).unwrap();
+        take(unsafe { f(req.as_ptr()) })
+    }
+
+    #[test]
+    fn a_remote_edit_becoming_a_deletion_requires_a_new_choice() {
+        let root = std::env::temp_dir().join(format!("aetheryte-review-{}", std::process::id()));
+        let remote = root.join("a/ffxivConfig/HOTBAR.DAT");
+        let local = root.join("b/ffxivConfig/HOTBAR.DAT");
+        std::fs::create_dir_all(root.join("a/ffxivConfig")).unwrap();
+        std::fs::write(&remote, "base").unwrap();
+        sync_call(aetheryte_sync_push_json, sync_spec(&root, "a"));
+        sync_call(aetheryte_sync_pull_json, sync_spec(&root, "b"));
+        std::fs::write(&remote, "offered").unwrap();
+        sync_call(aetheryte_sync_push_json, sync_spec(&root, "a"));
+        std::fs::write(&local, "private").unwrap();
+        let prompt = sync_call(aetheryte_sync_pull_json, sync_spec(&root, "b"));
+        assert_eq!(prompt["result"]["outcome"], "conflict");
+        let mut request = sync_spec(&root, "b");
+        request["choices"] = json!({ "HOTBAR.DAT": "remote" });
+        request["revision"] = prompt["result"]["revision"].clone();
+        std::fs::remove_file(remote).unwrap();
+        sync_call(aetheryte_sync_push_json, sync_spec(&root, "a"));
+        let state = || std::fs::read(root.join("b/state.json")).unwrap();
+        let count = || std::fs::read_dir(root.join("store")).unwrap().count();
+        let before = (state(), count());
+        let refreshed = sync_call(aetheryte_sync_resolve_json, request.clone());
+        let preserved = std::fs::read_to_string(&local).ok();
+        let after = (state(), count());
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(preserved.as_deref(), Some("private"));
+        assert_eq!(after, before);
+        assert_eq!(refreshed["result"]["outcome"], "conflict");
+        assert!(refreshed["result"]["files"][0]["remote"].is_null());
+        assert_ne!(refreshed["result"]["revision"], request["revision"]);
+    }
+
     #[test]
     fn syncs_between_two_profiles_over_c_abi() {
         let root = std::env::temp_dir().join(format!("aetheryte-ffi-sync-{}", std::process::id()));
-        let spec = |name: &str| {
-            json!({
-                "user_path": root.join(name).join("ffxivConfig"),
-                "store": root.join("store"),
-                "profile": "main",
-                "state_file": root.join(name).join("state.json"),
-                "machine": name,
-            })
-        };
-        let call = |f: unsafe extern "C" fn(*const c_char) -> *mut c_char, req: Value| {
-            let req = CString::new(req.to_string()).unwrap();
-            take(unsafe { f(req.as_ptr()) })
-        };
         std::fs::create_dir_all(root.join("a/ffxivConfig")).unwrap();
         std::fs::write(root.join("a/ffxivConfig/MACROSYS.DAT"), "a").unwrap();
         std::fs::create_dir_all(root.join("b/ffxivConfig")).unwrap();
         std::fs::write(root.join("b/ffxivConfig/MACROSYS.DAT"), "b").unwrap();
 
-        let pushed = call(aetheryte_sync_push_json, spec("a"));
-        let conflict = call(aetheryte_sync_pull_json, spec("b"));
-        let mut resolve = spec("b");
+        let pushed = sync_call(aetheryte_sync_push_json, sync_spec(&root, "a"));
+        let conflict = sync_call(aetheryte_sync_pull_json, sync_spec(&root, "b"));
+        let mut resolve = sync_spec(&root, "b");
         resolve["choices"] = json!({ "MACROSYS.DAT": "remote" });
-        let resolved = call(aetheryte_sync_resolve_json, resolve);
+        let missing = sync_call(aetheryte_sync_resolve_json, resolve.clone());
+        assert_eq!(missing["ok"], false);
+        resolve["revision"] = conflict["result"]["revision"].clone();
+        let resolved = sync_call(aetheryte_sync_resolve_json, resolve);
         let after = std::fs::read_to_string(root.join("b/ffxivConfig/MACROSYS.DAT")).unwrap();
-        let bad = call(aetheryte_sync_push_json, json!({}));
+        let bad = sync_call(aetheryte_sync_push_json, json!({}));
         std::fs::remove_dir_all(&root).unwrap();
 
         assert_eq!(pushed["result"]["outcome"], "pushed");

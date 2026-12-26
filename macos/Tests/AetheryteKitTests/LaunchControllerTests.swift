@@ -25,6 +25,7 @@ final class FakeCore: CoreAPI, @unchecked Sendable {
     var defaultDir: String?
     var syncCalls: [String] = []
     var lastSpec: SyncSpec?
+    var lastRevision: String?
     var lastChoices: [String: SyncSide]?
 
     var intents: [Intent] { lock.withLock { _intents } }
@@ -118,10 +119,11 @@ final class FakeCore: CoreAPI, @unchecked Sendable {
     var resolveGate: DispatchSemaphore?
     private(set) var resolvesStarted = 0
 
-    func syncResolve(_ spec: SyncSpec, choices: [String: SyncSide]) -> SyncResult {
+    func syncResolve(_ spec: SyncSpec, revision: String, choices: [String: SyncSide]) -> SyncResult {
         enter("syncResolve")
         syncLock.withLock { resolvesStarted += 1 }
         resolveGate?.wait()
+        lastRevision = revision
         lastChoices = choices
         return sync("resolve", spec, resolveReply)
     }
@@ -181,7 +183,7 @@ final class FakeCore: CoreAPI, @unchecked Sendable {
     }
 }
 
-private let conflictReply = #"{"ok":true,"result":{"outcome":"conflict","files":[{"path":"FFXIV_CHR01/HOTBAR.DAT","base":"a","local":"b","remote":"c"}]}}"#
+private let conflictReply = #"{"ok":true,"result":{"outcome":"conflict","revision":"first","files":[{"path":"FFXIV_CHR01/HOTBAR.DAT","base":"a","local":"b","remote":"c"}]}}"#
 
 /// Keeps settings in memory so test runs leave no preference files behind.
 final class MemorySettings: SettingsStore {
@@ -499,10 +501,29 @@ final class LaunchControllerTests: XCTestCase {
         let refused = await login(controller)
         XCTAssertFalse(refused)
 
-        controller.resolve(["FFXIV_CHR01/HOTBAR.DAT": .local])
+        controller.resolve(["FFXIV_CHR01/HOTBAR.DAT": .local], revision: "first")
         await waitFor { controller.phase == .ready }
         XCTAssertEqual(core.lastChoices, ["FFXIV_CHR01/HOTBAR.DAT": .local])
         XCTAssertEqual(finished, 0, "resolving before login keeps the launcher open")
+    }
+
+    func testARefreshedConflictRejectsThePreviousRevision() async throws {
+        let core = FakeCore()
+        core.pullReply = conflictReply
+        core.resolveReply = conflictReply.replacingOccurrences(of: "first", with: "second")
+        let controller = makeController(core, gameDir: try gameDir(), syncDir: "/sync")
+        controller.start(arguments: [])
+        await waitFor { if case .conflict = controller.phase { true } else { false } }
+        let choices: [String: SyncSide] = ["FFXIV_CHR01/HOTBAR.DAT": .remote]
+        controller.resolve(choices, revision: "first")
+        await waitFor { if case .conflict(let c, _) = controller.phase { c.revision == "second" } else { false } }
+        XCTAssertEqual(core.lastRevision, "first")
+        controller.resolve(choices, revision: "first")
+        XCTAssertEqual(core.resolvesStarted, 1)
+        core.resolveReply = #"{"ok":true,"result":{"outcome":"pushed"}}"#
+        controller.resolve(choices, revision: "second")
+        await waitFor { controller.phase == .ready }
+        XCTAssertEqual(core.lastRevision, "second")
     }
 
     func testResolveIsRefusedWhileANewFolderIsPulled() async throws {
@@ -514,7 +535,7 @@ final class LaunchControllerTests: XCTestCase {
 
         core.pullDelays = ["/B": 0.2]
         controller.syncDir = "/B"
-        controller.resolve(["FFXIV_CHR01/HOTBAR.DAT": .local])
+        controller.resolve(["FFXIV_CHR01/HOTBAR.DAT": .local], revision: "first")
         await waitFor { core.syncCalls.count == 2 }
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertNil(core.lastChoices, "the old folder's choices must not be applied to /B")
@@ -580,7 +601,7 @@ final class LaunchControllerTests: XCTestCase {
         case .deepLink: controller.start(arguments: ["aetheryte://launch"])
         case .installGame: controller.installGame()
         case .retry: controller.retry()
-        case .resolve: controller.resolve(["FFXIV_CHR01/HOTBAR.DAT": .local])
+        case .resolve: controller.resolve(["FFXIV_CHR01/HOTBAR.DAT": .local], revision: "first")
         case .gameDir: controller.gameDir += "-other"
         case .arch: controller.arch = controller.arch == .x86_64Rosetta ? .arm64Fex : .x86_64Rosetta
         case .syncDir: controller.syncDir += "-other"
@@ -644,7 +665,7 @@ final class LaunchControllerTests: XCTestCase {
         }
         if state == .resolveFailed { core.resolveReply = failed }
         if state == .resolving || state == .resolveFailed {
-            controller.resolve(["FFXIV_CHR01/HOTBAR.DAT": .local])
+            controller.resolve(["FFXIV_CHR01/HOTBAR.DAT": .local], revision: "first")
         }
         if state == .resolving { await waitFor { core.resolvesStarted == 1 } }
         if state == .resolveFailed {
@@ -726,7 +747,7 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertEqual(attention.count, 1)
         XCTAssertEqual(finished, 0)
 
-        controller.resolve(["FFXIV_CHR01/HOTBAR.DAT": .remote])
+        controller.resolve(["FFXIV_CHR01/HOTBAR.DAT": .remote], revision: "first")
         await waitFor { self.finished == 1 }
         XCTAssertTrue(core.intents.contains(.syncFinished))
     }
@@ -870,8 +891,9 @@ final class LaunchControllerTests: XCTestCase {
 
     func testResolveRequestKeepsFilePathsVerbatim() {
         let spec = SyncSpec(userPath: "/u", store: "/s", profile: "p", stateFile: "/f", machine: "m")
-        let json = JSON.resolveRequest(spec, choices: ["FFXIV_CHR01/HOTBAR.DAT": .local])
+        let json = JSON.resolveRequest(spec, revision: "first", choices: ["FFXIV_CHR01/HOTBAR.DAT": .local])
         let object = try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
+        XCTAssertEqual(object["revision"] as? String, "first")
         XCTAssertEqual(object["choices"] as? [String: String], ["FFXIV_CHR01/HOTBAR.DAT": "local"])
         XCTAssertEqual(object["state_file"] as? String, "/f")
         XCTAssertEqual(object["profile"] as? String, "p")

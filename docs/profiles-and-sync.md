@@ -65,7 +65,8 @@ These stay on each computer:
 If the settings changed on this computer and in the sync folder since the last sync, the
 launcher shows each file that differs and asks which copy to keep: 這台電腦 (this computer) or
 同步資料夾 (the sync folder). It applies your choices and saves the result. Nothing is
-overwritten before you choose.
+overwritten before you choose. If either copy changes while you decide, the launcher asks you
+to review the current differences again. If the copies now match, there is nothing to choose.
 
 If two computers save changes before they receive each other's updates, the two choices may
 leave out a version of a file. In that case sync stops before changing any files. Keep your

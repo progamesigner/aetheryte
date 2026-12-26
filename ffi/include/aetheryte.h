@@ -30,6 +30,7 @@ char *aetheryte_run_game_json(const char *request_json, AetheryteEventFn on_even
 /* Sync replies are {"ok":true,"result":{"outcome":...}} or {"ok":false,"error":...}. */
 char *aetheryte_sync_pull_json(const char *request_json);
 char *aetheryte_sync_push_json(const char *request_json);
+/* Echo the conflict revision with choices. A changed revision can return a new conflict. */
 char *aetheryte_sync_resolve_json(const char *request_json);
 /* {"region"?} -> {"ok":true,"result":path|null}: the folder to suggest for a new install. */
 char *aetheryte_default_game_dir_json(const char *request_json);

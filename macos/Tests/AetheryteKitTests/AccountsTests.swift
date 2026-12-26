@@ -277,7 +277,7 @@ final class AccountsTests: XCTestCase {
         XCTAssertTrue(AccountsModel.wantsCode(.failed("x")))
         XCTAssertFalse(AccountsModel.wantsCode(.loggingIn))
         XCTAssertFalse(AccountsModel.wantsCode(.gameRunning(pid: nil)))
-        XCTAssertFalse(AccountsModel.wantsCode(.conflict([], afterGame: true)))
+        XCTAssertFalse(AccountsModel.wantsCode(.conflict(SyncConflict(revision: "first", files: []), afterGame: true)))
         XCTAssertEqual(OneTimeCode(code: "012345", expiresAt: 0).spaced, "012 345")
     }
 
