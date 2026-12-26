@@ -54,6 +54,11 @@ public sealed class LaunchControllerTests : IDisposable
         return dir;
     }
 
+    private bool ReceivedAttention()
+    {
+        lock (_attention) return _attention.Count > 0;
+    }
+
     private static async Task WaitFor(Func<bool> condition)
     {
         for (var i = 0; i < 300 && !condition(); i++) await Task.Delay(10);
@@ -446,7 +451,8 @@ public sealed class LaunchControllerTests : IDisposable
         controller.Start(["--profile", "raider"]);
         await WaitFor(() => controller.Phase == LaunchPhase.Ready);
         await Login(controller);
-        await WaitFor(() => controller.Phase == LaunchPhase.Conflict);
+        await WaitFor(ReceivedAttention);
+        Assert.Equal(LaunchPhase.Conflict, controller.Phase);
 
         Assert.True(controller.ConflictAfterGame);
         Assert.Single(_attention);
@@ -470,7 +476,8 @@ public sealed class LaunchControllerTests : IDisposable
         controller.SettingsOpen = true;
 
         launcher.Exit.SetResult(0);
-        await WaitFor(() => controller.Phase == LaunchPhase.Conflict);
+        await WaitFor(ReceivedAttention);
+        Assert.Equal(LaunchPhase.Conflict, controller.Phase);
         Assert.Single(_attention);
         Assert.False(controller.SettingsOpen);
     }
@@ -490,7 +497,8 @@ public sealed class LaunchControllerTests : IDisposable
         controller.Start(["--profile", "raider"]);
         await WaitFor(() => controller.Phase == LaunchPhase.Ready);
         await Login(controller);
-        await WaitFor(() => controller.Phase == LaunchPhase.Failed);
+        await WaitFor(ReceivedAttention);
+        Assert.Equal(LaunchPhase.Failed, controller.Phase);
 
         Assert.Single(_attention);
         Assert.False(controller.CanChangeSettings);
@@ -812,7 +820,8 @@ public sealed class LaunchControllerTests : IDisposable
         await WaitFor(() => controller.Phase == LaunchPhase.Ready);
 
         Assert.True((await Login(controller)).Ok);
-        await WaitFor(() => controller.Phase == LaunchPhase.Failed);
+        await WaitFor(ReceivedAttention);
+        Assert.Equal(LaunchPhase.Failed, controller.Phase);
         const string message = "遊戲啟動後立即結束（結束代碼 0），請再試一次。";
         Assert.Equal(message, controller.FailureMessage?.Shown);
         Assert.Equal(["pull", "push"], core.SyncCalls);
