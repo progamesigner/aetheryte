@@ -395,7 +395,7 @@ pub fn world_status_text(status: i64) -> &'static str {
     }
 }
 
-/// The title bar button's state: only maintenance is coloured, as in the design.
+/// The title bar button's state: green when up, red during maintenance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorldTone {
     Down,
@@ -415,8 +415,8 @@ impl WorldTone {
 
     pub fn css_class(self) -> &'static str {
         match self {
-            Self::Down => "world-down",
-            Self::Normal => "world-ok",
+            Self::Down => "error",
+            Self::Normal => "success",
             Self::Unknown => "dim-label",
         }
     }
@@ -434,19 +434,15 @@ impl WorldTone {
 /// A world's status word: red for 維護中, green for 優待/特別優待, normal text otherwise.
 pub fn world_text_class(status: i64) -> Option<&'static str> {
     match status {
-        0 => Some("world-down"),
-        2 | 3 => Some("world-ok"),
+        0 => Some("error"),
+        2 | 3 => Some("success"),
         _ => None,
     }
 }
 
 /// A world's leading dot: red for 維護中, green otherwise.
 pub fn world_dot_class(status: i64) -> &'static str {
-    if status == 0 {
-        "world-down"
-    } else {
-        "world-ok"
-    }
+    if status == 0 { "error" } else { "success" }
 }
 
 pub fn category_label(category: NewsCategory) -> &'static str {
@@ -1776,6 +1772,32 @@ mod tests {
     }
 
     #[test]
+    fn every_theme_keeps_its_accent_pair_and_yields_to_high_contrast() {
+        for theme in aetheryte_core::theme::THEMES {
+            for (dark, accent) in [(false, theme.light), (true, theme.dark)] {
+                assert!(theme_css(theme, dark, true).is_empty(), "{}", theme.id);
+                let css = theme_css(theme, dark, false);
+                if let Some(a) = accent {
+                    for (token, value) in [
+                        ("accent-bg", a.accent),
+                        ("accent-fg", a.on_accent),
+                        ("accent", a.link),
+                    ] {
+                        assert!(
+                            css.contains(&format!("--{token}-color: {value};")),
+                            "{}",
+                            theme.id
+                        );
+                    }
+                } else {
+                    assert!(!css.contains("--accent"), "{}", theme.id);
+                }
+                assert_eq!(css.contains("--window-bg-color"), theme.surfaces.is_some());
+            }
+        }
+    }
+
+    #[test]
     fn version_target_ignores_expansions() {
         let patches = [
             (Repository::Game, "2026.11.01.0000.0000"),
@@ -1874,26 +1896,17 @@ mod tests {
         assert_eq!(overall(&[4, 0, 2]), WorldTone::Down);
         assert_eq!(overall(&[]), WorldTone::Unknown);
         assert_eq!(WorldTone::overall(None), WorldTone::Unknown);
-        assert_eq!(WorldTone::Normal.css_class(), "world-ok");
-        assert_eq!(WorldTone::Down.css_class(), "world-down");
+        assert_eq!(WorldTone::Normal.css_class(), "success");
+        assert_eq!(WorldTone::Down.css_class(), "error");
         assert_eq!(WorldTone::Normal.summary(), "伺服器狀態");
         assert!(WorldTone::Unknown.summary().contains("無法載入"));
         let texts: Vec<_> = (0..=4).map(world_text_class).collect();
         assert_eq!(
             texts,
-            [
-                Some("world-down"),
-                None,
-                Some("world-ok"),
-                Some("world-ok"),
-                None
-            ]
+            [Some("error"), None, Some("success"), Some("success"), None]
         );
         let dots: Vec<_> = (0..=4).map(world_dot_class).collect();
-        assert_eq!(
-            dots,
-            ["world-down", "world-ok", "world-ok", "world-ok", "world-ok"]
-        );
+        assert_eq!(dots, ["error", "success", "success", "success", "success"]);
         assert_eq!(world_status_text(2), "特別優待");
         assert_eq!(world_status_text(9), "未知");
         let item = |category| NewsItem {

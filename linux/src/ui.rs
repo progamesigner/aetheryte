@@ -1,11 +1,13 @@
 //! Builds the main window and the preferences dialog; the flow in `app.rs` fills them in.
 
+use relm4::RelmWidgetExt;
 use relm4::adw::{self, prelude::*};
 use relm4::gtk::{self, gdk, gio, glib, gsk};
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use aetheryte_core::feeds::NewsCategory;
 use aetheryte_core::scatter::{self, Layout, Rect, Spot};
 use aetheryte_core::secrets::SecretKind;
 use aetheryte_core::text::Language;
@@ -23,17 +25,11 @@ const CSS: &str = "
 .login-card { padding: 16px; }
 .news-row { min-height: 42px; padding: 0 14px; }
 .news-tag { font-weight: 700; font-size: 0.87em; }
-.tag-event { color: var(--accent-color); }
-.tag-update { color: var(--success-color); }
-.tag-maint { color: var(--warning-color); }
-.tag-other { color: color-mix(in srgb, var(--window-fg-color) 60%, transparent); }
 .numeric { font-feature-settings: \"tnum\"; }
 .elapsed { font-size: 26px; font-weight: 800; font-feature-settings: \"tnum\"; }
 .running-badge { min-width: 56px; min-height: 56px; border-radius: 28px; margin-bottom: 8px;
   color: var(--success-color); background: color-mix(in srgb, var(--success-bg-color) 18%, transparent); }
 .world-row { min-height: 36px; }
-.world-down { color: var(--error-color); }
-.world-ok { color: var(--success-color); }
 .site-item { min-height: 32px; padding: 0 12px; font-weight: normal; }
 .region-row { min-height: 34px; padding: 0 6px; }
 .update-pill { border-radius: 999px; padding: 0 12px 0 10px; color: var(--accent-color);
@@ -93,13 +89,11 @@ pub struct Widgets {
 
 impl Widgets {
     /// Rebuilds the account menu; `current` is the picked account's id, empty for none.
-    pub fn set_accounts(&self, accounts: &[&Account], current: &str) {
+    pub fn set_accounts<'a>(&self, accounts: impl Iterator<Item = &'a Account>, current: &str) {
         let menu = gio::Menu::new();
         let choices = gio::Menu::new();
         for account in accounts {
-            let item = gio::MenuItem::new(Some(account.label()), None);
-            item.set_action_and_target_value(Some("app.account"), Some(&account.id.to_variant()));
-            choices.append_item(&item);
+            append_target(&choices, account.label(), "app.account", &account.id);
         }
         menu.append_section(None, &choices);
         menu.append_section(
@@ -210,9 +204,7 @@ impl Prefs {
                     "prefs.account-totp",
                 ),
             ] {
-                let item = gio::MenuItem::new(Some(&format!("{label}…")), None);
-                item.set_action_and_target_value(Some(action), Some(&account.id.to_variant()));
-                parts.append_item(&item);
+                append_target(&parts, &format!("{label}…"), action, &account.id);
             }
             let edit = gtk::MenuButton::builder()
                 .icon_name("document-edit-symbolic")
@@ -225,19 +217,15 @@ impl Prefs {
                 "common.edit_named",
                 &[("name", account.label())],
             ))]);
-            let remove = gtk::Button::builder()
-                .icon_name("user-trash-symbolic")
-                .tooltip_text(t("common.remove"))
-                .valign(gtk::Align::Center)
-                .css_classes(["flat"])
-                .build();
+            let id = account.id.clone();
+            let remove = icon_button(input, "user-trash-symbolic", move || {
+                Msg::AskRemoveAccount(id.clone())
+            });
+            remove.set_tooltip_text(Some(t("common.remove")));
             remove.update_property(&[gtk::accessible::Property::Label(&tf(
                 "common.remove_named",
                 &[("name", account.label())],
             ))]);
-            let id = account.id.clone();
-            let sender = input.clone();
-            remove.connect_clicked(move |_| sender.emit(Msg::AskRemoveAccount(id.clone())));
             row.add_suffix(&edit);
             row.add_suffix(&remove);
             self.accounts_group.add(&row);
@@ -252,9 +240,7 @@ impl Prefs {
         for (label, value) in std::iter::once((t("common.default"), ""))
             .chain(names.iter().map(|n| (n.as_str(), n.as_str())))
         {
-            let item = gio::MenuItem::new(Some(label), None);
-            item.set_action_and_target_value(Some("prefs.profile"), Some(&value.to_variant()));
-            choices.append_item(&item);
+            append_target(&choices, label, "prefs.profile", value);
         }
         menu.append_section(None, &choices);
         let add = gio::Menu::new();
@@ -268,9 +254,7 @@ impl Prefs {
             }
             let each = gio::Menu::new();
             for name in names {
-                let item = gio::MenuItem::new(Some(&format!("{name}…")), None);
-                item.set_action_and_target_value(Some(action), Some(&name.to_variant()));
-                each.append_item(&item);
+                append_target(&each, &format!("{name}…"), action, name);
             }
             add.append_submenu(Some(label), &each);
         }
@@ -299,10 +283,7 @@ fn update_pill(input: &relm4::Sender<Msg>) -> Update {
 
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
     body.set_size_request(320, -1);
-    body.set_margin_top(6);
-    body.set_margin_bottom(6);
-    body.set_margin_start(6);
-    body.set_margin_end(6);
+    body.set_margin_all(6);
     let head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     let badge = gtk::Image::from_icon_name("software-update-available-symbolic");
     badge.add_css_class("update-badge");
@@ -347,13 +328,9 @@ fn update_pill(input: &relm4::Sender<Msg>) -> Update {
     adjustment.connect_changed(render_fade.clone());
     adjustment.connect_value_changed(render_fade);
     body.append(&notes_view);
-    let full = gtk::Button::builder()
-        .css_classes(["link", "caption"])
-        .halign(gtk::Align::Start)
-        .build();
-    live(&full, |full| full.set_label(t("update.notes_full")));
-    let sender = input.clone();
-    full.connect_clicked(move |_| sender.emit(Msg::UpdateNotes));
+    let full = link_button(input, "update.notes_full", || Msg::UpdateNotes);
+    full.add_css_class("caption");
+    full.set_halign(gtk::Align::Start);
     body.append(&full);
 
     let note = gtk::Label::builder()
@@ -366,16 +343,9 @@ fn update_pill(input: &relm4::Sender<Msg>) -> Update {
 
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     buttons.set_halign(gtk::Align::End);
-    let later = gtk::Button::new();
-    live(&later, |later| later.set_label(t("common.later")));
-    let sender = input.clone();
-    later.connect_clicked(move |_| sender.emit(Msg::UpdateLater));
-    buttons.append(&later);
-    let action = gtk::Button::builder()
-        .css_classes(["suggested-action"])
-        .build();
-    let sender = input.clone();
-    action.connect_clicked(move |_| sender.emit(Msg::UpdateAction));
+    buttons.append(&text_button(input, "common.later", || Msg::UpdateLater));
+    let action = action_button(input, || Msg::UpdateAction);
+    action.add_css_class("suggested-action");
     buttons.append(&action);
     body.append(&buttons);
 
@@ -401,16 +371,49 @@ fn update_pill(input: &relm4::Sender<Msg>) -> Update {
     }
 }
 
+fn action_button(input: &relm4::Sender<Msg>, message: impl Fn() -> Msg + 'static) -> gtk::Button {
+    let button = gtk::Button::builder().valign(gtk::Align::Center).build();
+    let sender = input.clone();
+    button.connect_clicked(move |_| sender.emit(message()));
+    button
+}
+
+fn text_button(input: &relm4::Sender<Msg>, key: &'static str, message: fn() -> Msg) -> gtk::Button {
+    let button = action_button(input, message);
+    live(&button, move |button| button.set_label(t(key)));
+    button
+}
+
+fn link_button(input: &relm4::Sender<Msg>, key: &'static str, message: fn() -> Msg) -> gtk::Button {
+    let button = action_button(input, message);
+    button.set_has_frame(false);
+    button.add_css_class("accent");
+    live(&button, move |button| {
+        button.set_label(t(key));
+        let name = tf(
+            "common.opens_browser",
+            &[("label", t(key).trim_end_matches(" ↗"))],
+        );
+        button.update_property(&[gtk::accessible::Property::Label(&name)]);
+    });
+    button
+}
+
+fn icon_button(
+    input: &relm4::Sender<Msg>,
+    icon: &str,
+    message: impl Fn() -> Msg + 'static,
+) -> gtk::Button {
+    let button = action_button(input, message);
+    button.set_icon_name(icon);
+    button.set_has_frame(false);
+    button
+}
+
 /// An ⓘ button whose popover explains a row; the label is filled in by the caller.
 fn info_button() -> (gtk::MenuButton, gtk::Label) {
-    let text = gtk::Label::builder()
-        .wrap(true)
-        .max_width_chars(36)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(6)
-        .margin_end(6)
-        .build();
+    let text = gtk::Label::builder().wrap(true).max_width_chars(36).build();
+    text.set_margin_all(6);
     let button = gtk::MenuButton::builder()
         .icon_name("help-about-symbolic")
         .valign(gtk::Align::Center)
@@ -468,6 +471,12 @@ fn preferences_group(title: &'static str, about: Option<&'static str>) -> adw::P
         group.set_description(about.map(t));
     });
     group
+}
+
+fn append_target(menu: &gio::Menu, label: &str, action: &str, value: &str) {
+    let item = gio::MenuItem::new(Some(label), None);
+    item.set_action_and_target_value(Some(action), Some(&value.to_variant()));
+    menu.append_item(&item);
 }
 
 fn menu_of(items: &[(&str, &str)]) -> gio::Menu {
@@ -630,17 +639,9 @@ pub fn build(
     let legend = gtk::Box::new(gtk::Orientation::Horizontal, 18);
     legend.set_halign(gtk::Align::Center);
     legend.add_css_class("caption");
-    for (icon, class, text) in [
-        ("list-add-symbolic", "world-ok", "worlds.creation_open"),
-        (
-            "window-close-symbolic",
-            "world-down",
-            "worlds.creation_closed",
-        ),
-    ] {
+    for can_create in [true, false] {
+        let (image, text) = creation_icon(can_create);
         let item = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-        let image = gtk::Image::from_icon_name(icon);
-        image.add_css_class(class);
         item.append(&image);
         item.append(&words(text, &["dim-label"]));
         legend.append(&item);
@@ -780,21 +781,7 @@ pub fn build(
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     news_head.append(&spacer);
-    let more = gtk::Button::builder()
-        .css_classes(["flat", "accent"])
-        .build();
-    live(&more, |more| {
-        let text = t("news.more");
-        more.set_label(text);
-        let name = tf(
-            "common.opens_browser",
-            &[("label", text.trim_end_matches(" ↗"))],
-        );
-        more.update_property(&[gtk::accessible::Property::Label(&name)]);
-    });
-    let sender = input.clone();
-    more.connect_clicked(move |_| sender.emit(Msg::MoreNews));
-    news_head.append(&more);
+    news_head.append(&link_button(input, "news.more", || Msg::MoreNews));
     news_side.append(&news_head);
     let news = gtk::ListBox::new();
     news.add_css_class("boxed-list");
@@ -1074,6 +1061,17 @@ pub fn build(
     }
 }
 
+fn creation_icon(open: bool) -> (gtk::Image, &'static str) {
+    let (icon, class, key) = if open {
+        ("list-add-symbolic", "success", "worlds.creation_open")
+    } else {
+        ("window-close-symbolic", "error", "worlds.creation_closed")
+    };
+    let image = gtk::Image::from_icon_name(icon);
+    image.add_css_class(class);
+    (image, key)
+}
+
 /// One row per world: status in words and colour, and whether it takes new characters.
 pub fn world_row(name: &str, status: i64, can_create: bool) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -1090,18 +1088,8 @@ pub fn world_row(name: &str, status: i64, can_create: bool) -> gtk::Box {
         text.add_css_class(class);
     }
     row.append(&text);
-    let can = can_create && status != 4;
-    let (icon, class, words) = if can {
-        ("list-add-symbolic", "world-ok", t("worlds.creation_open"))
-    } else {
-        (
-            "window-close-symbolic",
-            "world-down",
-            t("worlds.creation_closed"),
-        )
-    };
-    let mark = gtk::Image::from_icon_name(icon);
-    mark.add_css_class(class);
+    let (mark, key) = creation_icon(can_create && status != 4);
+    let words = t(key);
     mark.set_tooltip_text(Some(words));
     mark.update_property(&[gtk::accessible::Property::Label(words)]);
     mark.set_accessible_role(gtk::AccessibleRole::Img);
@@ -1109,10 +1097,16 @@ pub fn world_row(name: &str, status: i64, can_create: bool) -> gtk::Box {
     row
 }
 
-pub fn news_row(tag: &str, category_class: &str, title: &str, date: &str) -> gtk::ListBoxRow {
+pub fn news_row(category: NewsCategory, title: &str, date: &str) -> gtk::ListBoxRow {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     content.add_css_class("news-row");
-    let tag = label(tag, &["news-tag", category_class]);
+    let class = match category {
+        NewsCategory::Event => "accent",
+        NewsCategory::Update => "success",
+        NewsCategory::Maint => "warning",
+        NewsCategory::Other => "dim-label",
+    };
+    let tag = label(crate::logic::category_label(category), &["news-tag", class]);
     tag.set_width_chars(4);
     tag.set_xalign(0.0);
     content.append(&tag);
@@ -1157,14 +1151,6 @@ pub fn banner_slide(
     let sender = input.clone();
     button.connect_clicked(move |_| sender.emit(Msg::BannerActivated(index)));
     (button, picture)
-}
-
-fn folder_button(input: &relm4::Sender<Msg>, label: &'static str, msg: fn() -> Msg) -> gtk::Button {
-    let button = gtk::Button::builder().valign(gtk::Align::Center).build();
-    live(&button, move |button| button.set_label(t(label)));
-    let sender = input.clone();
-    button.connect_clicked(move |_| sender.emit(msg()));
-    button
 }
 
 /// How strongly the login card's scene shows behind the version line and the fields.
@@ -1541,15 +1527,9 @@ pub fn preferences(
     dialog.add(&general);
 
     let accounts_page = preferences_page("account.title", "system-users-symbolic");
-    let add_account = gtk::Button::builder()
-        .icon_name("list-add-symbolic")
-        .valign(gtk::Align::Center)
-        .css_classes(["flat"])
-        .build();
+    let add_account = icon_button(input, "list-add-symbolic", || Msg::NewAccount);
     tip(&add_account, "account.add");
     named(&add_account, "account.add");
-    let sender = input.clone();
-    add_account.connect_clicked(move |_| sender.emit(Msg::NewAccount));
     let accounts_group = preferences_group("region.taiwan", Some("account.stored"));
     accounts_group.set_header_suffix(Some(&add_account));
     accounts_page.add(&accounts_group);
@@ -1559,17 +1539,17 @@ pub fn preferences(
     let folders = preferences_group("game.title", None);
     let game = adw::ActionRow::builder().subtitle_selectable(true).build();
     titled(&game, "game.folder");
-    let browse_game = folder_button(input, "common.choose", || Msg::PickFolder(Folder::Game));
+    let browse_game = text_button(input, "common.choose", || Msg::PickFolder(Folder::Game));
     game.add_suffix(&browse_game);
     folders.add(&game);
     let user_dir = adw::ActionRow::builder().subtitle_selectable(true).build();
     titled(&user_dir, "userdir.title");
     let (user_info, user_text) = info_button();
     live(&user_text, |text| text.set_label(t("userdir.about")));
-    let pick_user_dir = folder_button(input, "common.choose", || {
+    let pick_user_dir = text_button(input, "common.choose", || {
         Msg::PickFolder(Folder::UserDefault)
     });
-    let restore_user_dir = folder_button(input, "common.restore_default", || Msg::UserDir(None));
+    let restore_user_dir = text_button(input, "common.restore_default", || Msg::UserDir(None));
     user_dir.add_suffix(&user_info);
     user_dir.add_suffix(&pick_user_dir);
     user_dir.add_suffix(&restore_user_dir);
@@ -1631,8 +1611,8 @@ pub fn preferences(
     let sync_group = preferences_group("syncset.title", None);
     let sync = adw::ActionRow::builder().subtitle_selectable(true).build();
     titled(&sync, "sync.folder");
-    let browse_sync = folder_button(input, "common.choose", || Msg::PickFolder(Folder::Sync));
-    let clear = folder_button(input, "common.turn_off", || Msg::SyncDir(None));
+    let browse_sync = text_button(input, "common.choose", || Msg::PickFolder(Folder::Sync));
+    let clear = text_button(input, "common.turn_off", || Msg::SyncDir(None));
     let (info, sync_hint) = info_button();
     sync.add_suffix(&info);
     sync.add_suffix(&browse_sync);
@@ -1647,12 +1627,8 @@ pub fn preferences(
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     content.append(&update_spinner);
     content.append(&update_label);
-    let update_button = gtk::Button::builder()
-        .child(&content)
-        .valign(gtk::Align::Center)
-        .build();
-    let sender = input.clone();
-    update_button.connect_clicked(move |_| sender.emit(Msg::UpdateButton));
+    let update_button = action_button(input, || Msg::UpdateButton);
+    update_button.set_child(Some(&content));
     update_row.add_suffix(&update_button);
     updates.add(&update_row);
     game_page.add(&updates);
@@ -1676,15 +1652,9 @@ pub fn preferences(
         .subtitle(prefix)
         .subtitle_selectable(true)
         .build();
-    let open = gtk::Button::builder()
-        .icon_name("folder-open-symbolic")
-        .valign(gtk::Align::Center)
-        .css_classes(["flat"])
-        .build();
+    let open = icon_button(input, "folder-open-symbolic", || Msg::OpenPrefix);
     tip(&open, "runtime.open_files");
     named(&open, "runtime.open_prefix");
-    let sender = input.clone();
-    open.connect_clicked(move |_| sender.emit(Msg::OpenPrefix));
     prefix_row.add_suffix(&open);
     runtime.add(&prefix_row);
     compat.add(&runtime);
@@ -2023,18 +1993,27 @@ impl TotpKeyRows {
     }
 }
 
+pub fn destructive_dialog(
+    title: Option<&str>,
+    body: &str,
+    action: &str,
+    label: &str,
+) -> adw::AlertDialog {
+    let dialog = adw::AlertDialog::new(title, Some(body));
+    dialog.add_responses(&[("cancel", t("common.cancel")), (action, label)]);
+    dialog.set_response_appearance(action, adw::ResponseAppearance::Destructive);
+    dialog.set_close_response("cancel");
+    dialog
+}
+
 /// Explains what keeping the key here gives up; only 我了解風險 lets `answered` get true.
 pub fn totp_risk_dialog(answered: impl Fn(bool) + 'static) -> adw::AlertDialog {
-    let dialog = adw::AlertDialog::new(
+    let dialog = destructive_dialog(
         Some(t("totp.enable_title")),
-        Some(&format!("{}\n\n{}", t("totp.risk"), t("totp.risk_advice"))),
+        &format!("{}\n\n{}", t("totp.risk"), t("totp.risk_advice")),
+        "enable",
+        t("common.turn_on"),
     );
-    dialog.add_responses(&[
-        ("cancel", t("common.cancel")),
-        ("enable", t("common.turn_on")),
-    ]);
-    dialog.set_response_appearance("enable", adw::ResponseAppearance::Destructive);
-    dialog.set_close_response("cancel");
     dialog.set_response_enabled("enable", false);
     let understood = gtk::CheckButton::with_label(t("totp.understood"));
     understood.connect_toggled(glib::clone!(
@@ -2049,23 +2028,19 @@ pub fn totp_risk_dialog(answered: impl Fn(bool) + 'static) -> adw::AlertDialog {
 
 /// Asks before removing an account and its saved password.
 pub fn remove_account_dialog(input: &relm4::Sender<Msg>, account: &Account) -> adw::AlertDialog {
-    let dialog = adw::AlertDialog::new(
+    let dialog = destructive_dialog(
         Some(t("account.remove_title")),
-        Some(&tf(
+        &tf(
             if account.saved_totp {
                 "account.remove_password_totp"
             } else {
                 "account.remove_password"
             },
             &[("name", account.label())],
-        )),
+        ),
+        "remove",
+        t("common.remove"),
     );
-    dialog.add_responses(&[
-        ("cancel", t("common.cancel")),
-        ("remove", t("common.remove")),
-    ]);
-    dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
-    dialog.set_close_response("cancel");
     let id = account.id.clone();
     let sender = input.clone();
     dialog.connect_response(Some("remove"), move |_, _| {
@@ -2111,16 +2086,12 @@ pub fn rename_profile(
 
 /// Asks before a profile's folder goes to the trash.
 pub fn delete_profile(input: &relm4::Sender<Msg>, name: &str, syncs: bool) -> adw::AlertDialog {
-    let dialog = adw::AlertDialog::new(
+    let dialog = destructive_dialog(
         Some(&tf("profile.delete_title", &[("name", name)])),
-        Some(&crate::logic::delete_note(syncs)),
+        &crate::logic::delete_note(syncs),
+        "delete",
+        t("common.delete"),
     );
-    dialog.add_responses(&[
-        ("cancel", t("common.cancel")),
-        ("delete", t("common.delete")),
-    ]);
-    dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
-    dialog.set_close_response("cancel");
     let sender = input.clone();
     let name = name.to_owned();
     dialog.connect_response(Some("delete"), move |_, _| {
@@ -2150,11 +2121,7 @@ fn profile_name_dialog(
         .max_length(32)
         .activates_default(true)
         .build();
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .css_classes(["boxed-list"])
-        .build();
-    list.append(&name);
+    let list = boxed_list(&[name.upcast_ref()]);
     let hint = label(t("profile.name_rule"), &["dim-label", "caption"]);
     hint.set_xalign(0.0);
     hint.set_wrap(true);
@@ -2167,13 +2134,8 @@ fn profile_name_dialog(
         let text = name.text();
         let result = crate::logic::check_new_profile(&text, &existing);
         hint.set_label(result.err().unwrap_or(t("profile.name_rule")));
-        if result.is_err() {
-            hint.remove_css_class("dim-label");
-            hint.add_css_class("error");
-        } else {
-            hint.remove_css_class("error");
-            hint.add_css_class("dim-label");
-        }
+        hint.set_class_active("dim-label", result.is_ok());
+        hint.set_class_active("error", result.is_err());
         alert.set_response_enabled("create", !text.is_empty() && result.is_ok());
     });
     dialog.connect_response(Some("create"), move |_, _| apply(name.text().to_string()));
@@ -2201,4 +2163,57 @@ pub fn about() -> adw::AboutDialog {
         .version(env!("CARGO_PKG_VERSION"))
         .license_type(gtk::License::MitX11)
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a GTK display, run with xvfb-run -a"]
+    fn buttons_follow_language_and_confirm_destructive_actions() {
+        adw::init().unwrap();
+        let (input, messages) = relm4::channel();
+        let update = update_pill(&input);
+        let later = update
+            .action
+            .prev_sibling()
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        for language in Language::ALL {
+            crate::words::set_language(language);
+            assert_eq!(later.label().as_deref(), Some(t("common.later")));
+            assert!(update.action.has_css_class("suggested-action"));
+            assert!(!later.has_css_class("suggested-action"));
+            later.emit_clicked();
+            update.action.emit_clicked();
+            input.emit(Msg::Close);
+            assert!(matches!(messages.recv_sync(), Some(Msg::UpdateLater)));
+            assert!(matches!(messages.recv_sync(), Some(Msg::UpdateAction)));
+            assert!(matches!(messages.recv_sync(), Some(Msg::Close)));
+
+            let risk = totp_risk_dialog(|_| {});
+            let check = risk
+                .extra_child()
+                .and_downcast::<gtk::CheckButton>()
+                .unwrap();
+            for accepted in [false, true, false] {
+                check.set_active(accepted);
+                assert_eq!(risk.is_response_enabled("enable"), accepted);
+            }
+            for (dialog, action) in [
+                (risk, "enable"),
+                (remove_account_dialog(&input, &Account::default()), "remove"),
+                (delete_profile(&input, "test", false), "delete"),
+            ] {
+                assert_eq!(dialog.close_response(), "cancel");
+                assert_ne!(dialog.default_response().as_deref(), Some(action));
+                assert_eq!(
+                    dialog.response_appearance(action),
+                    adw::ResponseAppearance::Destructive
+                );
+            }
+        }
+    }
 }

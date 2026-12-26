@@ -1667,7 +1667,7 @@ impl App {
             }
             PageMessage::Validity { email, .. } => {
                 self.email = email;
-                self.show_account(widgets);
+                self.show_account_label(widgets);
                 if let Some(next) = next {
                     self.set_phase(widgets, next);
                 }
@@ -1787,11 +1787,7 @@ impl App {
             .set_label(&tf("update.pill", &[("version", version)]));
         u.label.set_visible(!self.update_folded);
         u.dot.set_visible(self.update_folded);
-        if self.update_folded {
-            u.pill.add_css_class("folded");
-        } else {
-            u.pill.remove_css_class("folded");
-        }
+        u.pill.set_class_active("folded", self.update_folded);
         let name = tf("update.released", &[("version", version)]);
         u.pill.set_tooltip_text(Some(&name));
         u.pill
@@ -1833,14 +1829,9 @@ impl App {
             root.present();
             return;
         }
-        let alert = adw::AlertDialog::new(None, Some(t("app.quit_running")));
-        alert.add_responses(&[
-            ("cancel", t("common.cancel")),
-            ("quit", t("app.quit_short")),
-        ]);
-        alert.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
+        let alert =
+            ui::destructive_dialog(None, t("app.quit_running"), "quit", t("app.quit_short"));
         alert.set_default_response(Some("cancel"));
-        alert.set_close_response("cancel");
         alert.connect_response(Some("quit"), move |_, _| app.quit());
         root.present();
         alert.present(Some(root));
@@ -1866,29 +1857,31 @@ impl App {
         if let Some(main) = widgets.action.first_child() {
             main.set_sensitive(button.enabled && !stranded);
         }
-        if button.primary {
-            widgets.action.add_css_class("suggested-action");
-        } else {
-            widgets.action.remove_css_class("suggested-action");
-        }
+        widgets
+            .action
+            .set_class_active("suggested-action", button.primary);
     }
 
     /// The account card and menu: the picked account, else the email typed into the page.
     fn show_account(&self, widgets: &Widgets) {
-        let accounts: Vec<&Account> = self.config.accounts_here().collect();
-        widgets.set_accounts(&accounts, &self.config.here().account);
-        let label = match self.config.selected() {
-            Some(account) => account.label(),
-            None if self.email.is_empty() => t("login.no_account"),
-            None => &self.email,
-        };
-        widgets.account.set_label(label);
-        // Without an account the avatar shows its person icon, not the initials of the notice.
-        let named = self.config.selected().is_some() || !self.email.is_empty();
-        widgets.avatar.set_text(named.then_some(label));
+        widgets.set_accounts(self.config.accounts_here(), &self.config.here().account);
+        self.show_account_label(widgets);
         widgets
             .account_button
             .set_sensitive(self.can_change_settings());
+    }
+
+    // Typing changes the fallback label, never the menu or its selected action.
+    fn show_account_label(&self, widgets: &Widgets) {
+        let name = self
+            .config
+            .selected()
+            .map(Account::label)
+            .or_else(|| (!self.email.is_empty()).then_some(self.email.as_str()));
+        widgets
+            .account
+            .set_label(name.unwrap_or_else(|| t("login.no_account")));
+        widgets.avatar.set_text(name);
     }
 
     fn refresh_accounts(&self, widgets: &Widgets, sender: &ComponentSender<Self>) {
@@ -1999,11 +1992,9 @@ impl App {
         prefs.update_label.set_label(status.action);
         prefs.update_button.set_sensitive(status.enabled);
         prefs.update_spinner.set_visible(self.update_checking);
-        if status.opens_update {
-            prefs.update_button.add_css_class("suggested-action");
-        } else {
-            prefs.update_button.remove_css_class("suggested-action");
-        }
+        prefs
+            .update_button
+            .set_class_active("suggested-action", status.opens_update);
     }
 
     /// Replaces the fields with a centred message; `spinner` shows work without a known size.
@@ -2149,9 +2140,10 @@ impl App {
             logic::WorldTone::Normal,
             logic::WorldTone::Unknown,
         ] {
-            widgets.worlds.remove_css_class(other.css_class());
+            widgets
+                .worlds
+                .set_class_active(other.css_class(), other == tone);
         }
-        widgets.worlds.add_css_class(tone.css_class());
         widgets.worlds.set_visible(true);
     }
 
@@ -2223,23 +2215,14 @@ impl App {
             .into_iter()
             .take(self.news_limit)
         {
-            let class = match item.category {
-                NewsCategory::Event => "tag-event",
-                NewsCategory::Update => "tag-update",
-                NewsCategory::Maint => "tag-maint",
-                NewsCategory::Other => "tag-other",
-            };
             let title = if item.pinned {
                 tf("news.pinned", &[("title", &item.title)])
             } else {
                 item.title.clone()
             };
-            widgets.news.append(&ui::news_row(
-                logic::category_label(item.category),
-                class,
-                &title,
-                &item.date,
-            ));
+            widgets
+                .news
+                .append(&ui::news_row(item.category, &title, &item.date));
             self.shown_links.push(item.link.clone());
         }
     }
