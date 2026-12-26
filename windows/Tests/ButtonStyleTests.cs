@@ -41,6 +41,16 @@ public class ButtonStyleTests
         }
     }
 
+    // Style keys exposed by WinUI's XamlControlsResources (themeresources.xaml), not generic.xaml.
+    private static readonly HashSet<string> KnownThemeStyleKeys =
+    [
+        "AccentButtonStyle",
+        "BodyStrongTextBlockStyle",
+        "CaptionTextBlockStyle",
+        "DefaultButtonStyle",
+        "DefaultMenuFlyoutPresenterStyle",
+    ];
+
     [Fact]
     public void ButtonColorsComeFromStylesThatKeepTheNativeControlTemplate()
     {
@@ -53,8 +63,26 @@ public class ButtonStyleTests
         }
         foreach (var style in Styles.Values.Where(s => (string?)s.Attribute("TargetType") is "Button" or "DropDownButton"))
         {
-            Assert.NotNull(style.Attribute("BasedOn"));
+            if ((string?)style.Attribute("TargetType") == "Button")
+                Assert.NotNull(style.Attribute("BasedOn"));
             Assert.DoesNotContain(style.Elements(Ui + "Setter"), s => (string?)s.Attribute("Property") == "Template");
+        }
+    }
+
+    [Fact]
+    public void StyleBasedOnReferencesResolveInXamlControlsResources()
+    {
+        foreach (var style in Styles.Values)
+        {
+            var basedOn = (string?)style.Attribute("BasedOn");
+            if (basedOn is null)
+                continue;
+            Assert.StartsWith("{StaticResource ", basedOn);
+            Assert.EndsWith("}", basedOn);
+            var key = basedOn["{StaticResource ".Length..^1].Trim();
+            Assert.True(
+                Styles.ContainsKey(key) || KnownThemeStyleKeys.Contains(key),
+                $"Style '{(string)style.Attribute(X + "Key")!}' BasedOn '{key}' is not defined locally or in XamlControlsResources.");
         }
     }
 }

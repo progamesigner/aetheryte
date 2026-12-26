@@ -61,7 +61,7 @@
                 <Setter Property="MinWidth" Value="40" />
                 <Setter Property="Padding" Value="8,0" />
             </Style>
-            <Style x:Key="QuietMenuStyle" TargetType="DropDownButton" BasedOn="{StaticResource DefaultDropDownButtonStyle}">
+            <Style x:Key="QuietMenuStyle" TargetType="DropDownButton">
                 <Setter Property="Background" Value="Transparent" />
                 <Setter Property="BorderThickness" Value="0" />
             </Style>
