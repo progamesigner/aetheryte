@@ -4,6 +4,6 @@ members = ["core", "ffi", "xtask", "linux"]
 default-members = ["core", "ffi", "xtask"]
 
 [workspace.package]
-version = "0.5.4"
+version = "0.6.0-beta.1"
 edition = "2024"
 license = "MIT"
