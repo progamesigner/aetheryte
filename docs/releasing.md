@@ -39,8 +39,9 @@ If you lose every key of one algorithm, each installed copy has to be updated by
 
 ## Before you tag
 
-- The version in `Cargo.toml` (`[workspace.package]`) and `CFBundleShortVersionString` in
-  `macos/Info.plist` must both equal the tag without its `v`.
+- Use the full version without the leading `v` in `Cargo.toml` (`[workspace.package]`).
+  Set `CFBundleShortVersionString` in `macos/Info.plist` to the three numeric components.
+  For example, `v0.6.0-beta.1` uses `0.6.0-beta.1` in Cargo and `0.6.0` in the plist.
 - `release-notes/<version>/en.md` must exist and have at least one line that starts with `- `.
   Add the same notes in other languages beside it, for example
   `release-notes/0.3.0/zh-TW.md`.
@@ -64,5 +65,5 @@ and uploads everything to a draft release. The draft becomes public only when ev
 uploaded, so launchers never see a release with files missing. A tag with a prerelease part,
 such as `v0.3.0-rc.1`, becomes a GitHub prerelease.
 
-The filled-in `PKGBUILD` and `.SRCINFO` for an `aetheryte-bin` AUR package are a workflow
-artifact, not a release file. Publishing them to the AUR is a separate step by hand.
+For stable releases, the workflow uploads the filled-in `PKGBUILD` and `.SRCINFO` for
+`aetheryte-bin` as a workflow artifact. Publishing them to the AUR is a separate manual step.

@@ -40,7 +40,7 @@ jobs:
     - id: version
       run: |
         version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-        grep -A 1 CFBundleShortVersionString macos/Info.plist | grep -Fq "<string>$version</string>"
+        grep -A 1 CFBundleShortVersionString macos/Info.plist | grep -Fq "<string>${version%%-*}</string>"
         test "$GITHUB_REF_NAME" = "v$version"
         echo "version=$version" >> "$GITHUB_OUTPUT"
         grep -q '^- ' "release-notes/$version/en.md"
@@ -152,6 +152,7 @@ jobs:
         if-no-files-found: error
     # Not a release file: the PKGBUILD and .SRCINFO to push to the aetheryte-bin AUR repository.
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: "!contains(github.ref_name, '-')"
       with:
         name: aur
         path: linux/dist-aur/
