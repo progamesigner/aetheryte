@@ -9,6 +9,7 @@ internal sealed class FakeCore : ICore
     private readonly ConcurrentQueue<string> _intents = new();
     private readonly object _lock = new();
 
+    public bool ThrowOnLogin { get; set; }
     public bool LoginOk { get; set; } = true;
     public string? Profile { get; set; } = "raider";
     public string? DefaultDir { get; set; }
@@ -51,6 +52,7 @@ internal sealed class FakeCore : ICore
     public string LoginJson(string requestJson)
     {
         LoginGate?.Wait(TimeSpan.FromSeconds(5));
+        if (ThrowOnLogin) throw new InvalidOperationException("Login failed");
         return LoginReply();
     }
 

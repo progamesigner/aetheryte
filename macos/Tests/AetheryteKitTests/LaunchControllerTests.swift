@@ -1320,11 +1320,17 @@ final class LaunchControllerTests: XCTestCase {
         await waitFor { controller.phase == .ready }
         controller.pageReady(recaptchaLoaded: true)
 
+        let timeout = controller.submitTimeout
+        controller.submitTimeout = .zero
         let old = try XCTUnwrap(controller.requestLogin())
         controller.loginEnded(attempt: old, message: nil)
+        controller.submitTimeout = timeout
         let current = try XCTUnwrap(controller.requestLogin())
         XCTAssertNotEqual(old, current)
 
+        // Let the old deadline fire while the new attempt is in the same stage.
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(controller.currentAttempt, current)
         controller.loginVerifying(attempt: old)
         XCTAssertEqual(controller.loginStage, .requested, "verifying for the old attempt is ignored")
         controller.loginEnded(attempt: old, message: "舊的錯誤")

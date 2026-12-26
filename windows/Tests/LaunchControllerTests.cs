@@ -970,10 +970,12 @@ public sealed class LaunchControllerTests : IDisposable
         Assert.DoesNotContain("login_succeeded", core.IntentTypes);
     }
 
-    [Fact]
-    public async Task AFreshPageDropsTheResultOfASignInUnderWay()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFreshPageDropsTheResultOfASignInUnderWay(bool throwOnLogin)
     {
-        var core = new FakeCore { LoginGate = new ManualResetEventSlim(false) };
+        var core = new FakeCore { LoginGate = new ManualResetEventSlim(false), ThrowOnLogin = throwOnLogin };
         var launcher = new FakeLauncher();
         var controller = MakeController(core, GameDir(), launcher: launcher);
         controller.Start([]);
@@ -992,6 +994,7 @@ public sealed class LaunchControllerTests : IDisposable
         Assert.Null(launcher.LastLaunch);
         Assert.DoesNotContain("login_succeeded", core.IntentTypes);
 
+        core.ThrowOnLogin = false;
         Assert.True((await controller.SubmitLoginAsync(attempt, new LoginRequest("65", "70", "1", "t"))).Ok);
         await WaitFor(() => _finished == 1);
         Assert.Single(core.Intents, i => (string?)i["type"] == "login_succeeded");

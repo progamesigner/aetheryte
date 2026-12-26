@@ -1113,14 +1113,13 @@ mod tests {
 
     #[test]
     fn stale_attempts_are_dropped() {
-        // Attempt 1 was abandoned; its answers arrive while attempt 2 is pending.
         for phase in [Phase::Submitting, Phase::Verifying] {
-            assert_eq!(phase.after_page(2, &login(1)), None, "{phase:?}");
-            assert_eq!(phase.after_page(2, &error(1)), None, "{phase:?}");
-            assert_eq!(
-                phase.after_page(2, &PageMessage::Verifying { attempt: Some(1) }),
-                None
-            );
+            for id in [1, 3] {
+                let verifying = PageMessage::Verifying { attempt: Some(id) };
+                for message in [verifying, login(id), error(id)] {
+                    assert_eq!(phase.after_page(2, &message), None, "{phase:?} {message:?}");
+                }
+            }
         }
         // An answer without an attempt cannot be matched to the current one.
         let untagged = PageMessage::SubmitLogin {
@@ -1169,16 +1168,12 @@ mod tests {
         assert!(!phase.accepts_login_result(current, 1));
         // Even a phase left as it was would no longer match the attempt.
         assert!(!Phase::LoggingIn.accepts_login_result(current, 1));
-        for phase in [Phase::Submitting, Phase::Verifying, Phase::LoggingIn] {
-            assert_eq!(phase.after_page_gone(), Phase::Ready, "{phase:?}");
-        }
-        for phase in [
-            Phase::Ready,
-            Phase::Patching,
-            Phase::Running,
-            Phase::Conflict,
-        ] {
-            assert_eq!(phase.after_page_gone(), phase, "{phase:?}");
+        for phase in ALL {
+            let expected = match phase {
+                Phase::Submitting | Phase::Verifying | Phase::LoggingIn => Phase::Ready,
+                _ => phase,
+            };
+            assert_eq!(phase.after_page_gone(), expected, "{phase:?}");
         }
     }
 

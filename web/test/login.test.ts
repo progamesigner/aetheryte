@@ -96,6 +96,22 @@ describe('the login page', () => {
     expect(answers(host)).toEqual([]);
   });
 
+  it('keeps the new login when the old verification fails after reset', async () => {
+    await ready();
+    const enterprise = window.grecaptcha?.enterprise;
+    if (!enterprise) throw new Error('no reCAPTCHA');
+    vi.spyOn(enterprise, 'execute').mockRejectedValueOnce(new Error('failed'));
+    host.send(VALID);
+    host.send({ type: 'request_submit', attempt: 1 });
+    host.send({ type: 'reset' });
+    host.send(VALID);
+    host.send({ type: 'request_submit', attempt: 2 });
+    await vi.advanceTimersByTimeAsync(800);
+    expect(answers(host)).toEqual([
+      expect.objectContaining({ type: 'submit_login', attempt: 2 }),
+    ]);
+  });
+
   it('refuses to submit while locked', async () => {
     await ready();
     host.send(VALID);
