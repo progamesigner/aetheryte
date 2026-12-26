@@ -1,5 +1,7 @@
+import * as fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toHex } from '../src/bridge';
+import { STRINGS } from '../src/strings';
 import { answers, type Host, startHost, VALID } from './host';
 
 let host: Host;
@@ -104,13 +106,28 @@ describe('the login page', () => {
     ]);
   });
 
-  it('keeps only the six digits of a pasted one-time password', async () => {
+  it('validates pasted codes using the first six ASCII digits', async () => {
     await ready();
-    const otp = document.querySelector<HTMLInputElement>('input[name="otp"]');
+    host.send(VALID);
+    const otp = document.querySelector<HTMLInputElement>('#otp');
     if (!otp) throw new Error('no OTP field');
-    otp.value = '12 34-56 78';
-    otp.dispatchEvent(new Event('input', { bubbles: true }));
-    expect(otp.value).toBe('123456');
+    const part = fc.oneof(
+      fc.integer({ min: 0, max: 9 }).map(String),
+      fc.constantFrom(' ', '-', '５', 'a'),
+    );
+    fc.assert(
+      fc.property(fc.array(part, { maxLength: 40 }), (parts) => {
+        otp.value = parts.join('');
+        otp.dispatchEvent(new Event('input', { bubbles: true }));
+        const digits = parts.filter((c) => c >= '0' && c <= '9');
+        expect(otp.value).toBe(digits.slice(0, 6).join(''));
+        expect(host.sent.at(-1)).toMatchObject({
+          type: 'validity',
+          valid: digits.length >= 6,
+        });
+      }),
+      { examples: [[Array.from('12 34-56 78')]] },
+    );
   });
 
   it('forgets the password and code after a successful login', async () => {
@@ -189,5 +206,105 @@ describe('the login page', () => {
     host.send({ type: 'locale', value: 'en', error: 'Wrong code.' });
     await vi.advanceTimersByTimeAsync(0);
     expect(alert() ?? '').toBe('');
+  });
+
+  it('keeps the reveal button in sync across language changes without submitting', async () => {
+    await ready();
+    host.send(VALID);
+    const button = document.querySelector('button');
+    const password = document.querySelector<HTMLInputElement>('#password');
+    if (!button || !password) throw new Error('missing password controls');
+    let visible = false;
+    for (const locale of ['en', 'ja', 'zh-TW'] as const) {
+      button.click();
+      host.send({ type: 'locale', value: locale });
+      visible = !visible;
+      expect(password.type).toBe(visible ? 'text' : 'password');
+      const label = visible
+        ? STRINGS[locale].hidePassword
+        : STRINGS[locale].showPassword;
+      expect(button.title).toBe(label);
+      expect(button.getAttribute('aria-label')).toBe(label);
+      expect(button.getAttribute('aria-pressed')).toBe(String(visible));
+      expect(password.value).toBe(VALID.password);
+    }
+    expect(button.type).toBe('button');
+    expect(answers(host)).toEqual([]);
+  });
+
+  it('updates the countdown on renewal and warns only in the last five seconds', async () => {
+    await ready();
+    const renew = (seconds: number) =>
+      host.send({ ...VALID, otpExpiresAt: Date.now() + seconds * 1000 });
+    const ring = () => document.querySelector('[role="img"]');
+    renew(7);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(ring()?.classList.contains('warning')).toBe(false);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(ring()?.classList.contains('warning')).toBe(true);
+    host.send({ type: 'locale', value: 'ja' });
+    expect(ring()?.getAttribute('aria-label')).toBe(STRINGS.ja.otpTip(5));
+    renew(30);
+    expect(ring()?.classList.contains('warning')).toBe(false);
+    await vi.advanceTimersByTimeAsync(31000);
+    expect(ring()?.getAttribute('aria-label')).toBe(STRINGS.ja.otpTip(0));
+    host.send({ type: 'reset' });
+    expect(ring()).toBeNull();
+  });
+
+  it('links each invalid input to its translated error and clears it on edit', async () => {
+    await ready();
+    host.send({ type: 'request_submit', attempt: 1 });
+    host.send({ type: 'locale', value: 'en' });
+    for (const name of ['email', 'password', 'otp'] as const) {
+      const input = document.querySelector<HTMLInputElement>(`#${name}`);
+      if (!input) throw new Error(name);
+      expect(document.activeElement).toBe(input);
+      expect(input.getAttribute('aria-describedby')).toBe(`${name}-error`);
+      expect(document.getElementById(`${name}-error`)?.textContent).toBe(
+        STRINGS.en[`${name}Error`],
+      );
+      input.value = VALID[name].trim();
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(input.getAttribute('aria-invalid')).toBe('false');
+      expect(input.hasAttribute('aria-describedby')).toBe(false);
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    }
+    expect(host.sent.at(-1)).toEqual({ type: 'submit_intent' });
+  });
+
+  it('renders an immediate refill after reset without writing secrets to attributes', async () => {
+    await ready();
+    host.send(VALID);
+    // The native bridge can send both messages before the next render.
+    window.__aetheryteReceive?.({ type: 'reset' });
+    window.__aetheryteReceive?.(VALID);
+    await vi.advanceTimersByTimeAsync(0);
+    for (const name of ['password', 'otp'] as const) {
+      const input = document.querySelector<HTMLInputElement>(`#${name}`);
+      expect(input?.value).toBe(VALID[name]);
+      expect(input?.hasAttribute('value')).toBe(false);
+    }
+    host.send({ type: 'reset' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.querySelector<HTMLInputElement>('#password')?.value).toBe(
+      '',
+    );
+    expect(document.querySelector<HTMLInputElement>('#otp')?.value).toBe('');
+  });
+
+  it('only schedules countdown updates while a code is live', async () => {
+    await ready();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(vi.getTimerCount()).toBe(0);
+    host.send({ ...VALID, otpExpiresAt: Date.now() + 1500 });
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(vi.getTimerCount()).toBe(0);
+    host.send({ ...VALID, otpExpiresAt: Date.now() + 30000 });
+    host.send({ type: 'reset' });
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

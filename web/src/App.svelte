@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { flushSync, onMount, tick } from 'svelte';
   import {
     executeRecaptchaLogin,
     hasHost,
@@ -17,7 +17,9 @@
   type ShownError =
     'loginFailed' | 'recaptchaMissing' | 'recaptchaFailed' | { said: string };
 
-  const OTP_PERIOD_MS = 30_000;
+  const fieldNames = ['email', 'password', 'otp'] as const;
+  type Field = (typeof fieldNames)[number];
+  const OTP_PERIOD_SECONDS = 30;
   // The HTML spec's own valid-email rule, so this agrees with type="email".
   const EMAIL_RE =
     /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
@@ -30,7 +32,7 @@
   let otp = $state('');
   let otpExpiresAt = $state<number | null>(null);
   let pending = $state(false);
-  let now = $state(Date.now());
+  let otpLeft = $state<number | null>(null);
   let showPassword = $state(false);
   let recaptchaReady = $state(false);
   let submitting = $state(false);
@@ -47,8 +49,7 @@
   let localAttempts = 0;
   let form: HTMLFormElement;
   let main: HTMLElement;
-  let emailInput: HTMLInputElement;
-  let passwordInput: HTMLInputElement;
+  const inputs = {} as Record<Field, HTMLInputElement>;
 
   const s = $derived(STRINGS[locale]);
   const errorMessage = $derived(
@@ -61,19 +62,26 @@
     otp = digits;
   }
 
-  const otpLeft = $derived(
-    otpExpiresAt === null
-      ? null
-      : Math.max(0, Math.ceil((otpExpiresAt - now) / 1000)),
-  );
-
-  function fields(): HTMLInputElement[] {
-    return Array.from(form.querySelectorAll('input'));
-  }
+  // Align each tick with the code's expiry, even when a prefill arrives mid-second.
+  $effect(() => {
+    const expiry = otpExpiresAt;
+    if (expiry === null) {
+      otpLeft = null;
+      return;
+    }
+    let timer: number | undefined;
+    const update = () => {
+      const ms = expiry - Date.now();
+      otpLeft = Math.max(0, Math.ceil(ms / 1000));
+      if (ms > 0) timer = window.setTimeout(update, ms % 1000 || 1000);
+    };
+    update();
+    return () => window.clearTimeout(timer);
+  });
 
   // Judged from the values, not the DOM: a disabled input always passes constraint validation,
   // and checkValidity() fires invalid events back into syncFieldAria.
-  function fieldValid(name: string): boolean {
+  function fieldValid(name: Field): boolean {
     switch (name) {
       case 'email':
         return EMAIL_RE.test(email.trim());
@@ -81,47 +89,48 @@
         return password.length > 0;
       case 'otp':
         return /^[0-9]{6}$/.test(otp.trim());
-      default:
-        return true;
     }
-  }
-
-  function isValid(): boolean {
-    return fields().every((el) => fieldValid(el.name));
   }
 
   function reportValidity() {
-    postToHost({ type: 'validity', valid: isValid(), email: email.trim() });
+    postToHost({
+      type: 'validity',
+      valid: fieldNames.every(fieldValid),
+      email: email.trim(),
+    });
   }
 
-  // form.reset() also clears :user-invalid, which emptying the bound values alone keeps.
+  // Reset clears :user-invalid. Flush before the host can prefill the same values again.
   function clearSecrets() {
-    emailInput.defaultValue = email;
+    inputs.email.defaultValue = email;
     form.reset();
-    password = '';
-    otp = '';
-    otpExpiresAt = null;
-    attempted = false;
-    for (const el of fields()) syncFieldAria(el);
+    flushSync(() => {
+      password = '';
+      otp = '';
+      otpExpiresAt = null;
+      attempted = false;
+    });
+    fieldNames.forEach(syncFieldAria);
     reportValidity();
   }
 
-  function syncFieldAria(el: HTMLInputElement) {
+  function syncFieldAria(name: Field) {
+    const el = inputs[name];
     const invalid =
-      el.matches(':user-invalid') || (attempted && !fieldValid(el.name));
-    el.setAttribute('aria-invalid', invalid ? 'true' : 'false');
-    const errorId = el.dataset['error'];
-    if (!errorId) return;
-    if (invalid) {
-      el.setAttribute('aria-describedby', errorId);
-    } else {
-      el.removeAttribute('aria-describedby');
-    }
+      el.matches(':user-invalid') || (attempted && !fieldValid(name));
+    el.setAttribute('aria-invalid', String(invalid));
+    if (invalid) el.setAttribute('aria-describedby', `${name}-error`);
+    else el.removeAttribute('aria-describedby');
   }
 
-  function onEdit(el: HTMLInputElement) {
+  function onEdit(name: Field, event: Event) {
+    const el = inputs[name];
+    if (name === 'email') email = el.value;
+    else if (name === 'password') password = el.value;
+    else if (!(event instanceof InputEvent && event.isComposing))
+      keepDigits(el);
     error = null;
-    syncFieldAria(el);
+    syncFieldAria(name);
     reportValidity();
   }
 
@@ -144,10 +153,10 @@
       return;
     }
     attempted = true;
-    for (const el of fields()) syncFieldAria(el);
-    const firstInvalid = fields().find((el) => !fieldValid(el.name));
+    fieldNames.forEach(syncFieldAria);
+    const firstInvalid = fieldNames.find((name) => !fieldValid(name));
     if (firstInvalid) {
-      firstInvalid.focus();
+      inputs[firstInvalid].focus();
       reportValidity();
       postToHost({ type: 'submit_error', attempt: id, reason: 'invalid' });
       return;
@@ -199,9 +208,9 @@
   // The fieldset stays disabled until Svelte applies the unlock, and focus() inside it is ignored.
   async function focusPasswordWhenEnabled() {
     await tick();
-    if (!focusPasswordOnUnlock || passwordInput.matches(':disabled')) return;
+    if (!focusPasswordOnUnlock || inputs.password.matches(':disabled')) return;
     focusPasswordOnUnlock = false;
-    passwordInput.focus();
+    inputs.password.focus();
   }
 
   // Links must leave the WebView: the host opens them in the default browser.
@@ -212,14 +221,12 @@
   }
 
   // Enter moves to the next field; in the last one the host decides, a plain browser submits.
-  function handleKeydown(event: KeyboardEvent) {
+  function handleKeydown(name: Field, event: KeyboardEvent) {
     if (event.key !== 'Enter' || event.isComposing) return;
-    if (!(event.target instanceof HTMLInputElement)) return;
     event.preventDefault();
-    const inputs = fields();
-    const next = inputs[inputs.indexOf(event.target) + 1];
+    const next = fieldNames[fieldNames.indexOf(name) + 1];
     if (next) {
-      next.focus();
+      inputs[next].focus();
       return;
     }
     if (hasHost()) {
@@ -234,7 +241,6 @@
       () => (themed = true),
       THEME_FALLBACK_MS,
     );
-    const ticker = window.setInterval(() => (now = Date.now()), 1000);
 
     const dispose = onHostMessage((msg) => {
       switch (msg.type) {
@@ -257,7 +263,6 @@
           if (msg.otp !== undefined) otp = msg.otp;
           if (msg.otpExpiresAt !== undefined) otpExpiresAt = msg.otpExpiresAt;
           if (msg.pending !== undefined) pending = msg.pending;
-          // Bound values update after this tick, so validate once the DOM has them.
           queueMicrotask(reportValidity);
           break;
         case 'request_submit':
@@ -309,10 +314,108 @@
       dispose();
       observer.disconnect();
       window.clearTimeout(fallback);
-      window.clearInterval(ticker);
     };
   });
 </script>
+
+{#snippet field(
+  name: Field,
+  type: 'email' | 'password' | 'text',
+  value: string,
+  placeholder: string,
+)}
+  <div class="field">
+    <label class="box">
+      <span class="icon" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+          {#if name === 'email'}
+            <circle cx="8" cy="5" r="3" />
+            <path d="M2 14c.7-3 3-4.6 6-4.6s5.3 1.6 6 4.6z" />
+          {:else if name === 'password'}
+            <circle cx="4.5" cy="8" r="3.2" />
+            <path d="M7 7h8v2h-1.5v1.6H12V9h-1v1.2H9.5V9H7z" />
+          {:else}
+            <path d="M8 1 2.5 3v4.3c0 3.4 2.3 6.4 5.5 7.7 3.2-1.3 5.5-4.3 5.5-7.7V3z" />
+          {/if}
+        </svg>
+      </span>
+      <input
+        id={name}
+        {name}
+        {type}
+        {value}
+        {placeholder}
+        autocomplete="off"
+        spellcheck={name === 'email' ? false : undefined}
+        enterkeyhint={name === 'otp' ? 'done' : 'next'}
+        inputmode={name === 'otp' ? 'numeric' : undefined}
+        pattern={name === 'otp' ? '[0-9]{6}' : undefined}
+        aria-label={s[name]}
+        aria-invalid="false"
+        required
+        bind:this={inputs[name]}
+        onblur={() => syncFieldAria(name)}
+        oninvalid={() => syncFieldAria(name)}
+        oninput={(e) => onEdit(name, e)}
+        oncompositionend={() => {
+          if (name === 'otp') keepDigits(inputs.otp);
+        }}
+        onkeydown={(e) => handleKeydown(name, e)}
+      />
+      {#if name === 'password'}
+        {@const label = showPassword ? s.hidePassword : s.showPassword}
+        <button
+          type="button"
+          class="trailing"
+          aria-label={label}
+          title={label}
+          aria-pressed={showPassword}
+          onclick={() => (showPassword = !showPassword)}
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.3"
+            aria-hidden="true"
+          >
+            <path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" />
+            <circle cx="8" cy="8" r="2" />
+            {#if showPassword}
+              <path d="M2.5 13.5l11-11" />
+            {/if}
+          </svg>
+        </button>
+      {:else if name === 'otp' && otpLeft !== null}
+        {@const tip = s.otpTip(otpLeft)}
+        <span
+          class="trailing ring"
+          class:warning={otpLeft <= 5}
+          role="img"
+          aria-label={tip}
+          title={tip}
+        >
+          <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+            <circle class="track" cx="9" cy="9" r="7" />
+            <circle
+              class="arc"
+              cx="9"
+              cy="9"
+              r="7"
+              pathLength="100"
+              stroke-dasharray="100"
+              stroke-dashoffset={100 -
+                Math.min(100, (otpLeft * 100) / OTP_PERIOD_SECONDS)}
+            />
+          </svg>
+        </span>
+      {/if}
+    </label>
+    <p id={`${name}-error`} class="field-error">{s[`${name}Error`]}</p>
+  </div>
+{/snippet}
 
 <main
   bind:this={main}
@@ -328,148 +431,14 @@
     novalidate
   >
     <fieldset disabled={locked || submitting || pending}>
-      <div class="field">
-        <label class="box">
-          <span class="icon" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
-              <circle cx="8" cy="5" r="3" />
-              <path d="M2 14c.7-3 3-4.6 6-4.6s5.3 1.6 6 4.6z" />
-            </svg>
-          </span>
-          <input
-            id="email"
-            name="email"
-            type="email"
-            autocomplete="off"
-            spellcheck="false"
-            enterkeyhint="next"
-            aria-label={s.email}
-            placeholder={s.emailPlaceholder}
-            aria-invalid="false"
-            data-error="email-error"
-            required
-            bind:this={emailInput}
-            bind:value={email}
-            onblur={(e) => syncFieldAria(e.currentTarget)}
-            oninput={(e) => onEdit(e.currentTarget)}
-            onkeydown={handleKeydown}
-            oninvalid={(e) => syncFieldAria(e.currentTarget)}
-          />
-        </label>
-        <p id="email-error" class="field-error">{s.emailError}</p>
-      </div>
-
-      <div class="field">
-        <label class="box">
-          <span class="icon" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
-              <circle cx="4.5" cy="8" r="3.2" />
-              <path d="M7 7h8v2h-1.5v1.6H12V9h-1v1.2H9.5V9H7z" />
-            </svg>
-          </span>
-          <input
-            id="password"
-            name="password"
-            type={showPassword ? 'text' : 'password'}
-            autocomplete="off"
-            enterkeyhint="next"
-            aria-label={s.password}
-            placeholder={pending ? s.pending : s.password}
-            aria-invalid="false"
-            data-error="password-error"
-            required
-            bind:this={passwordInput}
-            bind:value={password}
-            onblur={(e) => syncFieldAria(e.currentTarget)}
-            oninput={(e) => onEdit(e.currentTarget)}
-            onkeydown={handleKeydown}
-            oninvalid={(e) => syncFieldAria(e.currentTarget)}
-          />
-          <button
-            type="button"
-            class="trailing"
-            aria-label={showPassword ? s.hidePassword : s.showPassword}
-            title={showPassword ? s.hidePassword : s.showPassword}
-            aria-pressed={showPassword}
-            onclick={() => (showPassword = !showPassword)}
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.3"
-              aria-hidden="true"
-            >
-              <path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" />
-              <circle cx="8" cy="8" r="2" />
-              {#if showPassword}
-                <path d="M2.5 13.5l11-11" />
-              {/if}
-            </svg>
-          </button>
-        </label>
-        <p id="password-error" class="field-error">{s.passwordError}</p>
-      </div>
-
-      <div class="field">
-        <label class="box">
-          <span class="icon" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
-              <path d="M8 1 2.5 3v4.3c0 3.4 2.3 6.4 5.5 7.7 3.2-1.3 5.5-4.3 5.5-7.7V3z" />
-            </svg>
-          </span>
-          <input
-            id="otp"
-            name="otp"
-            type="text"
-            class="otp"
-            inputmode="numeric"
-            pattern={'[0-9]{6}'}
-            autocomplete="off"
-            enterkeyhint="done"
-            aria-label={s.otp}
-            placeholder={pending ? s.pending : s.otp}
-            aria-invalid="false"
-            data-error="otp-error"
-            required
-            value={otp}
-            oninput={(e) => {
-              if (!(e instanceof InputEvent && e.isComposing)) keepDigits(e.currentTarget);
-              onEdit(e.currentTarget);
-            }}
-            oncompositionend={(e) => keepDigits(e.currentTarget)}
-            onblur={(e) => syncFieldAria(e.currentTarget)}
-            onkeydown={handleKeydown}
-            oninvalid={(e) => syncFieldAria(e.currentTarget)}
-          />
-          {#if otpLeft !== null}
-            <span
-              class="trailing ring"
-              class:warning={otpLeft <= 5}
-              role="img"
-              aria-label={s.otpTip(otpLeft)}
-              title={s.otpTip(otpLeft)}
-            >
-              <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
-                <circle class="track" cx="9" cy="9" r="7" />
-                <circle
-                  class="arc"
-                  cx="9"
-                  cy="9"
-                  r="7"
-                  pathLength="100"
-                  stroke-dasharray="100"
-                  stroke-dashoffset={100 -
-                    Math.min(100, (otpLeft * 1000 * 100) / OTP_PERIOD_MS)}
-                />
-              </svg>
-            </span>
-          {/if}
-        </label>
-        <p id="otp-error" class="field-error">{s.otpError}</p>
-      </div>
+      {@render field('email', 'email', email, s.emailPlaceholder)}
+      {@render field(
+        'password',
+        showPassword ? 'text' : 'password',
+        password,
+        pending ? s.pending : s.password,
+      )}
+      {@render field('otp', 'text', otp, pending ? s.pending : s.otp)}
 
       {#if errorMessage}
         <p class="form-error" role="alert">
