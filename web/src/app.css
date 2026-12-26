@@ -222,7 +222,6 @@ main.attempted .field .box:has(input:invalid) .icon {
   line-height: 14px;
   text-align: center;
   color: var(--ae-text-secondary);
-  opacity: 0.75;
 }
 
 .notice a {

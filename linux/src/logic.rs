@@ -280,7 +280,7 @@ pub fn theme_message(dark: bool, focus: &str, surfaces: Option<Surfaces>) -> Val
             "--ae-focus-style": "ring",
             "--ae-icon-cell": pick("rgba(0,0,6,0.05)", "rgba(255,255,255,0.06)"),
             "--ae-warning": pick("#905300", "#FFC252"),
-            "--ae-error": pick("#C30000", "#FF938C"),
+            "--ae-error": pick("#C30000", "#FF99A4"),
             "--ae-success": pick("#007C3D", "#78E9AB"),
             "--ae-radius": "9px",
             "--ae-field-height": "36px",

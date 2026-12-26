@@ -41,7 +41,7 @@ for each appearance.
 | --- | --- |
 | `window`, `card`, `field` | The window background, the cards and the login fields |
 | `line`, `frame` | Lines around fields and between rows, and the outline of each card. `frame_width` sets its thickness in logical pixels. |
-| `text`, `secondary` | Main text and quieter details such as the game version |
+| `text`, `secondary` | Main text and quieter details such as the game version and the reCAPTCHA notice |
 | `accent`, `on_accent` | The main button and the text on it |
 | `link` | Links and festival drawings |
 | `ok` | The green status icon when all worlds are up. Maintenance uses red. |
