@@ -7,6 +7,7 @@ struct MainView: View {
     @ObservedObject var feeds: FeedsModel
     @ObservedObject var updates: UpdateModel
     @EnvironmentObject private var themes: ThemeModel
+    @Environment(\.look) private var look
     let hideLauncher: () -> Void
     @State private var banner = 0
 
@@ -41,7 +42,8 @@ struct MainView: View {
         .modifier(GlassBanner())
         .toolbar {
             MainToolbar(
-                feeds: feeds, updates: updates, updateBlocker: UpdateBlocker(controller.phase), themes: themes)
+                feeds: feeds, updates: updates, updateBlocker: UpdateBlocker(controller.phase),
+                motif: themes.current?.art?.motif, look: look)
         }
         .task { await feeds.load() }
         .task {
@@ -78,7 +80,8 @@ private struct MainToolbar: ToolbarContent {
     @ObservedObject var updates: UpdateModel
     let updateBlocker: UpdateBlocker?
     @State private var showWorlds = false
-    @ObservedObject var themes: ThemeModel
+    let motif: String?
+    let look: Look
     @Environment(\.colorScheme) private var colorScheme
 
     /// Only Taiwan works today; the region menu returns when another region does.
@@ -91,16 +94,14 @@ private struct MainToolbar: ToolbarContent {
         if Self.showsRegionMenu { regionMenu }
         if #available(macOS 26, *) {
             ToolbarSpacer(.flexible)
-        } else if let art = themes.current?.art {
+        } else if let motif {
             // macOS 26 runs the banner under the toolbar, where line art would be unreadable.
             ToolbarItem(placement: .principal) {
                 HStack(spacing: 34) {
-                    ForEach(Self.titleMotifs, id: \.turn) { motif in
-                        LineArt(
-                            path: art.motif, size: CGSize(width: 24, height: 24),
-                            color: Look(themes.current, dark: colorScheme == .dark).link)
-                            .frame(height: motif.size)
-                            .rotationEffect(.degrees(motif.turn))
+                    ForEach(Self.titleMotifs, id: \.turn) { spot in
+                        LineArt(path: motif, color: look.link)
+                            .frame(height: spot.size)
+                            .rotationEffect(.degrees(spot.turn))
                             .opacity(0.5)
                     }
                 }
@@ -126,13 +127,10 @@ private struct MainToolbar: ToolbarContent {
                 Image(nsImage: TitleBarGlyph.image(
                     TitleBarGlyph.worldStatus, .fill, size: 16,
                     color: WorldColors.button(
-                        feeds.worldsSummary, dark: Theme.glass || colorScheme == .dark,
-                        ok: Theme.glass ? nil : Look(themes.current, dark: colorScheme == .dark).ok)))
+                        feeds.worldsSummary, dark: colorScheme == .dark, glass: Theme.glass, ok: look.ok)))
             }
             .opacity(feeds.worldsSummary == .unavailable ? 0.45 : 1)
-            .modifier(TitleBarButton())
-            .help(worldsLabel)
-            .accessibilityLabel(worldsLabel)
+            .titleBarButton(worldsLabel)
             .popover(isPresented: $showWorlds, arrowEdge: .bottom) {
                 WorldsPopover(worlds: feeds.worlds, updated: feeds.worldsUpdated)
             }
@@ -150,16 +148,12 @@ private struct MainToolbar: ToolbarContent {
             }
             .menuStyle(.borderlessButton)
             .tint(.primary)
-            .modifier(TitleBarButton(width: 44))
-            .help(t("links.label"))
-            .accessibilityLabel(t("links.title"))
+            .titleBarButton(t("links.title"), help: t("links.label"), width: 44)
         }
         SettingsLink {
             Image(systemName: "gearshape")
         }
-        .modifier(TitleBarButton())
-        .help(t("app.settings"))
-        .accessibilityLabel(t("app.settings"))
+        .titleBarButton(t("app.settings"))
     }
 
     private var regionMenu: some ToolbarContent {
@@ -196,21 +190,6 @@ private struct MainToolbar: ToolbarContent {
     }
 }
 
-/// A borderless icon button sized for the title bar pill.
-private struct TitleBarButton: ViewModifier {
-    var width: CGFloat = 32
-
-    func body(content: Content) -> some View {
-        content
-            .buttonStyle(.borderless)
-            // Not a theme's text colour, which vanishes on the toolbar's dark glass.
-            .foregroundStyle(Color.primary)
-            .font(.system(size: 15))
-            .frame(width: width, height: 28)
-            .contentShape(Rectangle())
-    }
-}
-
 /// Keeps title bar buttons legible over any banner on macOS 26; the opaque macOS 15 bar needs none.
 private struct TitleBarPill: ViewModifier {
     func body(content: Content) -> some View {
@@ -234,36 +213,6 @@ private extension ToolbarContent {
             sharedBackgroundVisibility(.hidden)
         } else {
             self
-        }
-    }
-}
-
-/// The design canvas palette: only maintenance is red; the button is otherwise a plain glyph.
-private enum WorldColors {
-    /// nil keeps the template glyph in the title bar's normal foreground colour.
-    static func button(_ summary: FeedsModel.WorldsSummary, dark: Bool, ok: NSColor?) -> NSColor? {
-        switch summary {
-        case .maintenance: .systemRed
-        case .loading, .unavailable: nil
-        default: ok ?? NSColor(hex: dark ? 0x6CCB5F : 0x1F7A35)
-        }
-    }
-
-    /// Design ok/danger tones, each at least 4.5:1 on the popover's card background.
-    static let ok = Color.dynamic(light: 0x1F7A35, dark: 0x34C759)
-    static let danger = Color.dynamic(light: 0xC42B1C, dark: 0xFF6B6B)
-    /// An opaque card, so the banner behind the popover cannot wash out the status colours.
-    static let card = Color.dynamic(light: 0xF7F7F8, dark: 0x2A2B2F)
-
-    static func dot(_ status: Int) -> Color {
-        status == 0 ? danger : ok
-    }
-
-    static func text(_ status: Int) -> Color {
-        switch status {
-        case 0: danger
-        case 2, 3: ok
-        default: .primary
         }
     }
 }
@@ -299,8 +248,7 @@ private struct WorldsPopover: View {
                             .foregroundStyle(WorldColors.text(world.status))
                         createIcon(canCreate)
                             .frame(width: 22)
-                            .help(canCreate ? t("worlds.creation_open") : t("worlds.creation_closed"))
-                            .accessibilityLabel(canCreate ? t("worlds.creation_open") : t("worlds.creation_closed"))
+                            .controlLabel(canCreate ? t("worlds.creation_open") : t("worlds.creation_closed"))
                     }
                     .frame(minHeight: 34)
                     Divider()
@@ -431,13 +379,12 @@ private struct BannerView: View {
                     }
                     .buttonStyle(.plain)
                     .focused($focus, equals: .pause)
-                    .help(paused ? t("banner.resume") : t("banner.pause"))
-                    .accessibilityLabel(paused ? t("banner.resume") : t("banner.pause"))
+                    .controlLabel(paused ? t("banner.resume") : t("banner.pause"))
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.bannerInk)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
-                .background(Capsule().fill(.black.opacity(0.4)))
+                .background(Capsule().fill(Theme.bannerControl))
                 .padding(.bottom, 12)
             }
         }
@@ -451,15 +398,14 @@ private struct BannerView: View {
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.bannerInk)
                 .frame(width: 34, height: 34)
-                .background(Circle().fill(.black.opacity(0.4)))
+                .background(Circle().fill(Theme.bannerControl))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .focused($focus, equals: control)
-        .help(label)
-        .accessibilityLabel(label)
+        .controlLabel(label)
     }
 }
 
@@ -530,7 +476,7 @@ private struct BannerDots: View {
                     withAnimation { index = i }
                 } label: {
                     Capsule()
-                        .fill(.white.opacity(current ? 1 : 0.5))
+                        .fill(Theme.bannerInk.opacity(current ? 1 : 0.5))
                         .frame(width: current ? 18 : 6, height: 6)
                         .padding(.vertical, 4)
                         .contentShape(Rectangle())
@@ -594,8 +540,8 @@ private struct NewsRow: View {
     private var tagColor: Color {
         switch item.category {
         case "event": look.link
-        case "update": .green
-        case "maint": .orange
+        case "update": Theme.success
+        case "maint": Theme.warning
         default: look.secondary
         }
     }

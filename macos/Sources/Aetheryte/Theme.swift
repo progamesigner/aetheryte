@@ -2,8 +2,13 @@ import AetheryteKit
 import AppKit
 import SwiftUI
 
-/// Design tokens that have no system color; the rest map to NSColor semantic colors.
+/// Shared system colours and the launcher's own surfaces.
 enum Theme {
+    static let success = Color.green
+    static let warning = Color.orange
+    static let error = Color.red
+    static let bannerInk = Color.white
+    static let bannerControl = Color.black.opacity(0.4)
     static let hero = Color.dynamic(light: 0xDDE6F3, dark: 0x2E3A52)
     static let field = NSColor.dynamic(light: 0xFFFFFF, dark: 0x1A1B1E)
     static let fieldBorder = NSColor.dynamic(light: 0xC6C6CC, dark: 0x4A4B52)
@@ -51,46 +56,78 @@ enum Theme {
     }
 }
 
+/// The toolbar sits over glass on macOS 26. The popover always has its own opaque background.
+enum WorldColors {
+    /// nil keeps the template glyph in the title bar's normal foreground colour.
+    static func button(_ summary: FeedsModel.WorldsSummary, dark: Bool, glass: Bool, ok: NSColor?) -> NSColor? {
+        switch summary {
+        case .maintenance: return .systemRed
+        case .loading, .unavailable: return nil
+        case .normal:
+            if !glass, let ok { return ok }
+            return NSColor(hex: glass || dark ? 0x6CCB5F : 0x1F7A35)
+        }
+    }
+
+    /// Design ok/danger tones, each at least 4.5:1 on the popover's card background.
+    static let ok = Color.dynamic(light: 0x1F7A35, dark: 0x34C759)
+    static let danger = Color.dynamic(light: 0xC42B1C, dark: 0xFF6B6B)
+    /// An opaque card, so the banner behind the popover cannot wash out the status colours.
+    static let card = Color.dynamic(light: 0xF7F7F8, dark: 0x2A2B2F)
+
+    static func dot(_ status: Int) -> Color {
+        status == 0 ? danger : ok
+    }
+
+    static func text(_ status: Int) -> Color {
+        switch status {
+        case 0: danger
+        case 2, 3: ok
+        default: .primary
+        }
+    }
+}
+
 /// The current theme's colours for the views; nil keeps the system's own.
 struct Look: Equatable {
-    var accent: Color = .accentColor
+    var tint: Color?
+    var accent: Color { tint ?? .accentColor }
+    var primary: Color = .primary
     var onAccent: Color = .white
     var link: Color = .accentColor
     var secondary: Color = .secondary
     var window: Color?
-    var card: Color?
-    var frame: Color?
+    var card = Color(nsColor: .quaternarySystemFill)
+    var frame = Color(nsColor: .separatorColor)
     var frameWidth: CGFloat = 1
     var ok: NSColor?
 
-    init() {}
+    /// An inactive window loses its accent fill, so its label needs the system foreground.
+    func actionLabel(enabled: Bool, window: ControlActiveState) -> Color {
+        guard enabled else { return secondary }
+        return window == .inactive ? .primary : onAccent
+    }
 
     init(_ theme: LauncherTheme?, dark: Bool) {
         if let colors = theme?.accent(dark: dark) {
-            accent = Color(nsColor: NSColor(css: colors.accent))
-            onAccent = Color(nsColor: NSColor(css: colors.onAccent))
-            link = Color(nsColor: NSColor(css: colors.link))
+            tint = Color(css: colors.accent)
+            onAccent = Color(css: colors.onAccent)
+            link = Color(css: colors.link)
         }
         if let surfaces = theme?.surfaces {
-            window = Color(nsColor: NSColor(css: surfaces.window))
-            card = Color(nsColor: NSColor(css: surfaces.card))
-            frame = Color(nsColor: NSColor(css: surfaces.frame))
+            primary = Color(css: surfaces.text)
+            window = Color(css: surfaces.window)
+            card = Color(css: surfaces.card)
+            frame = Color(css: surfaces.frame)
             frameWidth = surfaces.frameWidth
-            secondary = Color(nsColor: NSColor(css: surfaces.secondary))
+            secondary = Color(css: surfaces.secondary)
             ok = NSColor(css: surfaces.ok)
         }
     }
 }
 
-private struct LookKey: EnvironmentKey {
-    static let defaultValue = Look()
-}
-
 extension EnvironmentValues {
-    var look: Look {
-        get { self[LookKey.self] }
-        set { self[LookKey.self] = newValue }
-    }
+    @Entry var look: Look = Look(nil, dark: false)
 }
 
 /// Colours and typesets a window's content, at once when another theme or language is picked.
@@ -99,11 +136,10 @@ struct Themed: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        let theme = themes.current
-        let look = Look(theme, dark: colorScheme == .dark)
+        let look = Look(themes.current, dark: colorScheme == .dark)
         content
-            .foregroundStyle(theme?.surfaces.map { Color(nsColor: NSColor(css: $0.text)) } ?? .primary)
-            .tint(theme?.accent(dark: colorScheme == .dark) == nil ? nil : look.accent)
+            .foregroundStyle(look.primary)
+            .tint(look.tint)
             .environment(\.look, look)
             // Chinese and Japanese draw many shared characters differently.
             .typesettingLanguage(Locale.Language(identifier: Words.shared.language))
@@ -118,18 +154,61 @@ private struct SecondaryText: ViewModifier {
     func body(content: Content) -> some View { content.foregroundStyle(look.secondary) }
 }
 
+/// Return activates the default action in a sheet or popover.
+struct DefaultButton: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(title, action: action).keyboardShortcut(.defaultAction)
+    }
+}
+
+enum PanelAction { case primary, secondary }
+
 extension View {
     func secondaryText() -> some View { modifier(SecondaryText()) }
+
+    func controlLabel(_ title: String, help: String? = nil) -> some View {
+        self.help(help ?? title).accessibilityLabel(title)
+    }
+
+    func titleBarButton(_ title: String, help: String? = nil, width: CGFloat = 32) -> some View {
+        buttonStyle(.borderless)
+            // The toolbar's dark glass needs the system foreground even on light themes.
+            .foregroundStyle(Color.primary)
+            .font(.system(size: 15))
+            .frame(width: width, height: 28)
+            .contentShape(Rectangle())
+            .controlLabel(title, help: help)
+    }
+
+    func panelButton(_ action: PanelAction) -> some View {
+        Group {
+            if #available(macOS 26, *) {
+                if action == .primary {
+                    buttonStyle(.glassProminent)
+                } else {
+                    buttonStyle(.glass)
+                }
+            } else if action == .primary {
+                buttonStyle(.borderedProminent)
+            } else {
+                buttonStyle(.bordered)
+            }
+        }
+        .controlSize(.extraLarge)
+        .buttonBorderShape(.roundedRectangle(radius: Theme.glass ? 10 : 6))
+    }
 }
 
 /// A theme's line drawing, stroked in one colour and scaled to fit.
 struct LineArt: View {
     let path: String
-    let size: CGSize
     let color: Color
 
     var body: some View {
-        if let image = Self.image(path, box: size, pad: 2, scale: 1, line: 1.3) {
+        if let image = Self.motif(path, size: 24, line: 1.3) {
             Image(nsImage: image)
                 .resizable()
                 .renderingMode(.template)
@@ -139,22 +218,25 @@ struct LineArt: View {
         }
     }
 
-    /// A motif `size` points wide with lines of `line` points, plus room for them around it.
     @MainActor
     static func motif(_ path: String, size: Double, line: Double) -> NSImage? {
-        let key = "\(size) \(line) \(path)"
-        if let image = motifs[key] { return image }
-        let image = image(path, box: CGSize(width: 24, height: 24), pad: 2, scale: size / 24, line: line)
-        motifs[key] = image
-        return image
+        image(path, box: CGSize(width: 24, height: 24), pad: 2, scale: size / 24, line: line)
     }
 
-    /// The core uses a fixed set of sizes, so this stays small.
-    @MainActor private static var motifs: [String: NSImage] = [:]
+    private struct Template: Hashable {
+        let path: String
+        let width, height: CGFloat
+        let pad, scale, line: Double
+    }
 
-    /// AppKit reads SVG path data; as a template image it takes the view's colour.
+    /// Only the bundled catalogue and fixed drawing sizes enter this cache. Tint is applied later.
+    @MainActor private static var templates: [Template: NSImage] = [:]
+
+    @MainActor
     static func image(_ path: String, box: CGSize, pad: Double, scale: Double, line: Double) -> NSImage? {
         let (width, height) = (box.width + 2 * pad, box.height + 2 * pad)
+        let key = Template(path: path, width: width, height: height, pad: pad, scale: scale, line: line)
+        if let image = templates[key] { return image }
         let svg = """
             <svg xmlns="http://www.w3.org/2000/svg" width="\(width * scale)" height="\(height * scale)" \
             viewBox="\(-pad) \(-pad) \(width) \(height)" fill="none" stroke="black" stroke-width="\(line / scale)" \
@@ -162,6 +244,7 @@ struct LineArt: View {
             """
         let image = NSImage(data: Data(svg.utf8))
         image?.isTemplate = true
+        templates[key] = image
         return image
     }
 }
@@ -195,6 +278,10 @@ extension NSColor {
 }
 
 extension Color {
+    init(css: String) {
+        self.init(nsColor: NSColor(css: css))
+    }
+
     static func dynamic(light: UInt32, dark: UInt32) -> Color {
         Color(nsColor: .dynamic(light: light, dark: dark))
     }

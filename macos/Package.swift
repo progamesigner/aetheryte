@@ -16,6 +16,6 @@ let package = Package(
             linkerSettings: [.unsafeFlags(["-L", ffiLibDir])]
         ),
         .executableTarget(name: "Aetheryte", dependencies: ["AetheryteKit"]),
-        .testTarget(name: "AetheryteKitTests", dependencies: ["AetheryteKit"]),
+        .testTarget(name: "AetheryteKitTests", dependencies: ["AetheryteKit", "Aetheryte"]),
     ]
 )

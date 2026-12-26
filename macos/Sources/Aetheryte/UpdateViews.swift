@@ -24,8 +24,7 @@ struct UpdatePill: View {
         if updates.stage != .none {
             Button { updates.presented.toggle() } label: { label }
                 .buttonStyle(.plain)
-                .help(accessibility)
-                .accessibilityLabel(accessibility)
+                .controlLabel(accessibility)
                 .popover(isPresented: $updates.presented, arrowEdge: .bottom) {
                     UpdatePopover(updates: updates, blocker: blocker) { updates.presented = false }
                 }
@@ -259,21 +258,18 @@ private struct UpdatePopover: View {
         case .available(let info):
             Button(t("common.later")) { updates.later(); close() }
             if updates.mode == .install {
-                Button(t("update.install")) { Task { await updates.download() } }
-                    .keyboardShortcut(.defaultAction)
+                DefaultButton(title: t("update.install")) { Task { await updates.download() } }
             } else {
-                Button(t("update.goto")) { open(info.notesUrl); close() }
-                    .keyboardShortcut(.defaultAction)
+                DefaultButton(title: t("update.goto")) { open(info.notesUrl); close() }
             }
         case .downloading:
-            Button(t("update.background")) { close() }.keyboardShortcut(.defaultAction)
+            DefaultButton(title: t("update.background")) { close() }
         case .ready:
             Button(t("common.later")) { updates.later(); close() }
-            Button(t("update.restart_now")) {
+            DefaultButton(title: t("update.restart_now")) {
                 updates.restart()
                 NSApp.terminate(nil)
             }
-            .keyboardShortcut(.defaultAction)
             .disabled(blocker != nil)
         case .none:
             EmptyView()

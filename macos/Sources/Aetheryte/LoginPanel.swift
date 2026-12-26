@@ -51,8 +51,8 @@ struct LoginPanel: View {
         }
         .background(
             RoundedRectangle(cornerRadius: Theme.cardRadius)
-                .fill(look.card ?? Color(nsColor: .quaternarySystemFill))
-                .strokeBorder(look.frame ?? Color(nsColor: .separatorColor), lineWidth: look.frameWidth))
+                .fill(look.card)
+                .strokeBorder(look.frame, lineWidth: look.frameWidth))
     }
 
     /// What VoiceOver hears when the panel changes state; progress values stay on the bar itself.
@@ -133,9 +133,8 @@ struct LoginPanel: View {
             }
             .menuIndicator(.hidden)
             .fixedSize()
-            .help(t("login.more"))
-            .accessibilityLabel(t("login.more"))
-            .modifier(PanelButton(prominent: false))
+            .controlLabel(t("login.more"))
+            .panelButton(.secondary)
         }
     }
 
@@ -149,17 +148,11 @@ struct LoginPanel: View {
                 Text(label(action)).fontWeight(.semibold)
             }
             .frame(maxWidth: .infinity)
-            .foregroundStyle(labelColor)
+            .foregroundStyle(look.actionLabel(enabled: controller.primaryEnabled, window: windowState))
         }
         .disabled(!controller.primaryEnabled)
         .keyboardShortcut(action == .launch ? .defaultAction : nil)
-        .modifier(PanelButton(prominent: true))
-    }
-
-    /// macOS drops the accent fill in a background window, where white text would vanish.
-    private var labelColor: Color {
-        guard controller.primaryEnabled else { return look.secondary }
-        return windowState == .inactive ? .primary : look.onAccent
+        .panelButton(.primary)
     }
 
     private func label(_ action: LaunchController.PrimaryAction) -> String {
@@ -168,8 +161,7 @@ struct LoginPanel: View {
         case .checking: t("update.checking")
         case .install(let resume): resume ? t("patch.install_resume") : t("patch.install")
         case .pausePatch: t("patch.pause")
-        case .launch: t("login.start")
-        case .loggingIn: t("login.start")  // disabled; the version line says what is happening
+        case .launch, .loggingIn: t("login.start")
         case .hideLauncher: t("running.hide")
         case .syncing: t("sync.running_short")
         case .retry: t("common.retry")
@@ -214,30 +206,6 @@ struct LoginPanel: View {
             folder.deleteLastPathComponent()
         }
         NSWorkspace.shared.open(folder)
-    }
-}
-
-/// `.borderedProminent` on macOS 15, Liquid Glass on macOS 26; one rounded shape for every role.
-private struct PanelButton: ViewModifier {
-    let prominent: Bool
-
-    func body(content: Content) -> some View {
-        shaped(content).buttonBorderShape(.roundedRectangle(radius: Theme.glass ? 10 : 6))
-    }
-
-    @ViewBuilder
-    private func shaped(_ content: Content) -> some View {
-        if #available(macOS 26, *) {
-            if prominent {
-                content.buttonStyle(.glassProminent).controlSize(.extraLarge)
-            } else {
-                content.buttonStyle(.glass).controlSize(.extraLarge)
-            }
-        } else if prominent {
-            content.buttonStyle(.borderedProminent).controlSize(.extraLarge)
-        } else {
-            content.buttonStyle(.bordered).controlSize(.extraLarge)
-        }
     }
 }
 
@@ -341,7 +309,7 @@ private struct PhaseView: View {
         case .gameRunning(let pid):
             RunningView(pid: pid, startedAt: controller.gameStartedAt, email: controller.accountEmail, syncs: controller.syncSpec != nil)
         case .failed(let message):
-            CenteredMessage(icon: "exclamationmark.triangle.fill", color: .orange, text: message.shown)
+            CenteredMessage(icon: "exclamationmark.triangle.fill", color: Theme.warning, text: message.shown)
         case .conflict:
             EmptyView()
         }
@@ -372,7 +340,7 @@ private struct LoginStatus: View {
         // Progress goes on the version line and failures on the page; only this notice stays here.
         if controller.loginStage == nil, controller.recaptchaLoaded == false {
             Label(t("login.verify_missing"), systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
+                .foregroundStyle(Theme.warning)
                 .font(.caption)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -442,9 +410,9 @@ private struct RunningView: View {
         VStack(spacing: 4) {
             Image(systemName: "gamecontroller.fill")
                 .font(.system(size: 22))
-                .foregroundStyle(.green)
+                .foregroundStyle(Theme.success)
                 .frame(width: 56, height: 56)
-                .background(Circle().fill(Color.green.opacity(0.16)))
+                .background(Circle().fill(Theme.success.opacity(0.16)))
                 .padding(.bottom, 8)
             Text(pid == nil ? t("login.starting") : t("running.title")).font(.system(size: 13, weight: .semibold))
             TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -532,11 +500,10 @@ private struct ConflictView: View {
                     }
                 }
             }
-            Button(t("common.apply")) { apply(choices) }
-                .keyboardShortcut(.defaultAction)
+            DefaultButton(title: t("common.apply")) { apply(choices) }
                 .disabled(files.contains { choices[$0.path] == nil })
                 .frame(maxWidth: .infinity)
-                .modifier(PanelButton(prominent: true))
+                .panelButton(.primary)
         }
         .frame(maxHeight: .infinity)
     }

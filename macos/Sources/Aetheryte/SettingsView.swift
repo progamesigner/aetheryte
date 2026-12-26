@@ -59,7 +59,6 @@ private struct GeneralSettings: View {
             section(t("theme.group_game"), .game, columns: 4)
             section(t("theme.group_festival"), .festival, columns: 5, note: t("theme.festival_note"))
         }
-        .formStyle(.grouped)
         .modifier(ThemedForm())
         .modifier(FittedTab())
     }
@@ -92,13 +91,11 @@ private struct ThemeCard: View {
         Button(action: pick) {
             VStack(spacing: 6) {
                 if let art = theme.art, let accent = theme.accent(dark: colorScheme == .dark) {
-                    LineArt(
-                        path: art.motif, size: CGSize(width: 24, height: 24),
-                        color: Color(nsColor: NSColor(css: accent.link)))
+                    LineArt(path: art.motif, color: Color(css: accent.link))
                         .frame(height: 34)
                 } else {
                     HStack(spacing: 0) {
-                        ForEach(theme.swatch, id: \.self) { Color(nsColor: NSColor(css: $0)) }
+                        ForEach(theme.swatch, id: \.self) { Color(css: $0) }
                     }
                     .frame(height: 34)
                     .clipShape(RoundedRectangle(cornerRadius: 5))
@@ -129,7 +126,9 @@ private struct ThemedForm: ViewModifier {
     @Environment(\.look) private var look
 
     func body(content: Content) -> some View {
-        content.scrollContentBackground(look.window == nil ? .automatic : .hidden)
+        content
+            .formStyle(.grouped)
+            .scrollContentBackground(look.window == nil ? .automatic : .hidden)
     }
 }
 
@@ -205,11 +204,10 @@ private struct AccountSettings: View {
             }
             if let failure = accounts.failure {
                 Section {
-                    Label(failure.shown, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                    Label(failure.shown, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.error)
                 }
             }
         }
-        .formStyle(.grouped)
         .modifier(ThemedForm())
         .modifier(FittedTab())
         .sheet(item: $editing) { task in
@@ -307,11 +305,10 @@ private struct AccountSheet<Fields: View>: View {
                 Spacer()
                 Button(t("common.cancel"), role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button(confirm) {
+                DefaultButton(title: confirm) {
                     onConfirm()
                     if !staysOpen { dismiss() }
                 }
-                .keyboardShortcut(.defaultAction)
                 .disabled(!ready)
             }
         }
@@ -450,7 +447,7 @@ private struct TotpKeyField: View {
             }
         } else if !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Text(t("totp.key_bad"))
-                .font(.caption).foregroundStyle(.red)
+                .font(.caption).foregroundStyle(Theme.error)
         }
     }
 }
@@ -500,30 +497,28 @@ private struct GameSettings: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(t("userdir.title"))
-                        InfoButton(text: t("userdir.about"))
-                    }
+                    InfoLabel(title: t("userdir.title"), text: t("userdir.about"))
                 }
                 LabeledContent {
                     // Disabled on its own, so the ⓘ in the label still explains the link.
                     Menu(controller.profile ?? t("common.default")) {
+                        let profiles = controller.profiles()
                         Picker(t("profile.title"), selection: profileSelection) {
                             Text(t("common.default")).tag("")
-                            ForEach(controller.profiles(), id: \.self) { Text($0).tag($0) }
+                            ForEach(profiles, id: \.self) { Text($0).tag($0) }
                         }
                         .pickerStyle(.inline)
                         .labelsHidden()
                         Divider()
                         Button(t("profile.new_more")) { naming = .new }
-                        if !controller.profiles().isEmpty {
+                        if !profiles.isEmpty {
                             Menu(t("common.rename")) {
-                                ForEach(controller.profiles(), id: \.self) { name in
+                                ForEach(profiles, id: \.self) { name in
                                     Button("\(name)…") { naming = .rename(name) }
                                 }
                             }
                             Menu(t("common.delete")) {
-                                ForEach(controller.profiles(), id: \.self) { name in
+                                ForEach(profiles, id: \.self) { name in
                                     Button("\(name)…") { deleting = name }
                                 }
                             }
@@ -534,10 +529,7 @@ private struct GameSettings: View {
                     .accessibilityValue(controller.profile ?? t("common.default"))
                     .disabled(controller.linkProfile != nil)
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(t("profile.title"))
-                        InfoButton(text: profileInfo)
-                    }
+                    InfoLabel(title: t("profile.title"), text: profileInfo)
                 }
             } header: {
                 Text(t("game.title"))
@@ -550,10 +542,7 @@ private struct GameSettings: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(t("sync.folder"))
-                        InfoButton(text: t("syncset.about"))
-                    }
+                    InfoLabel(title: t("sync.folder"), text: t("syncset.about"))
                 }
             } header: {
                 Text(t("syncset.title"))
@@ -561,7 +550,6 @@ private struct GameSettings: View {
                 Footnote(text: syncFooter)
             }
         }
-        .formStyle(.grouped)
         .modifier(ThemedForm())
         .disabled(!controller.canChangeSettings)
         .fixedSize(horizontal: false, vertical: true)
@@ -648,19 +636,13 @@ private struct ProfileNameSheet: View {
             }
             Text(problem?.shown ?? t("profile.name_rule"))
                 .font(.caption)
-                .foregroundStyle(problem == nil ? look.secondary : .red)
-            if let note {
-                Text(note)
-                    .font(.caption)
-                    .secondaryText()
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+                .foregroundStyle(problem == nil ? look.secondary : Theme.error)
+            if let note { Footnote(text: note) }
             HStack {
                 Spacer()
                 Button(t("common.cancel"), role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button(action, action: submit)
-                    .keyboardShortcut(.defaultAction)
+                DefaultButton(title: action, action: submit)
                     .disabled(name.isEmpty)
             }
         }
@@ -684,16 +666,12 @@ private struct RuntimeSettings: View {
                     Text("x86_64（Rosetta）").tag(MacArch.x86_64Rosetta)
                     Text(t("runtime.experimental")).tag(MacArch.arm64Fex)
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(t("runtime.wine_version"))
-                        InfoButton(text: t("runtime.change_about"))
-                    }
+                    InfoLabel(title: t("runtime.wine_version"), text: t("runtime.change_about"))
                 }
             } header: {
                 Text(t("runtime.title"))
             }
         }
-        .formStyle(.grouped)
         .modifier(ThemedForm())
         .disabled(!controller.canChangeSettings)
         .fixedSize(horizontal: false, vertical: true)
@@ -747,7 +725,6 @@ private struct AboutSettings: View {
                 }
             }
         }
-        .formStyle(.grouped)
         .modifier(ThemedForm())
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -762,23 +739,26 @@ private struct Footnote: View {
 }
 
 /// An ⓘ that shows a longer explanation in a popover, so the form keeps one line per row.
-private struct InfoButton: View {
+private struct InfoLabel: View {
+    let title: String
     let text: String
     @State private var shown = false
 
     var body: some View {
-        Button { shown.toggle() } label: {
-            Image(systemName: "info.circle").secondaryText()
-        }
-        .buttonStyle(.borderless)
-        .help(text)
-        .accessibilityLabel(t("common.help"))
-        .popover(isPresented: $shown, arrowEdge: .bottom) {
-            Text(text)
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(width: 280, alignment: .leading)
-                .padding(12)
+        HStack(spacing: 4) {
+            Text(title)
+            Button { shown.toggle() } label: {
+                Image(systemName: "info.circle").secondaryText()
+            }
+            .buttonStyle(.borderless)
+            .controlLabel(t("common.help"), help: text)
+            .popover(isPresented: $shown, arrowEdge: .bottom) {
+                Text(text)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: 280, alignment: .leading)
+                    .padding(12)
+            }
         }
     }
 }
