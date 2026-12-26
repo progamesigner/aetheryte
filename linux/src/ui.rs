@@ -25,6 +25,7 @@ const CSS: &str = "
 .login-card { padding: 16px; }
 .news-row { min-height: 42px; padding: 0 14px; }
 .news-tag { font-weight: 700; font-size: 0.87em; }
+.news-tag.dim-label { opacity: 1; }
 .numeric { font-feature-settings: \"tnum\"; }
 .elapsed { font-size: 26px; font-weight: 800; font-feature-settings: \"tnum\"; }
 .running-badge { min-width: 56px; min-height: 56px; border-radius: 28px; margin-bottom: 8px;
