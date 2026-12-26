@@ -51,6 +51,7 @@ public sealed partial class MainWindow
         else if (WorldButton.Visibility == Visibility.Visible) ShowWorlds(null);
         if (_renderedConflicts is { } files) ShowConflict(files);
         SendLocale();
+        RenderUpdate();
         Render();
     }
 

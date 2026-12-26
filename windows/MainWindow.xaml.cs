@@ -219,8 +219,13 @@ public sealed partial class MainWindow : Window
     {
         var c = _controller;
         var phase = c.Phase;
-        if (phase != _renderedPhase) PhaseChanged(_renderedPhase, phase);
-        RenderUpdate();
+        if (phase != _renderedPhase)
+        {
+            PhaseChanged(_renderedPhase, phase);
+            // Only the restart action depends on the launch phase, never on patch progress.
+            if (_updates.Stage == UpdateStage.Ready) RenderUpdate();
+        }
+        if (c.SettingsOpen && AboutPage.Visibility == Visibility.Visible) RenderAboutUpdate();
         AccountButton.IsEnabled = c.CanChangeSettings;
 
         ShowSettings(c.SettingsOpen);
@@ -426,6 +431,7 @@ public sealed partial class MainWindow : Window
     }
 
     private string _actionLabel = "";
+    private bool? _primaryAction;
 
     private void SetAction(string label, MainAction action)
     {
@@ -433,11 +439,10 @@ public sealed partial class MainWindow : Window
         _actionLabel = label;
         RenderLaunchButton();
         var primary = action is MainAction.Launch or MainAction.Install || _controller.Phase == LaunchPhase.LoggingIn;
-        var style = (Style)Application.Current.Resources[primary ? "AccentButtonStyle" : "DefaultButtonStyle"];
-        if (LaunchButton.Style != style)
+        if (_primaryAction != primary)
         {
-            LaunchButton.Style = style;
-            MoreButton.Style = style;
+            LaunchButton.Style = MoreButton.Style = ActionStyle(primary);
+            _primaryAction = primary;
         }
         UpdateActionEnabled();
     }
@@ -843,14 +848,14 @@ public sealed partial class MainWindow : Window
         name.SelectAll();
         var error = new TextBlock
         {
-            Foreground = (Brush)Application.Current.Resources["SystemFillColorCriticalBrush"],
+            Style = WindowStyle("DangerTextStyle"),
             TextWrapping = TextWrapping.Wrap,
             Visibility = Visibility.Collapsed,
         };
         var hint = new TextBlock
         {
             Text = Words.T("profile.name_rule"),
-            Style = (Style)RootGrid.Resources["SettingsDescriptionStyle"],
+            Style = WindowStyle("SettingsDescriptionStyle"),
         };
         if (old is not null)
         {

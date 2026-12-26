@@ -7,6 +7,12 @@ internal sealed record UpdateStatusText(string Line, string? Detail, string Acti
 
 internal static class UpdateStatus
 {
+    public static (string Style, bool Collapsed) Pill(UpdateStage stage, bool later, bool open)
+    {
+        if (later && !open && stage != UpdateStage.Downloading) return ("UpdatePillCollapsedStyle", true);
+        return (stage == UpdateStage.Ready ? "UpdatePillReadyStyle" : "UpdatePillStyle", false);
+    }
+
     public static UpdateStatusText Describe(UpdateModel u, DateTimeOffset now, TimeZoneInfo zone)
     {
         string When(DateTimeOffset at) => TimeLabel(at, now, zone);

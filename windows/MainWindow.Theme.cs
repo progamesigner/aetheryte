@@ -13,6 +13,26 @@ namespace Aetheryte.Windows;
 /// <summary>Themes: the cards on the 一般 page, and the colours and drawings they change.</summary>
 public sealed partial class MainWindow
 {
+    private Style WindowStyle(string key) => (Style)RootGrid.Resources[key];
+
+    private static Style ActionStyle(bool primary) =>
+        (Style)Application.Current.Resources[primary ? "AccentButtonStyle" : "DefaultButtonStyle"];
+
+    private static readonly GridLength RemainingWidth = new(1, GridUnitType.Star);
+
+    private static Grid ContentRow(params ReadOnlySpan<(GridLength Width, FrameworkElement Child)> cells)
+    {
+        var row = new Grid();
+        for (var i = 0; i < cells.Length; i++)
+        {
+            var (width, child) = cells[i];
+            Grid.SetColumn(child, i);
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
+            row.Children.Add(child);
+        }
+        return row;
+    }
+
     private const string ThemeKey = "theme";
     private static readonly (string Group, string Title, string? Note, int Columns)[] ThemeGroups =
     [
@@ -185,7 +205,7 @@ public sealed partial class MainWindow
         {
             ThemeList.Children.Add(new TextBlock
             {
-                Style = (Style)RootGrid.Resources["SettingsGroupHeaderStyle"],
+                Style = WindowStyle("SettingsGroupHeaderStyle"),
                 Text = Words.T(title),
             });
             if (note is not null)
@@ -193,7 +213,7 @@ public sealed partial class MainWindow
                 ThemeList.Children.Add(new TextBlock
                 {
                     Margin = new Thickness(0, -4, 0, 8),
-                    Style = (Style)RootGrid.Resources["SettingsDescriptionStyle"],
+                    Style = WindowStyle("SettingsDescriptionStyle"),
                     Text = Words.T(note),
                 });
             }
@@ -239,14 +259,14 @@ public sealed partial class MainWindow
         {
             body.Children.Add(new TextBlock
             {
-                Style = (Style)RootGrid.Resources["SettingsDescriptionStyle"],
+                Style = WindowStyle("SettingsDescriptionStyle"),
                 Text = Words.T(theme.Description),
                 TextAlignment = TextAlignment.Center,
             });
         }
         var card = new RadioButton
         {
-            Style = (Style)RootGrid.Resources["ThemeCardStyle"],
+            Style = WindowStyle("ThemeCardStyle"),
             GroupName = "Theme",
             Content = body,
             IsChecked = theme == _theme,
@@ -272,7 +292,7 @@ public sealed partial class MainWindow
     {
         var path = (Path)XamlReader.Load(
             $"<Path xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" Data=\"{data}\" />");
-        path.Style = (Style)RootGrid.Resources["LineArtStyle"];
+        path.Style = WindowStyle("LineArtStyle");
         path.Width = width;
         path.Height = height;
         return path;

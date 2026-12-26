@@ -58,12 +58,12 @@ public sealed partial class MainWindow
             {
                 Text = $"{account.Email} · {Words.T(account.SavedPassword ? "account.password_saved" : "account.password_unsaved")}"
                     + (account.SavedTotp ? Words.T("totp.stored_note") : ""),
-                Style = (Style)RootGrid.Resources["SettingsDescriptionStyle"],
+                Style = WindowStyle("SettingsDescriptionStyle"),
             });
             var id = account.Id;
             var parts = new MenuFlyout
             {
-                MenuFlyoutPresenterStyle = (Style)RootGrid.Resources["MenuPresenterStyle"],
+                MenuFlyoutPresenterStyle = WindowStyle("MenuPresenterStyle"),
                 Placement = FlyoutPlacementMode.BottomEdgeAlignedRight,
             };
             AddPart("account.edit", RenameAccountAsync);
@@ -84,15 +84,8 @@ public sealed partial class MainWindow
             buttons.Children.Add(edit);
             buttons.Children.Add(remove);
             var picture = new PersonPicture { Width = 32, Height = 32, Initials = account.Label.Length > 0 ? char.ToUpperInvariant(account.Label[0]).ToString() : "" };
-            var card = new Grid { Style = (Style)RootGrid.Resources["SettingsCardStyle"], ColumnSpacing = 16 };
-            card.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            card.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            card.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            Grid.SetColumn(text, 1);
-            Grid.SetColumn(buttons, 2);
-            card.Children.Add(picture);
-            card.Children.Add(text);
-            card.Children.Add(buttons);
+            var card = ContentRow((GridLength.Auto, picture), (RemainingWidth, text), (GridLength.Auto, buttons));
+            card.Style = WindowStyle("SettingsCardStyle");
             AccountsList.Children.Add(card);
         }
     }

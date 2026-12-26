@@ -56,4 +56,22 @@ public class LauncherThemeTests
         Assert.Equal("#1A1A1A", theme.Brushes(dark: true)["TextOnAccentFillColorPrimaryBrush"]);
         Assert.DoesNotContain("TextFillColorPrimaryBrush", theme.Brushes(dark: true).Keys);
     }
+
+    [Fact]
+    public void EveryButtonStateUsesTheThemesFillLabelAndLinkTogether()
+    {
+        foreach (var theme in All)
+        foreach (var dark in new[] { false, true })
+        {
+            var brushes = theme.Brushes(dark);
+            var accent = theme.Accent(dark);
+            foreach (var state in new[] { "Default", "Secondary", "Tertiary" })
+                Assert.Equal(accent?.Accent, brushes.GetValueOrDefault($"AccentFillColor{state}Brush"));
+            foreach (var state in new[] { "Primary", "Secondary", "Tertiary" })
+                Assert.Equal(accent?.Link, brushes.GetValueOrDefault($"AccentTextFillColor{state}Brush"));
+            foreach (var state in new[] { "Primary", "Secondary" })
+                Assert.Equal(accent?.OnAccent, brushes.GetValueOrDefault($"TextOnAccentFillColor{state}Brush"));
+            Assert.DoesNotContain(brushes.Keys, key => key.Contains("Disabled"));
+        }
+    }
 }

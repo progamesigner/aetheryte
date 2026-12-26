@@ -56,9 +56,8 @@ public sealed partial class MainWindow
             return;
         }
         UpdateButton.Visibility = Visibility.Visible;
-        var collapsed = u.Collapsed && u.Stage != UpdateStage.Downloading && !UpdateFlyout.IsOpen;
-        UpdateButton.Style = (Style)RootGrid.Resources[
-            collapsed ? "UpdatePillCollapsedStyle" : u.Stage == UpdateStage.Ready ? "UpdatePillReadyStyle" : "UpdatePillStyle"];
+        var (style, collapsed) = UpdateStatus.Pill(u.Stage, u.Collapsed, UpdateFlyout.IsOpen);
+        UpdateButton.Style = WindowStyle(style);
         var downloading = u.Stage == UpdateStage.Downloading;
         var percent = (int)Math.Round(u.Fraction * 100);
         UpdateText.Text = u.Stage switch
@@ -164,7 +163,7 @@ public sealed partial class MainWindow
         AboutUpdateDetail.Visibility = status.Detail is null ? Visibility.Collapsed : Visibility.Visible;
         AboutUpdateAction.Text = status.Action;
         AboutUpdateButton.IsEnabled = status.ActionEnabled;
-        AboutUpdateButton.Style = status.OpensUpdate ? (Style)Application.Current.Resources["AccentButtonStyle"] : null;
+        AboutUpdateButton.Style = ActionStyle(status.OpensUpdate);
         AboutUpdateRing.IsActive = _updates.Checking;
         AboutUpdateRing.Visibility = _updates.Checking ? Visibility.Visible : Visibility.Collapsed;
         AboutUpdateIcon.Glyph = _updates.Checking ? UpdateGlyphSync

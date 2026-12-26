@@ -51,14 +51,34 @@
             <Style x:Key="DangerTextStyle" TargetType="TextBlock">
                 <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCriticalBrush}" />
             </Style>
-            <Style x:Key="BannerNavButtonStyle" BasedOn="{StaticResource DefaultButtonStyle}" TargetType="Button">
+            <Style x:Key="QuietButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Padding" Value="0" />
+            </Style>
+            <Style x:Key="TitleBarButtonStyle" TargetType="Button" BasedOn="{StaticResource QuietButtonStyle}">
+                <Setter Property="Height" Value="32" />
+                <Setter Property="MinWidth" Value="40" />
+                <Setter Property="Padding" Value="8,0" />
+            </Style>
+            <Style x:Key="QuietMenuStyle" TargetType="DropDownButton" BasedOn="{StaticResource DefaultDropDownButtonStyle}">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+            </Style>
+            <SolidColorBrush x:Key="BannerScrimBrush" Color="#80000000" />
+            <Style x:Key="BannerNavButtonStyle" BasedOn="{StaticResource QuietButtonStyle}" TargetType="Button">
                 <Setter Property="Width" Value="32" />
                 <Setter Property="Height" Value="32" />
-                <Setter Property="Padding" Value="0" />
                 <Setter Property="VerticalAlignment" Value="Center" />
                 <Setter Property="CornerRadius" Value="16" />
-                <Setter Property="Background" Value="#80000000" />
-                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Background" Value="{StaticResource BannerScrimBrush}" />
+            </Style>
+            <Style x:Key="BannerImageButtonStyle" TargetType="Button" BasedOn="{StaticResource QuietButtonStyle}">
+                <Setter Property="CornerRadius" Value="0" />
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="VerticalAlignment" Value="Stretch" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="VerticalContentAlignment" Value="Stretch" />
             </Style>
             <Style x:Key="WorldIconStyle" TargetType="Path" />
             <Style x:Key="WorldIconNormalStyle" BasedOn="{StaticResource WorldIconStyle}" TargetType="Path">
@@ -109,12 +129,7 @@
                 <Setter Property="Height" Value="32" />
                 <Setter Property="Padding" Value="10,0,12,0" />
             </Style>
-            <Style x:Key="UpdatePillCollapsedStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
-                <Setter Property="Height" Value="32" />
-                <Setter Property="MinWidth" Value="40" />
-                <Setter Property="Padding" Value="8,0" />
-                <Setter Property="Background" Value="Transparent" />
-                <Setter Property="BorderThickness" Value="0" />
+            <Style x:Key="UpdatePillCollapsedStyle" TargetType="Button" BasedOn="{StaticResource TitleBarButtonStyle}">
                 <Setter Property="Foreground" Value="{ThemeResource AccentTextFillColorPrimaryBrush}" />
             </Style>
             <Style x:Key="SettingsGroupHeaderStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
@@ -191,8 +206,7 @@
                     Padding="10,0"
                     HorizontalAlignment="Left"
                     l:Say.Name="region.title"
-                    Background="Transparent"
-                    BorderThickness="0"
+                    Style="{StaticResource QuietMenuStyle}"
                     l:Say.Tip="region.title">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon FontSize="14" Glyph="&#xE774;" />
@@ -303,12 +317,8 @@
                     </Button>
                     <Button
                         x:Name="WorldButton"
-                        Height="32"
-                        MinWidth="40"
-                        Padding="8,0"
                         l:Say.Name="worlds.title"
-                        Background="Transparent"
-                        BorderThickness="0"
+                        Style="{StaticResource TitleBarButtonStyle}"
                         l:Say.Tip="worlds.title"
                         Visibility="Collapsed">
                         <!-- The quest-ring glyph (24 × 24): red while any world is in maintenance, else green. -->
@@ -352,8 +362,7 @@
                         Height="32"
                         Padding="8,0,6,0"
                         l:Say.Name="links.title"
-                        Background="Transparent"
-                        BorderThickness="0"
+                        Style="{StaticResource QuietMenuStyle}"
                         l:Say.Tip="links.label"
                         Visibility="Collapsed">
                         <!-- The crystal outline (24 × 24, 1.5 stroke) in the normal foreground colour. -->
@@ -387,12 +396,8 @@
                         </DropDownButton.Flyout>
                     </DropDownButton>
                     <Button
-                        Height="32"
-                        MinWidth="40"
-                        Padding="8,0"
                         l:Say.Name="app.settings"
-                        Background="Transparent"
-                        BorderThickness="0"
+                        Style="{StaticResource TitleBarButtonStyle}"
                         Click="SettingsButton_Click"
                         l:Say.Tip="app.settings">
                         <FontIcon FontSize="16" Glyph="&#xE713;" />
@@ -446,7 +451,7 @@
                         Padding="8,2"
                         HorizontalAlignment="Center"
                         VerticalAlignment="Bottom"
-                        Background="#80000000"
+                        Background="{StaticResource BannerScrimBrush}"
                         CornerRadius="14">
                         <StackPanel Orientation="Horizontal" Spacing="2">
                             <PipsPager
@@ -457,10 +462,8 @@
                                 x:Name="BannerPause"
                                 Width="28"
                                 Height="24"
-                                Padding="0"
                                 VerticalAlignment="Center"
-                                Background="Transparent"
-                                BorderThickness="0"
+                                Style="{StaticResource QuietButtonStyle}"
                                 Click="BannerPause_Click">
                                 <FontIcon x:Name="BannerPauseGlyph" FontSize="12" Glyph="&#xE769;" />
                             </Button>
@@ -518,8 +521,7 @@
                         Padding="6"
                         HorizontalAlignment="Stretch"
                         HorizontalContentAlignment="Stretch"
-                        Background="Transparent"
-                        BorderThickness="0">
+                        Style="{StaticResource QuietMenuStyle}">
                         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
                             <PersonPicture x:Name="AccountPicture" Width="34" Height="34" />
                             <StackPanel Grid.Column="1" VerticalAlignment="Center">
@@ -832,10 +834,8 @@
                                         x:Name="SyncInfo"
                                         Width="24"
                                         Height="24"
-                                        Padding="0"
                                         l:Say.Name="common.help"
-                                        Background="Transparent"
-                                        BorderThickness="0">
+                                        Style="{StaticResource QuietButtonStyle}">
                                         <FontIcon FontSize="12" Glyph="&#xE946;" />
                                     </Button>
                                 </StackPanel>

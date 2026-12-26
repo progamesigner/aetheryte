@@ -65,14 +65,7 @@ public sealed partial class MainWindow
             // A button, so keyboard and Narrator users can open the banner too.
             var button = new Button
             {
-                Padding = new Thickness(0),
-                BorderThickness = new Thickness(0),
-                CornerRadius = new CornerRadius(0),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                VerticalAlignment = VerticalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                VerticalContentAlignment = VerticalAlignment.Stretch,
-                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                Style = WindowStyle("BannerImageButtonStyle"),
                 Content = new Image { Source = new BitmapImage(banner.Image), Stretch = Stretch.UniformToFill },
             };
             var link = banner.Link;
@@ -185,18 +178,13 @@ public sealed partial class MainWindow
         var tagWidth = NewsTagWidth();
         foreach (var item in _news.Where(n => _newsCategory == "all" || n.Category == _newsCategory).Take(fits))
         {
-            var row = new Grid { ColumnSpacing = 12 };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(tagWidth) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
             var tag = new TextBlock
             {
                 Text = NewsTag(item.Category),
                 FontSize = 12,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center,
-                Style = TextStyle(item.Category switch
+                Style = WindowStyle(item.Category switch
                 {
                     "event" => "AccentTextStyle",
                     "update" => "SuccessTextStyle",
@@ -215,15 +203,11 @@ public sealed partial class MainWindow
                 Text = ShortDate(item.Date),
                 FontSize = 12,
                 VerticalAlignment = VerticalAlignment.Center,
-                Style = TextStyle("SecondaryTextStyle"),
+                Style = WindowStyle("SecondaryTextStyle"),
             };
-            Grid.SetColumn(title, 1);
-            Grid.SetColumn(date, 2);
-            row.Children.Add(tag);
-            row.Children.Add(title);
-            row.Children.Add(date);
-
-            var button = new Button { Style = (Style)RootGrid.Resources["NewsRowStyle"], Content = row };
+            var row = ContentRow((new GridLength(tagWidth), tag), (RemainingWidth, title), (GridLength.Auto, date));
+            row.ColumnSpacing = 12;
+            var button = new Button { Style = WindowStyle("NewsRowStyle"), Content = row };
             ToolTipService.SetToolTip(button, item.Title);
             AutomationProperties.SetName(button, $"{tag.Text}, {item.Title}, {item.Date}");
             var link = item.Link;
@@ -233,7 +217,7 @@ public sealed partial class MainWindow
         FillNewsArea();
         if (NewsList.Children.Count == 0 && _news.Count > 0)
         {
-            NewsList.Children.Add(new TextBlock { Text = Words.T("news.empty"), Margin = new Thickness(12, 8, 12, 8), Style = TextStyle("SecondaryTextStyle") });
+            NewsList.Children.Add(new TextBlock { Text = Words.T("news.empty"), Margin = new Thickness(12, 8, 12, 8), Style = WindowStyle("SecondaryTextStyle") });
         }
     }
 
@@ -283,8 +267,6 @@ public sealed partial class MainWindow
         else FillNewsArea();
     }
 
-    private Style TextStyle(string key) => (Style)RootGrid.Resources[key];
-
     /// <summary>"12/16" like the artboard when the feed gives a full date; anything else as given.</summary>
     private static string ShortDate(string date) =>
         DateTime.TryParse(date, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
@@ -299,7 +281,7 @@ public sealed partial class MainWindow
             // A failed or empty refresh keeps the last good list; without one, the status is unknown.
             if (_worldsFetched != default) return;
             WorldList.Children.Clear();
-            WorldList.Children.Add(new TextBlock { Text = Words.T("worlds.unavailable"), Style = TextStyle("SecondaryTextStyle") });
+            WorldList.Children.Add(new TextBlock { Text = Words.T("worlds.unavailable"), Style = WindowStyle("SecondaryTextStyle") });
             SetWorldTone("WorldIconUnknownStyle", Words.T("worlds.unavailable_label"));
             return;
         }
@@ -313,7 +295,7 @@ public sealed partial class MainWindow
         WorldList.Children.Clear();
         foreach (var world in worlds) WorldList.Children.Add(WorldRow(world));
 
-        // Only maintenance colours the button, as in the design canvas.
+        // The icon is green unless a world is down for maintenance.
         if (worlds.Any(w => w.Status == 0)) SetWorldTone("WorldIconDownStyle", Words.T("worlds.maintenance_label"));
         else SetWorldTone("WorldIconNormalStyle", Words.T("worlds.title"));
         UpdateWorldsAge();
@@ -321,7 +303,7 @@ public sealed partial class MainWindow
 
     private void SetWorldTone(string style, string label)
     {
-        WorldIcon.Style = (Style)RootGrid.Resources[style];
+        WorldIcon.Style = WindowStyle(style);
         ToolTipService.SetToolTip(WorldButton, label);
         AutomationProperties.SetName(WorldButton, label);
     }
@@ -336,18 +318,12 @@ public sealed partial class MainWindow
 
     private Border WorldRow(WorldStatus world)
     {
-        var row = new Grid { ColumnSpacing = 10, MinHeight = 34 };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
-
         var dot = new TextBlock
         {
             Text = "●",
             FontSize = 10,
             VerticalAlignment = VerticalAlignment.Center,
-            Style = TextStyle(world.Status == 0 ? "WorldDownTextStyle" : "WorldOkTextStyle"),
+            Style = WindowStyle(world.Status == 0 ? "WorldDownTextStyle" : "WorldOkTextStyle"),
         };
         var title = new TextBlock
         {
@@ -360,7 +336,7 @@ public sealed partial class MainWindow
             Text = Words.T(
                 world.Status >= 0 && world.Status < WorldStatusNames.Length ? WorldStatusNames[world.Status] : "common.unknown"),
             VerticalAlignment = VerticalAlignment.Center,
-            Style = TextStyle(WorldTextStyle(world.Status)),
+            Style = WindowStyle(WorldTextStyle(world.Status)),
         };
         var createLabel = Words.T(world.CanCreate ? "worlds.creation_open" : "worlds.creation_closed");
         var create = new TextBlock
@@ -371,18 +347,15 @@ public sealed partial class MainWindow
             FontSize = 14,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            Style = TextStyle(world.CanCreate ? "WorldOkTextStyle" : "WorldDownTextStyle"),
+            Style = WindowStyle(world.CanCreate ? "WorldOkTextStyle" : "WorldDownTextStyle"),
         };
         ToolTipService.SetToolTip(create, createLabel);
         AutomationProperties.SetName(create, createLabel);
-        Grid.SetColumn(title, 1);
-        Grid.SetColumn(statusText, 2);
-        Grid.SetColumn(create, 3);
-        row.Children.Add(dot);
-        row.Children.Add(title);
-        row.Children.Add(statusText);
-        row.Children.Add(create);
-        return new Border { Style = (Style)RootGrid.Resources["DividerStyle"], Child = row };
+        var row = ContentRow((GridLength.Auto, dot), (RemainingWidth, title),
+            (GridLength.Auto, statusText), (new GridLength(22), create));
+        row.ColumnSpacing = 10;
+        row.MinHeight = 34;
+        return new Border { Style = WindowStyle("DividerStyle"), Child = row };
     }
 
     /// <summary>Refreshes on open when the list is over a minute old.</summary>

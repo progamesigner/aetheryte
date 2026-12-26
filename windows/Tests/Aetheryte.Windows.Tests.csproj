@@ -10,6 +10,7 @@
   <ItemGroup>
     <!-- The launch flow has no WinUI dependency, so its sources build and run here on any OS. -->
     <Compile Include="..\Launch\**\*.cs" Link="Launch\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Include="..\MainWindow.xaml" Link="MainWindow.xaml" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\core\src\text\*.json" Link="text\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
