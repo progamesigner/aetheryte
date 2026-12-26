@@ -326,16 +326,37 @@ public sealed partial class MainWindow : Window
         if (to == LaunchPhase.GameRunning)
         {
             StartPlayTimer();
-            AppWindow.Hide();
+            _ = HandOffToGameWindowAsync();
         }
         else if (from == LaunchPhase.GameRunning)
         {
+            _gameWindowCts?.Cancel();
             StopPlayTimer();
             ResetPage();
         }
         if (to == LaunchPhase.Ready) FillPage(changed: false);
         // After a failed login the code sent is used up; the next try needs the next one.
         if (!OneTimeCode.Wanted(from) && OneTimeCode.Wanted(to)) FillTotp();
+    }
+
+    private CancellationTokenSource? _gameWindowCts;
+
+    /// <summary>Grants foreground focus to the game and hides the launcher once its window appears.</summary>
+    private async Task HandOffToGameWindowAsync()
+    {
+        _gameWindowCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _gameWindowCts = cts;
+        var pid = _controller.GamePid;
+        if (pid is { } p) AllowSetForegroundWindow(p);
+        var hwnd = await _controller.WaitForGameWindowAsync(TimeSpan.FromSeconds(10), cts.Token);
+        if (cts.IsCancellationRequested || _controller.Phase != LaunchPhase.GameRunning) return;
+        if (hwnd != 0)
+        {
+            if (pid is { } p2) AllowSetForegroundWindow(p2);
+            SetForegroundWindow(hwnd);
+        }
+        AppWindow.Hide();
     }
 
     private void ShowProgress(string message, bool spinner)
@@ -1146,6 +1167,14 @@ public sealed partial class MainWindow : Window
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetMonitorInfoW(nint monitor, ref MonitorInfo info);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool AllowSetForegroundWindow(uint processId);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetForegroundWindow(nint hWnd);
 
     [LibraryImport("shcore.dll")]
     private static partial int GetDpiForMonitor(nint monitor, int type, out uint dpiX, out uint dpiY);

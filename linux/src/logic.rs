@@ -523,6 +523,16 @@ impl AccountFill {
         self.pending |= changed;
         phase == Phase::Ready && std::mem::take(&mut self.pending)
     }
+
+    /// True when a saved password can be read now; otherwise defers it until Ready.
+    pub fn password_now(&mut self, phase: Phase) -> bool {
+        if phase == Phase::Ready {
+            true
+        } else {
+            self.pending = true;
+            false
+        }
+    }
 }
 
 /// What the host last told the page about its lock, so the two always agree.
@@ -1314,6 +1324,16 @@ mod tests {
             assert!(fill.due(Phase::Ready, true));
             assert!(!fill.due(Phase::Ready, false));
         }
+    }
+
+    #[test]
+    fn deferred_password_fill_runs_once_when_ready() {
+        let mut fill = AccountFill::default();
+        assert!(!fill.password_now(Phase::Checking));
+        assert!(!fill.due(Phase::Syncing, false));
+        assert!(fill.due(Phase::Ready, false));
+        assert!(fill.password_now(Phase::Ready));
+        assert!(!fill.due(Phase::Ready, false));
     }
 
     #[test]

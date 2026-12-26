@@ -10,6 +10,9 @@ internal interface IRunningGame
 
     /// <summary>The exit code, or -1 when it cannot be read.</summary>
     Task<int> WaitForExitAsync();
+
+    /// <summary>Waits until the game creates a visible main window, or returns 0 on exit/timeout.</summary>
+    Task<nint> WaitForWindowAsync(TimeSpan timeout, CancellationToken cancellationToken = default);
 }
 
 /// <summary>Starts the game process; tests pass one that never spawns anything.</summary>
@@ -53,6 +56,24 @@ internal sealed class ProcessGameLauncher : IGameLauncher
                 // The process may have exited before monitoring attached.
                 return -1;
             }
+        }
+
+        public async Task<nint> WaitForWindowAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+        {
+            var deadline = DateTime.UtcNow + timeout;
+            try
+            {
+                while (!cancellationToken.IsCancellationRequested && !process.HasExited)
+                {
+                    process.Refresh();
+                    if (process.MainWindowHandle is var hwnd && hwnd != 0) return hwnd;
+                    if (DateTime.UtcNow >= deadline) break;
+                    await Task.Delay(100, cancellationToken);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (InvalidOperationException) { }
+            return 0;
         }
     }
 }

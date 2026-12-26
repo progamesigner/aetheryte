@@ -28,6 +28,14 @@ internal sealed class PageGate(LaunchController controller)
         return true;
     }
 
+    /// <summary>True when a saved password can be read now; otherwise defers it until Ready.</summary>
+    public bool PasswordFillNow()
+    {
+        if (controller.Phase == LaunchPhase.Ready) return true;
+        _accountChanged = true;
+        return false;
+    }
+
     /// <summary>NavigationStarting or ProcessFailed.</summary>
     public void Gone()
     {

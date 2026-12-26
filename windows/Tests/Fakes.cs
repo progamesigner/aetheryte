@@ -164,6 +164,7 @@ internal sealed class MemorySettings : ISettingsStore
 internal sealed class FakeLauncher : IGameLauncher
 {
     public TaskCompletionSource<int> Exit { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public nint WindowHandle { get; set; }
     public GameLaunch? LastLaunch { get; private set; }
     public bool Throws { get; set; }
 
@@ -177,13 +178,16 @@ internal sealed class FakeLauncher : IGameLauncher
     {
         if (Throws) throw new InvalidOperationException("spawn failed");
         LastLaunch = launch;
-        return new Running(Exit.Task);
+        return new Running(Exit.Task, WindowHandle);
     }
 
-    private sealed class Running(Task<int> exit) : IRunningGame
+    private sealed class Running(Task<int> exit, nint windowHandle) : IRunningGame
     {
         public uint Pid => 42;
 
         public Task<int> WaitForExitAsync() => exit;
+
+        public Task<nint> WaitForWindowAsync(TimeSpan timeout, CancellationToken cancellationToken = default) =>
+            Task.FromResult(windowHandle);
     }
 }

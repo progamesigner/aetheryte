@@ -427,6 +427,37 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertEqual(unlocker.asked, 0)
     }
 
+    func testPasswordOnlyAccountFillsWhenPageReadiesBeforeLaunchReady() async throws {
+        let core = FakeCore()
+        core.checkReplies.insert(
+            #"{"ok":true,"result":{"state":"empty","needs_patch":true,"installed":{},"patches":[],"total_bytes":100,"installed_bytes":200}}"#,
+            at: 0)
+        let controller = makeController(core, gameDir: try gameDir())
+        let root = MemorySettings()
+        root.set(true, forKey: "unlockBeforeLogin")
+        let list = AccountList(root: root, region: RegionSettings(root: root, region: "tw"), code: "tw")
+        let account = list.add(name: "", email: "pwonly@example.com")
+        list.setSavedPassword(account.id, true)
+        let secrets = FakeSecrets()
+        _ = secrets.write("hunter2", as: .password, of: account.id)
+        let unlocker = FakeUnlocker()
+        let accounts = AccountsModel(
+            list: list, secrets: secrets, controller: controller, unlocker: unlocker, settings: root)
+        let bridge = LoginBridge(controller: controller)
+        bridge.accounts = accounts
+        var sent: [[String: Any]] = []
+        bridge.send = { sent.append($0) }
+        controller.start(arguments: [])
+        await waitFor { if case .awaitingInstall = controller.phase { true } else { false } }
+        bridge.receive(["type": "ready", "recaptchaLoaded": true])
+        XCTAssertFalse(sent.contains { $0["password"] as? String == "hunter2" })
+        controller.installGame()
+        await waitFor { controller.phase == .ready }
+        await waitFor { sent.contains { $0["password"] as? String == "hunter2" } }
+        XCTAssertTrue(sent.contains { $0["password"] as? String == "hunter2" })
+        XCTAssertEqual(unlocker.asked, 0)
+    }
+
     func testSuggestsTheDefaultFolderOnlyWhenNoneIsSaved() {
         let defaults = MemorySettings()
         let core = FakeCore()

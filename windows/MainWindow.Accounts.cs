@@ -141,6 +141,7 @@ public sealed partial class MainWindow
         RenderLaunchButton();
         FillTotp();
         if (locked || _accounts.Selected is not { SavedPassword: true } account) return;
+        if (!_page.PasswordFillNow()) return;
         var (ok, password, kind) = await SecretAsync("get", account.Id, "password", null);
         if (!ok)
         {

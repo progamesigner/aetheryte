@@ -26,6 +26,7 @@ internal sealed class LaunchController
     private readonly SynchronizationContext? _context;
     private readonly TimeProvider _time;
     private DateTimeOffset _gameStartedAt;
+    private IRunningGame? _runningGame;
     /// <summary>Why the last run did not end normally; shown once its settings are pushed.</summary>
     private Message? _gameEndProblem;
     private string[] _arguments = [];
@@ -568,12 +569,16 @@ internal sealed class LaunchController
             w.WriteNumber("pid", game.Pid);
         }));
         GamePid = game.Pid;
+        _runningGame = game;
         _gameStartedAt = _time.GetUtcNow();
         GameSessionActive = true;
         Set(LaunchPhase.GameRunning);
         Run(() => WatchGameAsync(game));
         return (true, null);
     }
+
+    public Task<nint> WaitForGameWindowAsync(TimeSpan timeout, CancellationToken cancellationToken = default) =>
+        _runningGame?.WaitForWindowAsync(timeout, cancellationToken) ?? Task.FromResult<nint>(0);
 
     /// <summary>Applies the user's choice per conflicting file and pushes the merged settings.</summary>
     public void Resolve(IReadOnlyDictionary<string, SyncSide> choices)
@@ -754,6 +759,7 @@ internal sealed class LaunchController
             w.WriteNumber("exit_code", exitCode);
         }));
         GamePid = null;
+        _runningGame = null;
         // The game exits with 1 even when quit normally, so only the run's length tells a failure.
         _gameEndProblem = _time.GetUtcNow() - _gameStartedAt < ShortestNormalRun
             ? Message.Key("login.quick_exit", ("code", $"{exitCode}"))

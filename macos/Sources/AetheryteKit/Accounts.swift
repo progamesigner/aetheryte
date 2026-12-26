@@ -277,7 +277,7 @@ public final class AccountsModel: ObservableObject {
             let now = Self.wantsCode(phase)
             // Published sends the new phase before controller.phase changes.
             if phase == .ready, self?.refillPending == true {
-                self?.fillSelection()
+                self?.fillSelection(in: phase)
             } else if now, !wanted {
                 self?.fillTotp()
             }
@@ -304,14 +304,14 @@ public final class AccountsModel: ObservableObject {
     public func refill() {
         typing = nil
         refillPending = controller.phase != .ready
-        if !refillPending { fillSelection() }
+        if !refillPending { fillSelection(in: controller.phase) }
     }
 
-    private func fillSelection() {
+    private func fillSelection(in phase: LaunchController.Phase) {
         refillPending = false
         guard let account = list.selected else { return }
         send(["type": "prefill", "email": account.email, "password": "", "otp": "", "otpExpiresAt": NSNull()])
-        fillPassword()
+        fillPassword(in: phase)
     }
 
     /// How this Mac would unlock, for the 帳號 settings; nil when it cannot.
@@ -332,6 +332,11 @@ public final class AccountsModel: ObservableObject {
     /// A locked account's secrets wait for Launch, and the page says so.
     @discardableResult
     public func fillPassword() -> Task<Void, Never>? {
+        fillPassword(in: controller.phase)
+    }
+
+    @discardableResult
+    private func fillPassword(in phase: LaunchController.Phase) -> Task<Void, Never>? {
         passwordGeneration += 1
         let generation = passwordGeneration
         let locked = list.selected.map(locks) ?? false
@@ -341,6 +346,10 @@ public final class AccountsModel: ObservableObject {
         fillTotp()
         if locked { return nil }
         guard let account = list.selected, account.savedPassword else { return nil }
+        if phase != .ready {
+            refillPending = true
+            return nil
+        }
         let secrets = secrets
         return Task {
             let result = await Task.detached { secrets.read(.password, of: account.id) }.value

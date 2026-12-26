@@ -1914,8 +1914,10 @@ impl App {
     }
 
     /// Reads the picked account's saved password and one-time password into the page.
-    fn fill_password(&self, sender: &ComponentSender<Self>) {
-        if let Some(account) = self.config.selected().filter(|a| a.saved_password) {
+    fn fill_password(&mut self, sender: &ComponentSender<Self>) {
+        if let Some(account) = self.config.selected().filter(|a| a.saved_password)
+            && self.account_fill.password_now(self.phase)
+        {
             read_password(sender.input_sender().clone(), account.id.clone());
         }
         self.fill_totp(sender);

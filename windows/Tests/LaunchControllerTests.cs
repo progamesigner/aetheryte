@@ -187,6 +187,7 @@ public sealed class LaunchControllerTests : IDisposable
         Assert.True(page.AccountFillDue(changed: false));
         Assert.False(page.AccountFillDue(changed: false));
         Assert.True(page.AccountFillDue(changed: true));
+        Assert.True(page.PasswordFillNow());
         Assert.Equal(["check", "install", "check"], core.PatchCalls);
         Assert.Equal([true], core.InstallGames);
         Assert.Equal("2026.11.05.0000.0000", controller.GameVersion);
@@ -194,6 +195,50 @@ public sealed class LaunchControllerTests : IDisposable
             core.Intents.TakeLast(2),
             """{"type":"update_checked","needs_patch":true}""",
             """{"type":"patch_finished"}""");
+    }
+
+    [Fact]
+    public async Task PasswordFillBeforeReadyDefersUntilReady()
+    {
+        var core = new FakeCore
+        {
+            CheckReplies =
+            [
+                """{"ok":true,"result":{"state":"empty","needs_patch":true,"installed":{},"patches":[],"total_bytes":100,"installed_bytes":0}}""",
+                """{"ok":true,"result":{"state":"installed","needs_patch":false,"installed":{"game":"2026.11.05.0000.0000"},"patches":[],"total_bytes":0,"installed_bytes":0}}""",
+            ],
+        };
+        var controller = MakeController(core, GameDir(), syncDir: "/sync");
+        controller.Start([]);
+        await WaitFor(() => controller.Phase == LaunchPhase.AwaitingInstall);
+
+        var page = new PageGate(controller);
+        page.Fresh();
+        Assert.False(page.PasswordFillNow());
+
+        controller.InstallGame();
+        await WaitFor(() => controller.Phase == LaunchPhase.Ready);
+        Assert.True(page.AccountFillDue(changed: false));
+        Assert.True(page.PasswordFillNow());
+        Assert.False(page.AccountFillDue(changed: false));
+    }
+
+    [Fact]
+    public async Task WaitForGameWindowReturnsHandleWhileRunningAndZeroAfterExit()
+    {
+        var launcher = new FakeLauncher(exitAtOnce: false) { WindowHandle = 0x1234 };
+        var controller = MakeController(new FakeCore(), GameDir(), launcher: launcher);
+        controller.Start([]);
+        await WaitFor(() => controller.Phase == LaunchPhase.Ready);
+        Assert.Equal(0, await controller.WaitForGameWindowAsync(TimeSpan.FromSeconds(1)));
+
+        await Login(controller);
+        Assert.Equal(LaunchPhase.GameRunning, controller.Phase);
+        Assert.Equal((nint)0x1234, await controller.WaitForGameWindowAsync(TimeSpan.FromSeconds(1)));
+
+        launcher.Exit.SetResult(0);
+        await WaitFor(() => controller.Phase != LaunchPhase.GameRunning);
+        Assert.Equal(0, await controller.WaitForGameWindowAsync(TimeSpan.FromSeconds(1)));
     }
 
     [Fact]
