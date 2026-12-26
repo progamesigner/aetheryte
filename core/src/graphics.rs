@@ -17,13 +17,30 @@ pub enum Resolution {
     Retina,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+fn default_game_mode() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Graphics {
     /// Frames per second; 0 sets no limit.
     pub frame_limit: u32,
     pub resolution: Resolution,
     pub hud: bool,
+    #[serde(default = "default_game_mode")]
+    pub game_mode: bool,
+}
+
+impl Default for Graphics {
+    fn default() -> Self {
+        Self {
+            frame_limit: 0,
+            resolution: Resolution::Standard,
+            hud: false,
+            game_mode: true,
+        }
+    }
 }
 
 impl Graphics {
@@ -80,15 +97,18 @@ mod tests {
     fn the_default_changes_nothing() {
         let graphics: Graphics = serde_json::from_str("{}").unwrap();
         assert_eq!(graphics, Graphics::default());
+        assert!(graphics.game_mode);
         assert!(env(|command| graphics.apply_wine(command)).is_empty());
         assert!(env(|command| graphics.apply_proton(command)).is_empty());
     }
 
     #[test]
     fn each_setting_reaches_the_layer_that_draws() {
-        let graphics: Graphics =
-            serde_json::from_str(r#"{"frame_limit":60,"resolution":"metalfx","hud":true}"#)
-                .unwrap();
+        let graphics: Graphics = serde_json::from_str(
+            r#"{"frame_limit":60,"resolution":"metalfx","hud":true,"game_mode":false}"#,
+        )
+        .unwrap();
+        assert!(!graphics.game_mode);
         assert_eq!(
             env(|command| graphics.apply_wine(command)),
             [

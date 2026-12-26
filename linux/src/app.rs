@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use webkit6::prelude::*;
 
 use crate::config::{Account, Config};
+use crate::gamemode;
 use crate::logic::{self, PageMessage, Phase, Retry};
 use crate::ui::{self, Widgets};
 use crate::words::{self, live, t, tf};
@@ -76,6 +77,7 @@ pub enum Msg {
     /// Frames per second; 0 sets no limit.
     PickFrameLimit(u32),
     ShowHud(bool),
+    GameMode(bool),
     ReloadPage,
     /// The web view started a new load; the old page and its login are gone.
     PageLoading,
@@ -182,6 +184,7 @@ impl std::fmt::Debug for Msg {
             Self::PickLanguage(_) => "PickLanguage",
             Self::PickFrameLimit(_) => "PickFrameLimit",
             Self::ShowHud(_) => "ShowHud",
+            Self::GameMode(_) => "GameMode",
             Self::ReloadPage => "ReloadPage",
             Self::PageLoading => "PageLoading",
             Self::UpdateChecked(_) => "UpdateChecked",
@@ -293,6 +296,7 @@ pub struct App {
     /// Bumped by every Launch; a timeout for an older one is ignored.
     submit: u64,
     started: Option<Instant>,
+    game_mode_pid: Option<u32>,
     clock: Option<glib::SourceId>,
     worlds_at: Option<Instant>,
     news: Option<News>,
@@ -413,6 +417,7 @@ impl Component for App {
             totp_generation: std::cell::Cell::new(0),
             submit: 0,
             started: None,
+            game_mode_pid: None,
             clock: None,
             worlds_at: None,
             news: None,
@@ -601,6 +606,12 @@ impl Component for App {
             },
             Msg::Started(pid) => {
                 self.machine.dispatch(Intent::GameStarted { pid });
+                if self.config.graphics.game_mode {
+                    self.game_mode_pid = Some(pid);
+                    std::thread::spawn(move || {
+                        let _ = gamemode::register(pid);
+                    });
+                }
                 post(&widgets.web, json!({ "type": "login_result", "ok": true }));
                 self.set_phase(widgets, Phase::Running);
                 self.set_status(widgets, None);
@@ -628,6 +639,11 @@ impl Component for App {
                 }
             }
             Msg::Exited(result) => {
+                if let Some(pid) = self.game_mode_pid.take() {
+                    std::thread::spawn(move || {
+                        let _ = gamemode::unregister(pid);
+                    });
+                }
                 if let Some(clock) = self.clock.take() {
                     clock.remove();
                 }
@@ -782,6 +798,10 @@ impl Component for App {
             }
             Msg::ShowHud(shown) => {
                 self.config.graphics.hud = shown;
+                save(&self.data, &self.config, widgets);
+            }
+            Msg::GameMode(enabled) => {
+                self.config.graphics.game_mode = enabled;
                 save(&self.data, &self.config, widgets);
             }
             Msg::PageLoading => self.page_gone(widgets),

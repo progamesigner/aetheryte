@@ -694,6 +694,9 @@ private struct RuntimeSettings: View {
                 Toggle(isOn: $controller.graphics.hud) {
                     InfoLabel(title: t("graphics.hud"), text: t("graphics.hud_about"))
                 }
+                Toggle(isOn: $controller.graphics.gameMode) {
+                    InfoLabel(title: t("graphics.game_mode"), text: t("graphics.game_mode_about"))
+                }
             } header: {
                 Text(t("graphics.title"))
             } footer: {

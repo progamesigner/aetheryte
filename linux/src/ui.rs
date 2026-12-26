@@ -1528,9 +1528,18 @@ fn graphics_group(input: &relm4::Sender<Msg>, graphics: Graphics) -> adw::Prefer
     let sender = input.clone();
     hud.connect_active_notify(move |row| sender.emit(Msg::ShowHud(row.is_active())));
 
+    let game_mode = adw::SwitchRow::builder().active(graphics.game_mode).build();
+    titled(&game_mode, "graphics.game_mode");
+    live(&game_mode, |row| {
+        row.set_subtitle(t("graphics.game_mode_about"))
+    });
+    let sender = input.clone();
+    game_mode.connect_active_notify(move |row| sender.emit(Msg::GameMode(row.is_active())));
+
     let group = preferences_group("graphics.title", Some("graphics.applies"));
     group.add(&limits);
     group.add(&hud);
+    group.add(&game_mode);
     group
 }
 

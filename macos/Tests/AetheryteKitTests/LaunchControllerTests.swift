@@ -247,7 +247,7 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertEqual(object["runtime"] as? [String: String], ["kind": "wine_mac", "arch": "x86_64_rosetta"])
         XCTAssertEqual(
             JSON.encode(run.graphics).sortedJSON,
-            #"{"frame_limit":0,"hud":false,"resolution":"standard"}"#.sortedJSON)
+            #"{"frame_limit":0,"game_mode":true,"hud":false,"resolution":"standard"}"#.sortedJSON)
     }
 
     func testFrameLimitsDivideTheRefreshRate() {
@@ -262,9 +262,11 @@ final class LaunchControllerTests: XCTestCase {
         let settings = MemorySettings()
         let first = makeController(core, gameDir: try gameDir(), appDefaults: settings)
         XCTAssertEqual(first.graphics, GraphicsSettings())
+        XCTAssertTrue(first.graphics.gameMode)
         first.graphics.frameLimit = 60
         first.graphics.resolution = .retina
         first.graphics.hud = true
+        first.graphics.gameMode = false
 
         let controller = makeController(core, gameDir: try gameDir(), appDefaults: settings)
         controller.start(arguments: [])
@@ -272,6 +274,13 @@ final class LaunchControllerTests: XCTestCase {
         _ = await login(controller)
         await waitFor { self.finished == 1 }
         XCTAssertEqual(core.lastRun?.graphics, first.graphics)
+
+        // Older 0.6.0 settings without gameMode default to Game Mode enabled.
+        let legacy = try XCTUnwrap(JSON.decode(GraphicsSettings.self, from: #"{"frameLimit":60,"resolution":"metalfx","hud":true}"#))
+        XCTAssertEqual(legacy.frameLimit, 60)
+        XCTAssertEqual(legacy.resolution, .metalfx)
+        XCTAssertTrue(legacy.hud)
+        XCTAssertTrue(legacy.gameMode)
     }
 
     func testRunsGameAndReturnsCoreToAwaitingLogin() async throws {

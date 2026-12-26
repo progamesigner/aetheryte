@@ -15,6 +15,7 @@ runs as it does without them.
 | 幀率上限 (frame rate limit) | Yes | Yes |
 | 解析度 (resolution) | Yes | No |
 | 顯示效能資訊 (show performance information) | Yes | Yes |
+| 遊戲模式 (Game Mode) | Yes | Yes |
 
 ## Frame rate limit
 
@@ -46,3 +47,15 @@ Wine prefix and writes it just before the game starts.
 
 On macOS this is Apple's Metal performance overlay. On Linux it is the overlay of DXVK, with the
 frame rate and frame times.
+
+## Game Mode
+
+On by default.
+
+On macOS, Aetheryte launches Wine through a minimal game app bundle (`FINAL FANTASY XIV.app`) so
+macOS can activate Game Mode when the game runs full-screen.
+
+On Linux, Aetheryte registers the game process with the desktop's GameMode portal
+(`org.freedesktop.portal.GameMode`, falling back to `com.feralinteractive.GameMode`) while the
+game runs, and unregisters it when the game exits. If GameMode is not installed on the system, the
+game still starts normally.

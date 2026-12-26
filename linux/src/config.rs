@@ -216,8 +216,10 @@ mod tests {
     fn graphics_start_unchanged_and_are_kept() {
         let mut config = Config::load(Some(br#"{"region":"tw"}"#));
         assert_eq!(config.graphics, Graphics::default());
+        assert!(config.graphics.game_mode);
         config.graphics.frame_limit = 60;
         config.graphics.hud = true;
+        config.graphics.game_mode = false;
         let again = Config::load(Some(&serde_json::to_vec(&config).unwrap()));
         assert_eq!(again.graphics, config.graphics);
     }

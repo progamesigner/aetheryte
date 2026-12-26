@@ -141,8 +141,17 @@ public struct GraphicsSettings: Codable, Equatable, Sendable {
     public var frameLimit = 0
     public var resolution = Resolution.standard
     public var hud = false
+    public var gameMode = true
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        frameLimit = try c.decodeIfPresent(Int.self, forKey: .frameLimit) ?? 0
+        resolution = try c.decodeIfPresent(Resolution.self, forKey: .resolution) ?? .standard
+        hud = try c.decodeIfPresent(Bool.self, forKey: .hud) ?? false
+        gameMode = try c.decodeIfPresent(Bool.self, forKey: .gameMode) ?? true
+    }
 
     /// The limits macOS can keep: a display shows each frame for a whole number of refreshes.
     public static func frameLimits(refreshRates: [Int], current: Int) -> [Int] {

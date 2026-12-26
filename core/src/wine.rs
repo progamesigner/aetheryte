@@ -14,6 +14,52 @@ const RUNTIME_MARKER: &str = ".aetheryte-runtime";
 const PREFIX_MARKER: &str = ".aetheryte-prefix";
 const MIN_ARM64EC_MACOS: u32 = 27;
 
+const GAME_APP_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>wine</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.progamesigner.Aetheryte.game</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>FINAL FANTASY XIV</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>GCSupportsGameMode</key>
+	<true/>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.games</string>
+	<key>LSSupportsGameMode</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>
+"#;
+
+fn same_binary(source: &Path, target: &Path) -> bool {
+    let (Ok(a), Ok(b)) = (fs::metadata(source), fs::metadata(target)) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if a.dev() == b.dev() && a.ino() == b.ino() {
+            return true;
+        }
+    }
+    a.len() == b.len() && a.modified().ok() == b.modified().ok()
+}
+
 /// A pinned Wine build; `sha256` and `size` come from the GitHub release metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WineBuild {
@@ -87,10 +133,67 @@ impl WineLayout {
 
     /// A command for a program inside the runtime with the environment the game needs.
     pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+        self.command_with_loader(self.root.join("bin/wine"), program)
+    }
+
+    /// Launches via a minimal game .app bundle so macOS can activate Game Mode in full-screen.
+    pub fn game_mode_command(
+        &self,
+        program: impl AsRef<std::ffi::OsStr>,
+    ) -> Result<Command, WineError> {
+        let loader = self.prepare_game_app()?;
+        Ok(self.command_with_loader(loader, program))
+    }
+
+    pub fn game_app_dir(&self) -> PathBuf {
+        self.root.join("FINAL FANTASY XIV.app")
+    }
+
+    fn prepare_game_app(&self) -> Result<PathBuf, WineError> {
+        let bundle = self.game_app_dir();
+        let contents = bundle.join("Contents");
+        let macos = contents.join("MacOS");
+        fs::create_dir_all(&macos)?;
+
+        let plist_path = contents.join("Info.plist");
+        let plist_changed = fs::read_to_string(&plist_path).ok().as_deref() != Some(GAME_APP_PLIST);
+        if plist_changed {
+            fs::write(&plist_path, GAME_APP_PLIST)?;
+        }
+
+        let source = self.root.join("bin/wine");
+        let target = macos.join("wine");
+        let bin_changed = !same_binary(&source, &target);
+        if bin_changed {
+            let _ = fs::remove_file(&target);
+            if fs::hard_link(&source, &target).is_err() {
+                fs::copy(&source, &target)?;
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        if plist_changed || bin_changed {
+            let _ = Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&bundle)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+
+        Ok(target)
+    }
+
+    fn command_with_loader(
+        &self,
+        loader: PathBuf,
+        program: impl AsRef<std::ffi::OsStr>,
+    ) -> Command {
         let lib = self.root.join("lib");
-        let mut cmd = Command::new(self.root.join("bin/wine"));
+        let mut cmd = Command::new(loader);
         cmd.arg(program)
             .env("WINEPREFIX", &self.prefix)
+            .env("WINESERVER", self.root.join("bin/wineserver"))
             .env("WINEDLLPATH", lib.join("wine"))
             .env("DYLD_FALLBACK_LIBRARY_PATH", &lib)
             .env("GST_PLUGIN_PATH", lib.join("gstreamer-1.0"))

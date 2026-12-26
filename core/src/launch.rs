@@ -198,7 +198,11 @@ fn game_command(spec: &LaunchSpec) -> Result<(Command, Option<WineLayout>), Laun
             if !layout.runtime_ready(build) || !layout.prefix_ready(build) {
                 return Err(LaunchError::WineNotReady);
             }
-            let mut cmd = layout.command(&resolved.executable);
+            let mut cmd = if spec.graphics.game_mode {
+                layout.game_mode_command(&resolved.executable)?
+            } else {
+                layout.command(&resolved.executable)
+            };
             // The game alone keeps Wine's err: lines for game.log; fixme: lines are noise.
             cmd.env("WINEDEBUG", "fixme-all");
             spec.graphics.apply_wine(&mut cmd);
@@ -707,6 +711,42 @@ mod tests {
         assert_eq!(code, 7);
         assert_eq!(started.len(), 1);
         assert!(started[0] > 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn game_mode_wraps_wine_in_a_game_app_bundle() {
+        let directory = tempfile::tempdir().unwrap();
+        let data = fake_wine(directory.path(), "#!/bin/sh\nexit 0\n");
+        let game_dir = directory.path().join("game");
+        fs::create_dir_all(game_dir.join("game")).unwrap();
+        fs::write(game_dir.join("game/ffxiv_dx11.exe"), "").unwrap();
+
+        let mut spec = LaunchSpec {
+            region: Region::Taiwan,
+            game_dir,
+            user_path: None,
+            session_id: "SID".into(),
+            runtime: Runtime::WineMac {
+                arch: crate::runtime::MacArch::X86_64Rosetta,
+            },
+            data_dir: Some(data.clone()),
+            graphics: Graphics::default(),
+        };
+
+        let (cmd, layout) = game_command(&spec).unwrap();
+        let layout = layout.unwrap();
+        assert_eq!(
+            cmd.get_program(),
+            layout.game_app_dir().join("Contents/MacOS/wine")
+        );
+        let plist = fs::read_to_string(layout.game_app_dir().join("Contents/Info.plist")).unwrap();
+        assert!(plist.contains("public.app-category.games"));
+        assert!(plist.contains("<key>LSSupportsGameMode</key>"));
+
+        spec.graphics.game_mode = false;
+        let (cmd, _) = game_command(&spec).unwrap();
+        assert_eq!(cmd.get_program(), layout.root.join("bin/wine"));
     }
 
     #[test]
