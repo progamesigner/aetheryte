@@ -1,5 +1,6 @@
 //! The official launcher's public feeds: world status, banners and news.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use reqwest::blocking::Client;
@@ -158,12 +159,10 @@ pub fn parse_news(html: &str, base: &str) -> Result<News, FeedError> {
             .map(String::from)
     };
 
-    let banners: Vec<Banner> = sections(&lower, "class=\"swiper-slide\"")
-        .into_iter()
-        .filter_map(|(start, end)| {
-            let (slide, slide_lower) = (&html[start..end], &lower[start..end]);
-            let link = attr(open_tag(slide, slide_lower, "<a")?, "href")?;
-            let image = attr(open_tag(slide, slide_lower, "<img")?, "src")?;
+    let banners: Vec<Banner> = sections(html, &lower, "class=\"swiper-slide\"")
+        .filter_map(|(slide, lower)| {
+            let link = attr(slide, lower, "<a", "href")?;
+            let image = attr(slide, lower, "<img", "src")?;
             Some(Banner {
                 image: resolve(&image)?,
                 link: resolve(&link)?,
@@ -172,10 +171,8 @@ pub fn parse_news(html: &str, base: &str) -> Result<News, FeedError> {
         .collect();
 
     let mut items: Vec<NewsItem> = Vec::new();
-    for (start, end) in sections(&lower, "class=\"list news_list") {
-        let (list, list_lower) = (&html[start..end], &lower[start..end]);
-        for (s, e) in sections(list_lower, "class=\"item\"") {
-            let (item, item_lower) = (&list[s..e], &list_lower[s..e]);
+    for (list, lower) in sections(html, &lower, "class=\"list news_list") {
+        for (item, item_lower) in sections(list, lower, "class=\"item\"") {
             let Some(parsed) = parse_item(item, item_lower, &resolve) else {
                 continue;
             };
@@ -197,22 +194,14 @@ fn parse_item(
     lower: &str,
     resolve: &dyn Fn(&str) -> Option<String>,
 ) -> Option<NewsItem> {
-    let date = text_after(item, lower, "class=\"publish_date\"")?;
-    let kind = lower.find("class=\"type ").map(|i| {
-        let rest = &lower[i + "class=\"type ".len()..];
-        rest.split(['"', ' ']).next().unwrap_or_default()
-    });
+    let date = text_after(item, lower, "class=\"publish_date\"", "<")?;
+    let kind = lower
+        .split_once("class=\"type ")
+        .and_then(|(_, rest)| rest.split(['"', ' ']).next());
     let title_at = lower.find("class=\"title")?;
-    let (title_html, title_lower) = (&item[title_at..], &lower[title_at..]);
-    let anchor = open_tag(title_html, title_lower, "<a")?;
-    let link = resolve(&attr(anchor, "href")?)?;
-    let anchor_at = title_lower.find("<a")?;
-    let body_start = anchor_at + title_lower[anchor_at..].find('>')? + 1;
-    let body_end = body_start + title_lower[body_start..].find("</a")?;
-    let title = clean_text(&title_html[body_start..body_end]);
-    if title.is_empty() {
-        return None;
-    }
+    let (html, lower_title) = (&item[title_at..], &lower[title_at..]);
+    let link = resolve(&attr(html, lower_title, "<a", "href")?)?;
+    let title = text_after(html, lower_title, "<a", "</a")?;
     Some(NewsItem {
         title,
         date,
@@ -227,44 +216,35 @@ fn parse_item(
     })
 }
 
-/// Byte ranges that start at each `marker` and end at the next one (or the end of the text).
-fn sections(lower: &str, marker: &str) -> Vec<(usize, usize)> {
-    let starts: Vec<usize> = lower.match_indices(marker).map(|(i, _)| i).collect();
-    starts
-        .iter()
-        .enumerate()
-        .map(|(n, &s)| (s, starts.get(n + 1).copied().unwrap_or(lower.len())))
-        .collect()
+/// ASCII case folding keeps the byte offsets in both slices identical.
+fn sections<'a>(
+    html: &'a str,
+    lower: &'a str,
+    marker: &str,
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    let mut starts = lower.match_indices(marker).map(|(i, _)| i).peekable();
+    std::iter::from_fn(move || {
+        let start = starts.next()?;
+        let end = starts.peek().copied().unwrap_or(html.len());
+        Some((&html[start..end], &lower[start..end]))
+    })
 }
 
-/// The text of the first opening tag named `name` (like `<a`), without the closing `>`.
-fn open_tag<'a>(text: &'a str, lower: &str, name: &str) -> Option<&'a str> {
-    let mut from = 0;
-    while let Some(i) = lower[from..].find(name) {
-        let at = from + i;
-        let after = lower.as_bytes().get(at + name.len()).copied();
-        if matches!(after, Some(b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'>')) {
-            let end = lower[at..].find('>')? + at;
-            return Some(&text[at..end]);
-        }
-        from = at + name.len();
-    }
-    None
-}
-
-/// An attribute value; tolerates spaces around `=` and quoted or bare values.
-fn attr(tag: &str, name: &str) -> Option<String> {
-    let lower = tag.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(i) = lower[from..].find(name) {
-        let at = from + i;
-        from = at + name.len();
-        let before = lower[..at].chars().next_back();
-        if !before.is_some_and(char::is_whitespace) {
+/// Only the first matching opening tag counts, even if it lacks this attribute.
+fn attr<'a>(html: &'a str, lower: &str, tag: &str, name: &str) -> Option<Cow<'a, str>> {
+    let (start, _) = lower.match_indices(tag).find(|(i, _)| {
+        matches!(
+            lower.as_bytes().get(i + tag.len()),
+            Some(b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'>')
+        )
+    })?;
+    let end = start + lower[start..].find('>')?;
+    let text = &html[start..end];
+    for (at, _) in lower[start..end].match_indices(name) {
+        if !text[..at].ends_with(char::is_whitespace) {
             continue;
         }
-        let rest = tag[from..].trim_start();
-        let Some(rest) = rest.strip_prefix('=') else {
+        let Some(rest) = text[at + name.len()..].trim_start().strip_prefix('=') else {
             continue;
         };
         let rest = rest.trim_start();
@@ -277,75 +257,85 @@ fn attr(tag: &str, name: &str) -> Option<String> {
     None
 }
 
-/// The trimmed text between the `>` that ends the tag at `marker` and the next `<`.
-fn text_after(text: &str, lower: &str, marker: &str) -> Option<String> {
-    let at = lower.find(marker)?;
-    let start = at + lower[at..].find('>')? + 1;
-    let end = start + text[start..].find('<')?;
-    let value = clean_text(&text[start..end]);
-    (!value.is_empty()).then_some(value)
+fn text_after(text: &str, lower: &str, marker: &str, until: &str) -> Option<String> {
+    let (_, rest) = lower.split_once(marker)?;
+    let (_, body) = rest.split_once('>')?;
+    let start = text.len() - body.len();
+    let raw = &text[start..start + body.find(until)?];
+    clean_text(raw)
 }
 
-fn clean_text(raw: &str) -> String {
-    let mut plain = String::new();
-    let mut in_tag = false;
-    for c in raw.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' if in_tag => in_tag = false,
-            _ if !in_tag => plain.push(c),
-            _ => {}
+fn clean_text(raw: &str) -> Option<String> {
+    let mut plain;
+    let content = if let Some((first, tags)) = raw.split_once('<') {
+        plain = String::with_capacity(raw.len());
+        plain.push_str(first);
+        for tag in tags.split('<') {
+            if let Some((_, tail)) = tag.split_once('>') {
+                plain.push_str(tail);
+            }
         }
+        plain.as_str()
+    } else {
+        raw
+    };
+    let decoded = decode_entities(content);
+    let mut words = decoded.split_whitespace();
+    let first = words.next()?;
+    let mut value = String::with_capacity(decoded.len());
+    value.push_str(first);
+    for word in words {
+        value.push(' ');
+        value.push_str(word);
     }
-    decode_entities(&plain)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    Some(value)
 }
 
-fn decode_entities(text: &str) -> String {
+fn decode_entities(text: &str) -> Cow<'_, str> {
+    let Some((prefix, rest)) = text.split_once('&') else {
+        return Cow::Borrowed(text);
+    };
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(i) = rest.find('&') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let decoded = rest.find(';').filter(|&n| n <= 10).and_then(|n| {
-            let ch = match &rest[1..n] {
-                "amp" => '&',
-                "lt" => '<',
-                "gt" => '>',
-                "quot" => '"',
-                "apos" => '\'',
-                "nbsp" => ' ',
-                e => {
-                    let digits = e.strip_prefix('#')?;
-                    let code = match digits.strip_prefix(['x', 'X']) {
-                        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-                        None => digits.parse().ok()?,
-                    };
-                    char::from_u32(code)?
-                }
-            };
-            Some((ch, n + 1))
-        });
-        match decoded {
-            Some((ch, used)) => {
-                out.push(ch);
-                rest = &rest[used..];
-            }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
+    out.push_str(prefix);
+    // Split first so stray ampersands never rescan the same suffix for a semicolon.
+    for part in rest.split('&') {
+        if let Some((name, tail)) = part.split_once(';')
+            && name.len() <= 9
+            && let Some(ch) = entity(name)
+        {
+            out.push(ch);
+            out.push_str(tail);
+        } else {
+            out.push('&');
+            out.push_str(part);
         }
     }
-    out.push_str(rest);
-    out
+    Cow::Owned(out)
+}
+
+fn entity(name: &str) -> Option<char> {
+    Some(match name {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" => ' ',
+        _ => {
+            let digits = name.strip_prefix('#')?;
+            let code = match digits.strip_prefix(['x', 'X']) {
+                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                None => digits.parse().ok()?,
+            };
+            char::from_u32(code)?
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     const FIXTURE: &str = include_str!("../tests/fixtures/launcher_left.html");
 
@@ -449,6 +439,53 @@ mod tests {
         assert_eq!(news.items[0].date, "2026-01-02");
         assert_eq!(news.items[0].category, NewsCategory::Other);
         assert_eq!(news.items[0].link, "https://example.com/n1");
+    }
+
+    #[test]
+    fn merges_only_valid_duplicates_in_first_seen_order() {
+        let html = r#"<div class="list news_list">
+            <div class="item"><i class="publish_date">1</i><i class="type event ">
+            <i class="title"><a href="b">B</a>
+            <div class="item"><i class="publish_date">2</i><i class="title"><a href="a">A</a>
+            <div class="list news_list">
+            <div class="item"><i class="publish_date">3</i><i class="badge top">
+            <i class="title"><a href="/b">changed</a>
+            <div class="item"><i class="publish_date">4</i><i class="badge top">
+            <i class="title"><a href="/a"> &nbsp; </a>"#;
+        let items = parse_news(html, "https://example.com/").unwrap().items;
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "B");
+        assert_eq!(items[0].date, "1");
+        assert_eq!(items[0].category, NewsCategory::Event);
+        assert!(items[0].pinned);
+        assert_eq!(items[1].title, "A");
+        assert!(!items[1].pinned);
+    }
+
+    #[test]
+    fn keeps_malformed_entities_and_skips_attribute_lookalikes() {
+        let html = r#"<div class="list news_list"><div class="item">
+            <i class="publish_date"> 日　期 </i><i class="title">
+            <article>prefix <A data-href="wrong" hrefx=bad HREF = '/中?x=1&amp;y=2'>
+            &&amp; &#xD800; &lt;b&gt; &am<b>p;</b> &#00000065; &#000000065; &未完成</A>"#;
+        let item = &parse_news(html, "https://example.com").unwrap().items[0];
+        assert_eq!(item.link, "https://example.com/%E4%B8%AD?x=1&y=2");
+        assert_eq!(item.date, "日 期");
+        assert_eq!(
+            item.title,
+            "prefix && &#xD800; <b> & A &#000000065; &未完成"
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn decodes_each_numeric_reference_once(chars in proptest::collection::vec(any::<char>(), 0..64)) {
+            let encoded: String = chars.iter()
+                .map(|&c| format!("&&#{0};&#X{0:X};&amp;lt;", c as u32))
+                .collect();
+            let expected: String = chars.iter().map(|c| format!("&{c}{c}&lt;")).collect();
+            prop_assert_eq!(decode_entities(&encoded), expected);
+        }
     }
 
     #[test]
