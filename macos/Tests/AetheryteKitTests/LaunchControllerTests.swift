@@ -393,6 +393,40 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertEqual(Array(core.intents.suffix(2)), [.updateChecked(needsPatch: true), .patchFinished])
     }
 
+    func testAccountPickedDuringInstallFillsOnceAndStaysLocked() async throws {
+        let core = FakeCore()
+        core.checkReplies.insert(
+            #"{"ok":true,"result":{"state":"empty","needs_patch":true,"installed":{},"patches":[],"total_bytes":100,"installed_bytes":200}}"#,
+            at: 0)
+        let controller = makeController(core, gameDir: try gameDir())
+        let root = MemorySettings()
+        root.set(true, forKey: "unlockBeforeLogin")
+        let list = AccountList(root: root, region: RegionSettings(root: root, region: "tw"), code: "tw")
+        let target = list.add(name: "", email: "b@example.com")
+        list.setSavedPassword(target.id, true)
+        list.setSavedTotp(target.id, true)
+        list.add(name: "", email: "a@example.com")
+        let unlocker = FakeUnlocker()
+        let accounts = AccountsModel(
+            list: list, secrets: FakeSecrets(), controller: controller, unlocker: unlocker, settings: root)
+        let bridge = LoginBridge(controller: controller)
+        bridge.accounts = accounts
+        var sent: [[String: Any]] = []
+        bridge.send = { sent.append($0) }
+        controller.start(arguments: [])
+        await waitFor { if case .awaitingInstall = controller.phase { true } else { false } }
+        bridge.receive(["type": "ready", "recaptchaLoaded": true])
+        accounts.pick(target.id)
+        controller.installGame()
+        await waitFor { controller.phase == .ready }
+        XCTAssertTrue(bridge.isPageReady)
+        XCTAssertEqual(sent.compactMap { $0["email"] as? String }, ["a@example.com", "b@example.com"])
+        XCTAssertEqual(sent.compactMap { $0["pending"] as? Bool }, [false, true])
+        XCTAssertEqual(sent.compactMap { $0["password"] as? String }, [""])
+        XCTAssertEqual(sent.compactMap { $0["otp"] as? String }, [""])
+        XCTAssertEqual(unlocker.asked, 0)
+    }
+
     func testSuggestsTheDefaultFolderOnlyWhenNoneIsSaved() {
         let defaults = MemorySettings()
         let core = FakeCore()

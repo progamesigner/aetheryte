@@ -283,6 +283,7 @@ pub struct App {
     /// The last email the page reported, sent back as a prefill after every ready.
     email: String,
     page_lock: logic::PageLock,
+    account_fill: logic::AccountFill,
     /// The last good world list; a failed refresh keeps showing it.
     worlds: Option<Vec<World>>,
     hold: Option<gio::ApplicationHoldGuard>,
@@ -405,6 +406,7 @@ impl Component for App {
             conflict_revision: String::new(),
             email: String::new(),
             page_lock: logic::PageLock::default(),
+            account_fill: logic::AccountFill::default(),
             worlds: None,
             hold: None,
             page_ready: false,
@@ -713,7 +715,7 @@ impl Component for App {
                             app.quit();
                         }
                     }
-                    Ok(_) => self.show_login(widgets),
+                    Ok(_) => self.show_login(widgets, &sender),
                     Err(error) => {
                         let message = Message::key("sync.failed").with("error", error);
                         self.fail(widgets, root, message)
@@ -1061,7 +1063,7 @@ impl Component for App {
                 {
                     self.config.here_mut().account = id;
                     save(&self.data, &self.config, widgets);
-                    self.refill(widgets, &sender);
+                    self.refill(widgets, &sender, true);
                 }
                 self.show_account(widgets);
             }
@@ -1095,7 +1097,7 @@ impl Component for App {
                 self.show_account(widgets);
                 self.refresh_accounts(widgets, &sender);
                 if form.password.is_none() && form.totp_key.is_none() {
-                    self.refill(widgets, &sender);
+                    self.refill(widgets, &sender, true);
                 }
                 // SecretStored fills the page once each is saved.
                 let input = sender.input_sender();
@@ -1138,7 +1140,7 @@ impl Component for App {
                     self.show_account(widgets);
                     self.refresh_accounts(widgets, &sender);
                     if self.config.here().account == id {
-                        self.refill(widgets, &sender);
+                        self.refill(widgets, &sender, true);
                     }
                 }
             }
@@ -1234,7 +1236,7 @@ impl Component for App {
                 }
                 self.refresh_accounts(widgets, &sender);
                 if self.config.here().account == id {
-                    self.refill(widgets, &sender);
+                    self.refill(widgets, &sender, true);
                 }
             }
             Msg::NewProfile => {
@@ -1928,11 +1930,9 @@ impl App {
     }
 
     /// Sends the picked account's email again and its password, after either changed.
-    fn refill(&self, widgets: &Widgets, sender: &ComponentSender<Self>) {
-        if let Some(account) = self
-            .config
-            .selected()
-            .filter(|_| self.phase == Phase::Ready)
+    fn refill(&mut self, widgets: &Widgets, sender: &ComponentSender<Self>, changed: bool) {
+        if self.account_fill.due(self.phase, changed)
+            && let Some(account) = self.config.selected()
         {
             post(
                 &widgets.web,
@@ -2052,9 +2052,10 @@ impl App {
         }
     }
 
-    fn show_login(&mut self, widgets: &Widgets) {
+    fn show_login(&mut self, widgets: &Widgets, sender: &ComponentSender<Self>) {
         self.retry = Retry::Prepare;
         self.set_phase(widgets, Phase::Ready);
+        self.refill(widgets, sender, false);
         self.set_status(widgets, None);
     }
 

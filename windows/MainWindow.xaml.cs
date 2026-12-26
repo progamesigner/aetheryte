@@ -333,6 +333,7 @@ public sealed partial class MainWindow : Window
             StopPlayTimer();
             ResetPage();
         }
+        if (to == LaunchPhase.Ready) FillPage(changed: false);
         // After a failed login the code sent is used up; the next try needs the next one.
         if (!OneTimeCode.Wanted(from) && OneTimeCode.Wanted(to)) FillTotp();
     }

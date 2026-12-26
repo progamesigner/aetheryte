@@ -17,6 +17,17 @@ internal sealed class PageGate(LaunchController controller)
     /// <summary>Changes whenever a page ends or starts; replies meant for an earlier page are dropped.</summary>
     public int Generation { get; private set; }
 
+    private bool _accountChanged;
+
+    // An install can keep the same page alive. Leave typed fields alone on ordinary retries.
+    public bool AccountFillDue(bool changed)
+    {
+        _accountChanged |= changed;
+        if (!_accountChanged || controller.Phase != LaunchPhase.Ready) return false;
+        _accountChanged = false;
+        return true;
+    }
+
     /// <summary>NavigationStarting or ProcessFailed.</summary>
     public void Gone()
     {

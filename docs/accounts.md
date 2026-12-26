@@ -4,6 +4,9 @@ Aetheryte can remember several game accounts. You pick one in the login area and
 fills in. Each account can also save its password and, if you choose, the key that generates its
 one-time password. Open the settings and go to 帳號 (accounts) to add or change one.
 
+If you pick an account when Aetheryte offers to install the game, the login form shows that
+account when the installation finishes.
+
 ## What is stored where
 
 | What | Where |

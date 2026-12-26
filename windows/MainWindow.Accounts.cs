@@ -103,10 +103,10 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Sends the picked account's email and clears the rest, then fills its saved secrets once read.</summary>
-    private void FillPage()
+    private void FillPage(bool changed = true)
     {
-        _typing = null;
-        if (_accounts.Selected is not { } account || _controller.Phase != LaunchPhase.Ready) return;
+        if (changed) _typing = null;
+        if (!_page.AccountFillDue(changed) || _accounts.Selected is not { } account) return;
         PostToPage(Json.Object(w =>
         {
             w.WriteString("type", "prefill");

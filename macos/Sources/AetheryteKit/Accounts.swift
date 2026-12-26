@@ -256,6 +256,7 @@ public final class AccountsModel: ObservableObject {
     private var totpGeneration = 0
     /// Bumped by every password fill, so a read that a later lock or pick overtook is dropped.
     private var passwordGeneration = 0
+    private var refillPending = false
     private var phaseWatch: AnyCancellable?
 
     public init(
@@ -274,7 +275,12 @@ public final class AccountsModel: ObservableObject {
         var wanted = true
         phaseWatch = controller.$phase.sink { [weak self] phase in
             let now = Self.wantsCode(phase)
-            if now, !wanted { self?.fillTotp() }
+            // Published sends the new phase before controller.phase changes.
+            if phase == .ready, self?.refillPending == true {
+                self?.fillSelection()
+            } else if now, !wanted {
+                self?.fillTotp()
+            }
             wanted = now
         }
     }
@@ -297,7 +303,13 @@ public final class AccountsModel: ObservableObject {
     /// Sends the picked account's email and clears the rest, then its saved secrets once read.
     public func refill() {
         typing = nil
-        guard let account = list.selected, controller.phase == .ready else { return }
+        refillPending = controller.phase != .ready
+        if !refillPending { fillSelection() }
+    }
+
+    private func fillSelection() {
+        refillPending = false
+        guard let account = list.selected else { return }
         send(["type": "prefill", "email": account.email, "password": "", "otp": "", "otpExpiresAt": NSNull()])
         fillPassword()
     }

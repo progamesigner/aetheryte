@@ -512,6 +512,19 @@ pub fn ready_messages(theme: Value, locked: bool, email: &str) -> Vec<Value> {
     messages
 }
 
+/// Remember a change during setup without overwriting typed fields on an ordinary retry.
+#[derive(Default)]
+pub struct AccountFill {
+    pending: bool,
+}
+
+impl AccountFill {
+    pub fn due(&mut self, phase: Phase, changed: bool) -> bool {
+        self.pending |= changed;
+        phase == Phase::Ready && std::mem::take(&mut self.pending)
+    }
+}
+
 /// What the host last told the page about its lock, so the two always agree.
 #[derive(Debug, Default)]
 pub struct PageLock {
@@ -1283,6 +1296,24 @@ mod tests {
             kinds(ready_messages(theme, false, "")),
             ["theme", "locale", "lock"]
         );
+    }
+
+    #[test]
+    fn account_changes_during_setup_fill_once_when_ready() {
+        for phase in [
+            Phase::Offer { resume: false },
+            Phase::Failed,
+            Phase::Conflict,
+        ] {
+            let mut fill = AccountFill::default();
+            assert!(!fill.due(phase, true));
+            assert!(!fill.due(Phase::Patching, false));
+            assert!(!fill.due(Phase::Syncing, false));
+            assert!(fill.due(Phase::Ready, false));
+            assert!(!fill.due(Phase::Ready, false));
+            assert!(fill.due(Phase::Ready, true));
+            assert!(!fill.due(Phase::Ready, false));
+        }
     }
 
     #[test]

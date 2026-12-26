@@ -173,6 +173,9 @@ public sealed class LaunchControllerTests : IDisposable
         controller.Start([]);
         await WaitFor(() => controller.Phase == LaunchPhase.AwaitingInstall);
 
+        var page = new PageGate(controller);
+        page.Fresh();
+        Assert.False(page.AccountFillDue(changed: true));
         Assert.Equal(new InstallOffer(resume, 100, 200), controller.Offer);
         Assert.False(controller.CanLogin);
         Assert.True(controller.CanChangeSettings);
@@ -181,6 +184,9 @@ public sealed class LaunchControllerTests : IDisposable
 
         controller.InstallGame();
         await WaitFor(() => controller.Phase == LaunchPhase.Ready);
+        Assert.True(page.AccountFillDue(changed: false));
+        Assert.False(page.AccountFillDue(changed: false));
+        Assert.True(page.AccountFillDue(changed: true));
         Assert.Equal(["check", "install", "check"], core.PatchCalls);
         Assert.Equal([true], core.InstallGames);
         Assert.Equal("2026.11.05.0000.0000", controller.GameVersion);
