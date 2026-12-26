@@ -12,7 +12,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex, mpsc};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -338,14 +338,8 @@ fn install_with(
 }
 
 enum Message {
-    Downloaded {
-        index: usize,
-        bytes: u64,
-    },
-    Ready {
-        index: usize,
-        result: Result<PathBuf, PatchError>,
-    },
+    Downloaded(u64),
+    Ready(Result<PathBuf, PatchError>),
 }
 
 /// Downloads on a worker thread up to `LOOKAHEAD` files ahead while this thread applies them
@@ -359,87 +353,68 @@ fn install_batch(
 ) -> Result<(), PatchError> {
     let count = patches.len();
     let total: u64 = patches.iter().map(|p| p.size).sum();
-    let before: Vec<u64> = patches
-        .iter()
-        .scan(0, |sum, p| {
-            let start = *sum;
-            *sum += p.size;
-            Some(start)
-        })
-        .collect();
     let cache = game_dir.join(CACHE_DIR);
     let stop = AtomicBool::new(false);
-    let applied = (Mutex::new(0usize), Condvar::new());
-
     std::thread::scope(|scope| {
         let (tx, rx) = mpsc::channel();
-        let (stop, applied, cache) = (&stop, &applied, &cache);
+        let (applied, slots) = mpsc::channel();
+        let stop = &stop;
         scope.spawn(move || {
             for (index, patch) in patches.iter().enumerate() {
-                {
-                    let (lock, ready) = applied;
-                    let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    while index >= *done + LOOKAHEAD && !stop.load(Ordering::Relaxed) {
-                        done = ready.wait(done).unwrap_or_else(|e| e.into_inner());
-                    }
+                // Each completed apply frees one cache slot. On failure the sender drops.
+                if index >= LOOKAHEAD && slots.recv().is_err() {
+                    return;
                 }
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
                 let dest = cache.join(patch.repository.to_string()).join(&patch.name);
                 let result = download::fetch(source, patch, &dest, stop, &mut |bytes| {
-                    let _ = tx.send(Message::Downloaded { index, bytes });
+                    let _ = tx.send(Message::Downloaded(bytes));
                 })
                 .map(|()| dest);
                 let failed = result.is_err();
-                if tx.send(Message::Ready { index, result }).is_err() || failed {
+                if tx.send(Message::Ready(result)).is_err() || failed {
                     return;
                 }
             }
         });
 
-        let result = (|| {
-            let mut ready: Vec<Option<PathBuf>> = vec![None; count];
-            let mut meter = Meter::default();
-            let mut next = 0;
-            while next < count {
-                match rx.recv() {
-                    Ok(Message::Downloaded { index, bytes }) => {
-                        let downloaded = before[index] + bytes;
+        // One downloader sends each file's progress followed by its result, in list order.
+        let mut meter = Meter::default();
+        let mut completed = 0;
+        let result = patches.iter().enumerate().try_for_each(|(index, patch)| {
+            let file = loop {
+                match rx.recv().map_err(|_| PatchError::Cancelled)? {
+                    Message::Ready(result) => break result?,
+                    Message::Downloaded(bytes) => {
+                        let downloaded = completed + bytes;
                         let speed = meter.record(Instant::now(), downloaded);
                         progress(PatchProgress::Downloading {
                             index,
                             count,
-                            name: patches[index].name.clone(),
+                            name: patch.name.clone(),
                             downloaded,
                             total,
                             bytes_per_second: speed,
                             eta_seconds: (speed > 0).then(|| (total - downloaded).div_ceil(speed)),
-                        })
+                        });
                     }
-                    Ok(Message::Ready { index, result }) => ready[index] = Some(result?),
-                    Err(_) => return Err(PatchError::Cancelled),
                 }
-                while let Some(file) = ready.get_mut(next).and_then(Option::take) {
-                    let patch = &patches[next];
-                    progress(PatchProgress::Applying {
-                        index: next,
-                        count,
-                        name: patch.name.clone(),
-                        downloaded: before[next] + patch.size,
-                        total,
-                    });
-                    apply_one(game_dir, patch, &file, running)?;
-                    next += 1;
-                    let (lock, wake) = applied;
-                    *lock.lock().unwrap_or_else(|e| e.into_inner()) = next;
-                    wake.notify_all();
-                }
-            }
+            };
+            completed += patch.size;
+            progress(PatchProgress::Applying {
+                index,
+                count,
+                name: patch.name.clone(),
+                downloaded: completed,
+                total,
+            });
+            apply_one(game_dir, patch, &file, running)?;
+            let _ = applied.send(());
             Ok(())
-        })();
+        });
         stop.store(true, Ordering::Relaxed);
-        applied.1.notify_all();
         result
     })
 }
@@ -551,6 +526,7 @@ pub(crate) mod tests {
     use super::*;
     use std::collections::HashMap;
     use std::io::Read;
+    use std::sync::Mutex;
     use zipatch::tests::{Builder, snapshot};
 
     /// fsync is slow on network disks; tmpfs keeps property tests fast where it exists.
@@ -710,7 +686,43 @@ pub(crate) mod tests {
             })
             .collect();
         assert_eq!(applied, [(0, false), (1, false), (2, true)]);
+        let mut committed = 0;
+        let mut next = 0;
+        for event in &events {
+            match event {
+                PatchProgress::Downloading {
+                    index, downloaded, ..
+                } => {
+                    assert_eq!(*index, next);
+                    assert!((committed..=committed + f.catalog[next].size).contains(downloaded));
+                }
+                PatchProgress::Applying { downloaded, .. } => {
+                    committed += f.catalog[next].size;
+                    assert_eq!(*downloaded, committed);
+                    next += 1;
+                }
+                PatchProgress::Checking => {}
+            }
+        }
         assert_eq!(events.first(), Some(&PatchProgress::Checking));
+    }
+
+    #[test]
+    fn failed_apply_stops_downloads_at_the_cache_limit() {
+        let f = fixture();
+        let error =
+            install_batch(&f.game_dir, &f.catalog, &f.server, &|_| true, &mut |_| {}).unwrap_err();
+        assert!(matches!(error, PatchError::GameRunning));
+        let requests = f.server.requests.lock().unwrap();
+        assert!((1..=LOOKAHEAD).contains(&requests.len()));
+        assert_eq!(
+            InstalledVersions::read(&f.game_dir)
+                .unwrap()
+                .game
+                .unwrap()
+                .to_string(),
+            "2026.11.02.0000.0000"
+        );
     }
 
     #[test]

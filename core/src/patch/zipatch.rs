@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
-use flate2::read::DeflateDecoder;
+use flate2::bufread::DeflateDecoder;
 use thiserror::Error;
 
 const MAGIC: [u8; 12] = *b"\x91ZIPATCH\r\n\x1a\n";
@@ -43,12 +43,25 @@ fn bad(reason: impl Into<String>) -> ZiPatchError {
 pub fn validate(path: &Path, root: &Path) -> Result<()> {
     let mut guard = PathGuard::new(root);
     walk(path, |op| {
-        for target in op.paths() {
-            guard.check(&target)?;
-        }
-        if let Op::AddFile { blocks, .. } = &op {
-            for block in blocks {
-                block.inflate(&mut io::sink())?;
+        match op {
+            Op::Nothing => {}
+            Op::RemoveAll(expansion) => {
+                for folder in removable_folders(expansion) {
+                    guard.check(&folder)?;
+                }
+            }
+            Op::AddFile { file, blocks, .. } => {
+                guard.check(&file)?;
+                for block in blocks {
+                    block.inflate(&mut io::sink())?;
+                }
+            }
+            Op::Write { file, .. }
+            | Op::EmptyBlocks { file, .. }
+            | Op::DeleteFile(file)
+            | Op::MakeDir(file)
+            | Op::RemoveDir(file) => {
+                guard.check(&file)?;
             }
         }
         Ok(true)
@@ -83,9 +96,8 @@ fn apply_limited(path: &Path, root: &Path, limit: usize) -> Result<()> {
 
 /// Reads chunks in order and hands each operation to `visit` until it returns `false` or EOF_.
 fn walk(path: &Path, mut visit: impl FnMut(Op<'_>) -> Result<bool>) -> Result<()> {
-    let mut file = File::open(path)?;
-    let length = file.seek(SeekFrom::End(0))?;
-    file.rewind()?;
+    let file = File::open(path)?;
+    let length = file.metadata()?.len();
     let mut reader = BufReader::with_capacity(1 << 20, file);
     let mut magic = [0; 12];
     reader
@@ -95,7 +107,7 @@ fn walk(path: &Path, mut visit: impl FnMut(Op<'_>) -> Result<bool>) -> Result<()
         return Err(ZiPatchError::Magic);
     }
     let mut offset = MAGIC.len() as u64;
-    let mut body = Vec::new();
+    let mut buffer = Vec::new();
     let mut platform = Platform::Win32;
     loop {
         let at = |error: ZiPatchError| match error {
@@ -106,30 +118,33 @@ fn walk(path: &Path, mut visit: impl FnMut(Op<'_>) -> Result<bool>) -> Result<()
         if reader.read_exact(&mut head).is_err() {
             return Err(ZiPatchError::Truncated);
         }
-        let size = u32::from_be_bytes(head[..4].try_into().unwrap()) as u64;
-        if offset + 12 + size > length {
+        let size = u32::from_be_bytes(head[..4].try_into().unwrap()) as usize;
+        let next = offset + 12 + size as u64;
+        if next > length {
             return Err(ZiPatchError::Truncated);
         }
         let kind: [u8; 4] = head[4..].try_into().unwrap();
-        body.clear();
-        body.resize(size as usize, 0);
-        reader.read_exact(&mut body)?;
+        if size > buffer.len() {
+            buffer.resize(size, 0);
+        }
+        let body = &mut buffer[..size];
+        reader.read_exact(body)?;
         let mut crc = [0; 4];
         reader.read_exact(&mut crc)?;
         let mut hasher = crc32fast::Hasher::new();
         hasher.update(&kind);
-        hasher.update(&body);
+        hasher.update(body);
         if hasher.finalize() != u32::from_be_bytes(crc) {
             return Err(at(bad("CRC32 mismatch")));
         }
         if &kind == b"EOF_" {
             return Ok(());
         }
-        let op = parse(kind, &body, &mut platform).map_err(at)?;
+        let op = parse(kind, body, &mut platform).map_err(at)?;
         if !visit(op).map_err(at)? {
             return Ok(());
         }
-        offset += 12 + size;
+        offset = next;
     }
 }
 
@@ -173,21 +188,6 @@ enum Op<'a> {
     MakeDir(PathBuf),
     RemoveDir(PathBuf),
     RemoveAll(u8),
-}
-
-impl Op<'_> {
-    fn paths(&self) -> Vec<PathBuf> {
-        match self {
-            Op::Nothing => Vec::new(),
-            Op::Write { file, .. }
-            | Op::EmptyBlocks { file, .. }
-            | Op::AddFile { file, .. }
-            | Op::DeleteFile(file)
-            | Op::MakeDir(file)
-            | Op::RemoveDir(file) => vec![file.clone()],
-            Op::RemoveAll(expansion) => removable_folders(*expansion).to_vec(),
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -457,25 +457,23 @@ impl PathGuard {
 
     fn check(&mut self, relative: &Path) -> Result<PathBuf> {
         let mut path = self.root.clone();
-        not_a_link(&path)?;
+        checked_directory(&path)?;
         for component in relative.components() {
             if !matches!(component, Component::Normal(_)) {
                 return Err(ZiPatchError::UnsafePath(relative.display().to_string()));
             }
             path.push(component);
             // Folders are cached once seen; the last component may change during the patch.
-            if !self.checked.contains(&path) {
-                not_a_link(&path)?;
-                if path.is_dir() {
-                    self.checked.insert(path.clone());
-                }
+            if !self.checked.contains(&path) && checked_directory(&path)? {
+                self.checked.insert(path.clone());
             }
         }
         Ok(path)
     }
 }
 
-fn not_a_link(path: &Path) -> Result<()> {
+/// Reject links and report whether this component is an existing directory.
+fn checked_directory(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             #[cfg(windows)]
@@ -488,9 +486,9 @@ fn not_a_link(path: &Path) -> Result<()> {
             if meta.file_type().is_symlink() {
                 return Err(ZiPatchError::UnsafePath(path.display().to_string()));
             }
-            Ok(())
+            Ok(meta.is_dir())
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error.into()),
     }
 }
@@ -573,12 +571,12 @@ impl Writer {
 
     fn open(&mut self, relative: &Path, offset: u64, add: bool) -> Result<&mut File> {
         let path = self.guard.check(relative)?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let file = match self.files.entry(path) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
+                if let Some(parent) = entry.key().parent() {
+                    fs::create_dir_all(parent)?;
+                }
                 let file = OpenOptions::new()
                     .write(true)
                     .create(true)
@@ -850,6 +848,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn compressed_blocks_must_inflate_to_exactly_the_declared_size() {
+        let content = vec![7; 65_537];
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::none());
+        encoder.write_all(&content).unwrap();
+        let data = encoder.finish().unwrap();
+        for size in [65_536, 65_537, 65_538] {
+            let block = Block {
+                data: &data,
+                size,
+                compressed: true,
+            };
+            let mut out = Vec::new();
+            let result = block.inflate(&mut out);
+            if size == content.len() as u64 {
+                result.unwrap();
+                assert_eq!(out, content);
+            } else {
+                assert!(matches!(result, Err(ZiPatchError::Chunk { .. })));
+            }
+        }
+    }
+
+    #[test]
     fn rejects_bad_crc_truncation_and_unsafe_paths_before_writing() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("game");
@@ -896,6 +917,25 @@ pub(crate) mod tests {
             );
         }
         assert!(!root.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repeated_writes_recheck_the_open_file_for_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let relative = Path::new("data/file");
+        let mut writer = Writer {
+            guard: PathGuard::new(root),
+            files: HashMap::new(),
+        };
+        writer.open(relative, 0, false).unwrap();
+        fs::remove_file(root.join(relative)).unwrap();
+        std::os::unix::fs::symlink(root.join("outside"), root.join(relative)).unwrap();
+        assert!(matches!(
+            writer.open(relative, 128, false),
+            Err(ZiPatchError::UnsafePath(_))
+        ));
     }
 
     #[cfg(unix)]
@@ -1028,6 +1068,24 @@ pub(crate) mod tests {
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn varying_chunk_sizes_write_exactly_the_declared_bytes(
+            sizes in prop::collection::vec(1usize..64, 2..16),
+        ) {
+            let dir = tempfile::tempdir_in(crate::patch::tests::scratch()).unwrap();
+            let mut patch = Builder::new();
+            let mut expected = Vec::new();
+            for (i, size) in sizes.into_iter().enumerate() {
+                let data = vec![i as u8 + 1; size * 128];
+                patch.add_data(0, (expected.len() / 128) as u32, &data, 0);
+                expected.extend(data);
+            }
+            let file = write_patch(dir.path(), &patch.finish());
+            validate(&file, dir.path()).unwrap();
+            apply(&file, dir.path()).unwrap();
+            prop_assert_eq!(fs::read(dir.path().join("sqpack/ffxiv/0a0000.win32.dat0")).unwrap(), expected);
+        }
 
         /// The property resuming depends on: stopping after any operation and then applying the
         /// whole file again leaves exactly what one uninterrupted apply leaves.
