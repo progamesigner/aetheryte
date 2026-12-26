@@ -322,11 +322,11 @@ fn client() -> Result<Client> {
 pub fn check(request: &CheckRequest) -> Result<Option<Available>> {
     let keys = parse_keys(PUBLIC_KEYS)?;
     let override_url = std::env::var(SOURCE_ENV).ok().filter(|url| !url.is_empty());
-    let sources: Vec<&str> = match &override_url {
-        Some(url) => vec![url.as_str()],
-        None => SOURCES.to_vec(),
+    let sources: &[&str] = match &override_url {
+        Some(url) => &[url.as_str()],
+        None => SOURCES,
     };
-    check_with(&client()?, &sources, &keys, request)
+    check_with(&client()?, sources, &keys, request)
 }
 
 pub fn check_with(
@@ -337,7 +337,9 @@ pub fn check_with(
 ) -> Result<Option<Available>> {
     let current = Version::parse(&request.current)
         .ok_or_else(|| UpdateError::Parse(format!("current version {}", request.current)))?;
-    let manifest = fetch_manifest(fetch, sources, keys)?;
+    let mut manifest = first_success(sources, "no update source", |url| {
+        fetch_one(fetch, url, keys)
+    })?;
     let latest = Version::parse(&manifest.version)
         .ok_or_else(|| UpdateError::Parse(format!("version {}", manifest.version)))?;
     if latest <= current {
@@ -346,7 +348,7 @@ pub fn check_with(
     let file = request
         .file
         .as_ref()
-        .and_then(|name| manifest.files.get(name).cloned());
+        .and_then(|name| manifest.files.remove(name));
     Ok(Some(Available {
         version: latest.to_string(),
         notes_url: manifest.notes_url,
@@ -355,16 +357,20 @@ pub fn check_with(
     }))
 }
 
-/// The first source whose manifest verifies and parses; otherwise the last source's error.
-fn fetch_manifest(fetch: &dyn Fetch, sources: &[&str], keys: &[PublicKey]) -> Result<Manifest> {
-    let mut last = UpdateError::Network("no update source".into());
-    for source in sources {
-        match fetch_one(fetch, source, keys) {
-            Ok(manifest) => return Ok(manifest),
-            Err(error) => last = error,
+/// Try URLs in order. Local I/O errors are fatal, otherwise report the last failure.
+fn first_success<T>(
+    urls: &[impl AsRef<str>],
+    empty: &str,
+    mut attempt: impl FnMut(&str) -> Result<T>,
+) -> Result<T> {
+    let mut last = None;
+    for url in urls {
+        match attempt(url.as_ref()) {
+            Err(error) if !matches!(error, UpdateError::Io(_)) => last = Some(error),
+            result => return result,
         }
     }
-    Err(last)
+    Err(last.unwrap_or_else(|| UpdateError::Network(empty.into())))
 }
 
 fn fetch_one(fetch: &dyn Fetch, source: &str, keys: &[PublicKey]) -> Result<Manifest> {
@@ -391,25 +397,20 @@ fn read_limited(fetch: &dyn Fetch, url: &str) -> Result<Vec<u8>> {
 /// safe while any one algorithm holds. Lines in an unknown algorithm are skipped.
 pub fn verify(keys: &[PublicKey], message: &[u8], signatures: &[u8]) -> Result<()> {
     let text = std::str::from_utf8(signatures).map_err(|_| UpdateError::BadSignature)?;
-    let signatures: Vec<(Algorithm, Vec<u8>)> = text
-        .lines()
-        .filter_map(|line| {
-            let (name, hex) = line.trim().split_once(' ')?;
-            Some((Algorithm::parse(name)?, from_hex(hex.trim())?))
-        })
-        .collect();
+    let lines = text.lines().filter_map(|line| line.trim().split_once(' '));
     let required: BTreeSet<Algorithm> = keys.iter().map(|key| key.algorithm).collect();
     if required.is_empty() {
         return Err(UpdateError::NotConfigured);
     }
     for algorithm in required {
-        let signed = signatures
-            .iter()
-            .filter(|(of, _)| *of == algorithm)
-            .any(|(_, signature)| {
+        let signed = lines
+            .clone()
+            .filter(|(name, _)| *name == algorithm.name())
+            .filter_map(|(_, hex)| from_hex(hex.trim()))
+            .any(|signature| {
                 keys.iter()
                     .filter(|key| key.algorithm == algorithm)
-                    .any(|key| algorithm.verify(&key.bytes, message, signature))
+                    .any(|key| algorithm.verify(&key.bytes, message, &signature))
             });
         if !signed {
             return Err(UpdateError::BadSignature);
@@ -443,23 +444,13 @@ pub fn download_with(
         fs::create_dir_all(parent)?;
     }
     let part = part_path(&request.dest);
-    let mut last = UpdateError::Network("the update has no download URL".into());
-    for url in &file.urls {
-        match receive(fetch, url, file, &part, progress) {
-            Ok(()) => {
-                fs::rename(&part, &request.dest)?;
-                return Ok(());
-            }
-            Err(error) => {
-                let _ = fs::remove_file(&part);
-                if let UpdateError::Io(_) = error {
-                    return Err(error);
-                }
-                last = error;
-            }
-        }
-    }
-    Err(last)
+    first_success(&file.urls, "the update has no download URL", |url| {
+        receive(fetch, url, file, &part, progress).inspect_err(|_| {
+            let _ = fs::remove_file(&part);
+        })
+    })?;
+    fs::rename(part, &request.dest)?;
+    Ok(())
 }
 
 fn part_path(dest: &Path) -> PathBuf {
@@ -480,11 +471,11 @@ fn receive(
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; BUFFER];
     let mut done = 0u64;
-    progress(DownloadProgress {
-        downloaded: 0,
-        total: file.size,
-    });
     loop {
+        progress(DownloadProgress {
+            downloaded: done,
+            total: file.size,
+        });
         let n = reader
             .read(&mut buffer)
             .map_err(|e| UpdateError::Network(e.to_string()))?;
@@ -499,10 +490,6 @@ fn receive(
         }
         out.write_all(&buffer[..n])?;
         hasher.update(&buffer[..n]);
-        progress(DownloadProgress {
-            downloaded: done,
-            total: file.size,
-        });
     }
     if done != file.size {
         return Err(UpdateError::Network(format!("{url} ended early")));
@@ -864,10 +851,15 @@ mod tests {
             ),
             dest: dir.path().join("setup.exe"),
         };
-        let mut last = None;
-        download_with(&fake, &request, &mut |p| last = Some(p)).unwrap();
+        let size = body.len() as u64;
+        let mut progress = Vec::new();
+        download_with(&fake, &request, &mut |p| {
+            assert_eq!(p.total, size);
+            progress.push(p.downloaded);
+        })
+        .unwrap();
         assert_eq!(fs::read(&request.dest).unwrap(), body);
-        assert_eq!(last.unwrap().downloaded, body.len() as u64);
+        assert_eq!(progress, [0, size, 0, size]);
         assert!(!part_path(&request.dest).exists());
     }
 
@@ -901,6 +893,71 @@ mod tests {
         let fake = Fake::default();
         download_with(&fake, &request, &mut |_| {}).unwrap();
         assert!(fake.asked.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_valid_signature_does_not_excuse_invalid_utf8_later() {
+        let keys = parse_keys(OPENSSL_KEYS).unwrap();
+        let mut signatures = OPENSSL_SIGNATURES.as_bytes().to_vec();
+        signatures.extend_from_slice(b"\n\xff");
+        assert!(matches!(
+            verify(&keys, OPENSSL_MANIFEST, &signatures),
+            Err(UpdateError::BadSignature)
+        ));
+    }
+
+    #[test]
+    fn a_local_write_failure_stops_before_the_next_mirror() {
+        let dir = tempfile::tempdir().unwrap();
+        let request = DownloadRequest {
+            file: file_for(b"new", &["a", "b"]),
+            dest: dir.path().join("setup"),
+        };
+        fs::create_dir(part_path(&request.dest)).unwrap();
+        let fake = Fake::default().with("a", b"new");
+        let error = download_with(&fake, &request, &mut |_| {}).unwrap_err();
+        assert_eq!(error.kind(), "io");
+        assert_eq!(*fake.asked.borrow(), ["a"]);
+        assert!(!request.dest.exists());
+    }
+
+    #[test]
+    fn mirrors_stop_at_first_match_or_report_last_error() {
+        let cases: &[(&[&str], Option<&str>)] = &[
+            (&[], Some("network")),
+            (&["down", "short", "long"], Some("mismatch")),
+            (&["bad", "down"], Some("network")),
+            (&["long", "short"], Some("network")),
+            (&["short", "bad"], Some("mismatch")),
+            (&["long", "short", "bad", "good", "down"], None),
+        ];
+        for &(urls, failure) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let request = DownloadRequest {
+                file: file_for(b"new", urls),
+                dest: dir.path().join("setup"),
+            };
+            fs::write(&request.dest, b"old").unwrap();
+            let fake = Fake::default()
+                .with("short", b"ne")
+                .with("long", b"new!")
+                .with("bad", b"bad")
+                .with("good", b"new");
+            let result = download_with(&fake, &request, &mut |_| {});
+            let tried = urls
+                .iter()
+                .position(|url| *url == "good")
+                .map_or(urls.len(), |i| i + 1);
+            assert_eq!(&fake.asked.borrow()[..], &urls[..tried]);
+            assert!(!part_path(&request.dest).exists());
+            if let Some(kind) = failure {
+                assert_eq!(result.unwrap_err().kind(), kind);
+                assert_eq!(fs::read(&request.dest).unwrap(), b"old");
+            } else {
+                result.unwrap();
+                assert_eq!(fs::read(&request.dest).unwrap(), b"new");
+            }
+        }
     }
 
     fn version() -> impl Strategy<Value = Version> {
