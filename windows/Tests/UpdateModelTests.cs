@@ -147,7 +147,8 @@ public sealed class UpdateModelTests
     {
         var core = new FakeUpdateCore { CheckReply = Found };
         var runner = new FakeRunner();
-        var updates = Model(core, runner);
+        // Construct off xUnit's context so progress runs inline before the download returns.
+        var updates = await Task.Run(() => Model(core, runner));
         await updates.CheckAsync();
         Assert.Equal(UpdateStage.Available, updates.Stage);
         Assert.Equal("0.3.0", updates.Info!.Version);
@@ -156,7 +157,13 @@ public sealed class UpdateModelTests
         Assert.Equal(["New"], updates.Info.Highlights("ja"));
         Assert.Equal(19000000, updates.Info.Size);
 
+        var progress = new List<long>();
+        updates.Changed += () =>
+        {
+            if (updates.Stage == UpdateStage.Downloading) progress.Add(updates.Downloaded);
+        };
         await updates.DownloadAsync();
+        Assert.Contains(9500000L, progress);
         Assert.Equal(UpdateStage.Ready, updates.Stage);
         Assert.Equal(19000000, updates.Downloaded);
         var request = core.Downloads.Single();
