@@ -67,6 +67,11 @@ launcher shows each file that differs and asks which copy to keep: 這台電腦 
 同步資料夾 (the sync folder). It applies your choices and saves the result. Nothing is
 overwritten before you choose.
 
+If two computers save changes before they receive each other's updates, the two choices may
+leave out a version of a file. In that case sync stops before changing any files. Keep your
+copies and check the conflict on the other computer. If the launcher asks which copies to keep
+there, review each choice before applying it. Then retry sync on this computer.
+
 A failure or a conflict after the game exits brings the launcher window back with a notification,
 so you do not lose a session's changes without knowing.
 

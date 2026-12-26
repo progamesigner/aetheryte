@@ -339,6 +339,9 @@ impl From<&SyncError> for Message {
             SyncError::MissingChoice(file) => {
                 Self::key("error.sync_choice").with("file", file.as_str())
             }
+            SyncError::HiddenVersion(file) => {
+                Self::key("error.sync_hidden_version").with("file", file.as_str())
+            }
         }
     }
 }

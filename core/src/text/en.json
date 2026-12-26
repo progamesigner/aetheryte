@@ -403,6 +403,7 @@
   "error.proton_host": "Proton needs an x86_64 Linux computer.",
   "error.sync_file": "Couldn’t process {path}: {detail}",
   "error.sync_damaged": "The sync folder is incomplete or damaged: {detail}",
+  "error.sync_hidden_version": "This computer can’t show every version of {file}. Review the conflict on another computer.",
   "error.sync_choice": "No version was chosen for {file}.",
   "error.update_mismatch": "The downloaded update failed its check. Try again.",
   "error.totp_unsupported": "This kind of one-time password isn’t supported: {detail}",

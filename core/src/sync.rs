@@ -93,6 +93,8 @@ pub enum SyncError {
     InvalidProfile(String),
     #[error("no choice for conflicting file {0}")]
     MissingChoice(String),
+    #[error("the available choices omit a version of {0}")]
+    HiddenVersion(String),
 }
 
 pub type Result<T> = std::result::Result<T, SyncError>;
@@ -196,8 +198,18 @@ impl Context {
         let local = scan(&spec.user_path)?;
         state?;
         let remote = heads.iter().max_by_key(|(id, s)| (s.created_at, *id));
-        let diverged =
-            remote.is_some_and(|(_, newest)| heads.values().any(|s| s.files != newest.files));
+        let mut diverged = false;
+        if let Some((_, newest)) = remote {
+            for head in heads.values().filter(|s| s.files != newest.files) {
+                diverged = true;
+                // Resolve records every head as a parent, so both choices must cover every version.
+                for path in differing(&head.files, &newest.files) {
+                    if head.files.get(path) != local.get(path) {
+                        return Err(SyncError::HiddenVersion(path.clone()));
+                    }
+                }
+            }
+        }
         Ok(Self {
             store,
             local,
@@ -770,6 +782,63 @@ mod tests {
         parents.sort();
         assert_eq!(saved.parents, parents);
         assert_eq!(pull(&a.spec).unwrap(), SyncOutcome::UpToDate);
+    }
+
+    #[test]
+    fn a_head_with_an_unlisted_file_blocks_sync_before_any_write() {
+        let (_store, a, _) = setup();
+        let spec = &a.spec;
+        let file = spec.user_path.join("MACROSYS.DAT");
+        fs::write(&file, b"base").unwrap();
+        push(spec).unwrap();
+        let state = fs::read(&spec.state_file).unwrap();
+        let store = Store::new(spec).unwrap();
+        let mut files = scan(&spec.user_path).unwrap();
+        files.insert("HOTBAR.DAT".into(), sha256_hex(b"base"));
+        store
+            .put_snapshot(&Snapshot {
+                parents: vec![],
+                machine: "other".into(),
+                created_at: 0,
+                files,
+            })
+            .unwrap();
+        let heads = store.snapshots(None).unwrap().1;
+        let blocked = |result| {
+            assert!(matches!(result, Err(SyncError::HiddenVersion(path)) if path == "HOTBAR.DAT"));
+        };
+        blocked(pull(spec));
+        fs::write(&file, b"edited").unwrap();
+        blocked(push(spec));
+        let choices = BTreeMap::from([("MACROSYS.DAT".into(), Side::Remote)]);
+        blocked(resolve(spec, &choices));
+        assert_eq!(fs::read(file).unwrap(), b"edited");
+        assert_eq!(fs::read(&spec.state_file).unwrap(), state);
+        assert_eq!(store.snapshots(None).unwrap().1, heads);
+    }
+
+    #[test]
+    fn a_deletion_on_another_head_counts_as_a_version_of_a_listed_file() {
+        let (_store, a, _) = setup();
+        let file = a.spec.user_path.join("HOTBAR.DAT");
+        fs::write(&file, b"base").unwrap();
+        push(&a.spec).unwrap();
+        fs::write(&file, b"edited").unwrap();
+        Store::new(&a.spec)
+            .unwrap()
+            .put_snapshot(&Snapshot {
+                parents: vec![],
+                machine: "other".into(),
+                created_at: 0,
+                files: Tree::new(),
+            })
+            .unwrap();
+        let choices = BTreeMap::from([("HOTBAR.DAT".into(), Side::Remote)]);
+        assert!(matches!(
+            resolve(&a.spec, &choices),
+            Err(SyncError::HiddenVersion(path)) if path == "HOTBAR.DAT"
+        ));
+        assert_eq!(fs::read(file).unwrap(), b"edited");
     }
 
     #[test]

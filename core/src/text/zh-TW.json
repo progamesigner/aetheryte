@@ -403,6 +403,7 @@
   "error.proton_host": "Proton 需要 x86_64 的 Linux 電腦。",
   "error.sync_file": "無法處理 {path}：{detail}",
   "error.sync_damaged": "同步資料夾不完整或損壞：{detail}",
+  "error.sync_hidden_version": "這台電腦無法列出 {file} 的所有版本。請到另一台電腦檢查同步衝突。",
   "error.sync_choice": "還沒有選擇 {file} 要保留的版本。",
   "error.update_mismatch": "下載的更新驗證失敗，請重試。",
   "error.totp_unsupported": "不支援這種一次性密碼：{detail}",

@@ -403,6 +403,7 @@
   "error.proton_host": "Protonにはx86_64のLinuxコンピュータが必要です。",
   "error.sync_file": "{path} を処理できませんでした：{detail}",
   "error.sync_damaged": "同期フォルダが不完全か、破損しています：{detail}",
+  "error.sync_hidden_version": "このコンピュータでは {file} のすべてのバージョンを表示できません。別のコンピュータで同期の競合を確認してください。",
   "error.sync_choice": "{file}の残す方が選ばれていません。",
   "error.update_mismatch": "ダウンロードしたアップデートを検証できませんでした。もう一度お試しください。",
   "error.totp_unsupported": "この種類のワンタイムパスワードには対応していません：{detail}",
