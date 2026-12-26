@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::sync::LazyLock;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -18,54 +18,55 @@ use crate::totp::TotpError;
 use crate::update::UpdateError;
 use crate::wine::WineError;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Language {
-    #[serde(rename = "zh-TW")]
-    Chinese,
-    #[serde(rename = "en")]
-    English,
-    #[serde(rename = "ja")]
-    Japanese,
+// Keep the saved tag, menu order, native name and translation file together.
+macro_rules! languages {
+    ($($variant:ident, $tag:literal, $name:literal;)+) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        pub enum Language {
+            $(#[serde(rename = $tag)] $variant,)+
+        }
+
+        impl Language {
+            pub const ALL: [Self; [$($tag),+].len()] = [$(Self::$variant),+];
+
+            pub fn tag(self) -> &'static str {
+                match self { $(Self::$variant => $tag,)+ }
+            }
+
+            pub fn name(self) -> &'static str {
+                match self { $(Self::$variant => $name,)+ }
+            }
+
+            fn source(self) -> Texts {
+                let json = match self {
+                    $(Self::$variant => include_str!(concat!("text/", $tag, ".json")),)+
+                };
+                serde_json::from_str(json).expect("checked by a test")
+            }
+        }
+    };
+}
+
+languages! {
+    Chinese, "zh-TW", "繁體中文";
+    English, "en", "English";
+    Japanese, "ja", "日本語";
 }
 
 impl Language {
-    /// In the order to offer them, after the choice that follows the system.
-    pub const ALL: [Self; 3] = [Self::Chinese, Self::English, Self::Japanese];
-
-    pub fn tag(self) -> &'static str {
-        match self {
-            Self::Chinese => "zh-TW",
-            Self::English => "en",
-            Self::Japanese => "ja",
-        }
-    }
-
-    /// In the language itself, whatever the interface shows.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Chinese => "繁體中文",
-            Self::English => "English",
-            Self::Japanese => "日本語",
-        }
-    }
-
-    /// The saved choice, or else what suits the system's language, such as `zh-Hant-TW` or `zh_TW.UTF-8`.
+    /// The saved choice, or the system language, such as `zh-Hant-TW` or `zh_TW.UTF-8`.
     pub fn choose(saved: Option<&str>, system: &str) -> Self {
         fn primary(tag: &str) -> &str {
             tag.split(['-', '_', '.']).next().unwrap_or_default()
         }
-        let find = |suits: &dyn Fn(&str) -> bool| Self::ALL.into_iter().find(|l| suits(l.tag()));
-        find(&|tag| Some(tag) == saved)
-            .or_else(|| find(&|tag| primary(tag).eq_ignore_ascii_case(primary(system))))
-            .unwrap_or(Self::English)
-    }
-
-    fn source(self) -> &'static str {
-        match self {
-            Self::Chinese => include_str!("text/zh-TW.json"),
-            Self::English => include_str!("text/en.json"),
-            Self::Japanese => include_str!("text/ja.json"),
+        if let Some(language) = Self::ALL.into_iter().find(|l| Some(l.tag()) == saved) {
+            return language;
         }
+        let system = primary(system);
+        Self::ALL
+            .into_iter()
+            .find(|l| primary(l.tag()).eq_ignore_ascii_case(system))
+            .unwrap_or(Self::English)
     }
 }
 
@@ -78,38 +79,29 @@ pub enum Platform {
     Linux,
 }
 
-const PLATFORMS: [(&str, Platform); 3] = [
-    (".mac", Platform::Mac),
-    (".win", Platform::Win),
-    (".linux", Platform::Linux),
-];
+// In Platform declaration order.
+const SUFFIXES: [&str; 3] = [".mac", ".win", ".linux"];
 
 pub type Texts = HashMap<&'static str, &'static str>;
 
-static SOURCES: LazyLock<[Texts; Language::ALL.len()]> = LazyLock::new(|| {
-    Language::ALL.map(|lang| serde_json::from_str(lang.source()).expect("checked by a test"))
-});
-
 /// A platform's texts by key; `name.mac` becomes `name` there and is left out elsewhere.
 pub fn texts(language: Language, platform: Platform) -> Texts {
-    let source = &SOURCES[language as usize];
-    let mut texts = Texts::new();
-    for (&key, &text) in source {
-        match PLATFORMS
-            .iter()
-            .find_map(|(suffix, of)| Some((key.strip_suffix(suffix)?, of)))
-        {
-            Some((key, of)) if *of == platform => {
-                texts.insert(key, text);
-            }
-            Some(_) => {}
-            // Whatever the order, the platform's own words win.
-            None => {
-                texts.entry(key).or_insert(text);
-            }
-        }
-    }
-    texts
+    static CATALOGS: [[OnceLock<Texts>; SUFFIXES.len()]; Language::ALL.len()] =
+        [const { [const { OnceLock::new() }; SUFFIXES.len()] }; Language::ALL.len()];
+
+    CATALOGS[language as usize][platform as usize]
+        .get_or_init(|| {
+            let mut texts = language.source();
+            let suffix = SUFFIXES[platform as usize];
+            let overrides: Vec<_> = texts
+                .extract_if(|key, _| SUFFIXES.iter().any(|s| key.ends_with(s)))
+                .filter_map(|(key, text)| Some((key.strip_suffix(suffix)?, text)))
+                .collect();
+            // Apply overrides last so they win regardless of map order.
+            texts.extend(overrides);
+            texts
+        })
+        .clone()
 }
 
 /// Something to tell the player, kept as a key so that it follows a change of language.
@@ -388,9 +380,56 @@ mod tests {
     }
 
     #[test]
+    fn language_order_tags_and_saved_choices_agree() {
+        for (index, language) in Language::ALL.into_iter().enumerate() {
+            assert_eq!(language as usize, index);
+            let tag = language.tag();
+            assert_eq!(serde_json::to_value(language).unwrap(), tag);
+            assert_eq!(
+                serde_json::from_value::<Language>(tag.into()).unwrap(),
+                language
+            );
+            for system in Language::ALL {
+                assert_eq!(Language::choose(Some(tag), system.tag()), language);
+            }
+        }
+        assert_eq!(Language::choose(Some("JA"), "zh"), Language::Chinese);
+    }
+
+    #[test]
+    fn every_platform_gets_exactly_its_overrides_and_the_common_words() {
+        for language in Language::ALL {
+            let source = &language.source();
+            for (platform, suffix) in [
+                (Platform::Mac, ".mac"),
+                (Platform::Win, ".win"),
+                (Platform::Linux, ".linux"),
+            ] {
+                let mut expected = Texts::new();
+                for (&key, &value) in source {
+                    if !key.ends_with(".mac") && !key.ends_with(".win") && !key.ends_with(".linux")
+                    {
+                        expected.insert(key, value);
+                    }
+                }
+                for (&key, &value) in source {
+                    if let Some(base) = key.strip_suffix(suffix) {
+                        expected.insert(base, value);
+                    }
+                }
+                let mut actual = texts(language, platform);
+                assert_eq!(actual, expected, "{language:?} {platform:?}");
+                actual.clear();
+                assert_eq!(texts(language, platform), expected);
+            }
+        }
+    }
+
+    #[test]
     fn every_language_has_the_same_keys_and_values() {
-        let chinese = &SOURCES[Language::Chinese as usize];
-        for (language, texts) in Language::ALL.into_iter().zip(&*SOURCES) {
+        let chinese = &Language::Chinese.source();
+        for language in Language::ALL {
+            let texts = language.source();
             assert_eq!(chinese.len(), texts.len(), "{language:?}");
             for (key, text) in chinese {
                 let other = texts
@@ -407,13 +446,13 @@ mod tests {
         let has = |text: &str, script: std::ops::RangeInclusive<char>| {
             text.chars().any(|c| script.contains(&c))
         };
-        for (key, text) in &SOURCES[Language::Chinese as usize] {
+        for (key, text) in &Language::Chinese.source() {
             assert!(!has(text, '\u{3040}'..='\u{30ff}'), "{key}: {text}");
         }
-        for (key, text) in &SOURCES[Language::English as usize] {
+        for (key, text) in &Language::English.source() {
             assert!(!has(text, '\u{3000}'..='\u{9fff}'), "{key}: {text}");
         }
-        for (key, text) in &SOURCES[Language::Japanese as usize] {
+        for (key, text) in &Language::Japanese.source() {
             let sentence = text.contains(['。', '？']);
             assert!(
                 !sentence || has(text, '\u{3040}'..='\u{30ff}'),
