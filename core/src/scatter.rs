@@ -105,7 +105,9 @@ pub fn spots(layout: &Layout) -> Vec<Spot> {
         login,
         ..
     } = *layout;
-    let mut spots = vec![Spot {
+    // With a full title bar and both banner margins, all 29 motifs fit.
+    let mut spots = Vec::with_capacity(29);
+    spots.push(Spot {
         x: login.right() - 44.0,
         y: login.y + 44.0,
         size: 156.0,
@@ -113,7 +115,7 @@ pub fn spots(layout: &Layout) -> Vec<Spot> {
         line: 2.6,
         opacity: 0.4,
         card_opacity: 0.4,
-    }];
+    });
     let mut add = |x, y, size, turn| {
         spots.push(Spot {
             x,
@@ -167,18 +169,18 @@ pub fn spots(layout: &Layout) -> Vec<Spot> {
 
 /// The parts of the title bar wide enough for a motif, from left to right.
 fn free_stretches(width: f64, taken: &[(f64, f64)]) -> Vec<(f64, f64)> {
-    let mut taken = taken.to_vec();
-    taken.push((width, width));
-    taken.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut stretches = vec![];
+    let mut stretches = Vec::with_capacity(taken.len() + 1);
+    stretches.extend_from_slice(taken);
+    stretches.push((width, width));
+    stretches.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut from = 0.0_f64;
-    for (start, end) in taken {
-        let stretch = (from + TITLE_SPACE, start - TITLE_SPACE);
-        if stretch.1 - stretch.0 >= 40.0 {
-            stretches.push(stretch);
-        }
+    // Each occupied interval can leave at most one gap before it.
+    stretches.retain_mut(|interval| {
+        let (start, end) = *interval;
+        *interval = (from + TITLE_SPACE, start - TITLE_SPACE);
         from = from.max(end);
-    }
+        interval.1 - interval.0 >= 40.0
+    });
     stretches
 }
 
@@ -224,6 +226,33 @@ mod tests {
                 h: bottom - top,
             },
         }
+    }
+
+    #[test]
+    fn free_stretches_match_unoccupied_pixels() {
+        // Each clear 72-pixel cell fits exactly one minimum stretch after padding.
+        for mask in 0..256 {
+            let mut taken = Vec::new();
+            let mut clear = [true; 576];
+            for cell in 0..8 {
+                if mask & (1 << cell) != 0 {
+                    let x = cell * 72;
+                    clear[x..x + 72].fill(false);
+                    taken.push((x as f64, (x + 48) as f64));
+                    taken.push(((x + 24) as f64, (x + 72) as f64));
+                }
+            }
+            taken.reverse();
+            let mut expected = Vec::new();
+            for (x, &free) in clear.iter().enumerate() {
+                if free && (x == 0 || !clear[x - 1]) {
+                    let len = clear[x..].iter().take_while(|&&pixel| pixel).count();
+                    expected.push(((x + 16) as f64, (x + len - 16) as f64));
+                }
+            }
+            assert_eq!(free_stretches(576.0, &taken), expected, "mask {mask}");
+        }
+        assert!(free_stretches(71.99, &[]).is_empty());
     }
 
     #[test]

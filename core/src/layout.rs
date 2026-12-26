@@ -26,30 +26,29 @@ pub struct RegionLayout {
 /// it wins, and when renaming fails the old folder stays in use.
 pub fn region_layout(region: Region, home: &Path, data: &Path) -> RegionLayout {
     let code = region.code();
-    let legacy = region == Region::Taiwan;
-    let place = |old: PathBuf, new: PathBuf| {
-        if legacy { settle(&old, new) } else { new }
+    let place = |root: &Path, name: &str| {
+        let mut new = PathBuf::with_capacity(root.as_os_str().len() + code.len() + name.len() + 2);
+        new.push(root);
+        new.push(code);
+        new.push(name);
+        if region != Region::Taiwan || new.exists() {
+            return new;
+        }
+        let old = root.join(name);
+        if !old.is_dir() {
+            return new;
+        }
+        let moved = new
+            .parent()
+            .is_some_and(|parent| fs::create_dir_all(parent).is_ok())
+            && fs::rename(&old, &new).is_ok();
+        if moved { new } else { old }
     };
     RegionLayout {
-        profiles: place(home.join("profiles"), home.join(code).join("profiles")),
-        default_user_dir: place(
-            data.join("ffxivConfig"),
-            data.join(code).join("ffxivConfig"),
-        ),
-        sync_state: place(data.join("sync"), data.join(code).join("sync")),
+        profiles: place(home, "profiles"),
+        default_user_dir: place(data, "ffxivConfig"),
+        sync_state: place(data, "sync"),
     }
-}
-
-/// Moves `old` to `new` when only `old` exists; returns the folder to use.
-fn settle(old: &Path, new: PathBuf) -> PathBuf {
-    if new.exists() || !old.is_dir() {
-        return new;
-    }
-    let moved = new
-        .parent()
-        .is_some_and(|parent| fs::create_dir_all(parent).is_ok())
-        && fs::rename(old, &new).is_ok();
-    if moved { new } else { old.to_path_buf() }
 }
 
 #[cfg(test)]
@@ -59,6 +58,25 @@ mod tests {
     fn write(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn partial_migration_handles_each_folder_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(&root.join("profiles"), "file");
+        write(&root.join("sync/record"), "old");
+        write(&root.join("tw/sync"), "occupied");
+        write(&root.join("ffxivConfig/settings"), "move");
+        let layout = region_layout(Region::Taiwan, root, root);
+        assert_eq!(layout.profiles, root.join("tw/profiles"));
+        assert_eq!(layout.sync_state, root.join("tw/sync"));
+        assert!(root.join("profiles").is_file());
+        assert!(root.join("sync/record").is_file());
+        assert!(layout.sync_state.is_file());
+        assert!(layout.default_user_dir.join("settings").is_file());
+        assert!(!root.join("ffxivConfig").exists());
+        assert_eq!(region_layout(Region::Taiwan, root, root), layout);
     }
 
     #[test]
