@@ -307,4 +307,75 @@ describe('the login page', () => {
     host.send({ type: 'reset' });
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('masks the next account’s saved password while the form is locked', async () => {
+    await ready();
+    host.send(VALID);
+    const button = document.querySelector('button');
+    const password = document.querySelector<HTMLInputElement>('#password');
+    if (!button || !password) throw new Error('missing password controls');
+    button.click();
+    host.send({ type: 'prefill', otp: '654321' });
+    expect(password.type).toBe('text');
+    host.send({
+      type: 'prefill',
+      email: 'other@example.com',
+      password: '',
+      otp: '',
+    });
+    host.send({ type: 'prefill', pending: true });
+    host.send({ type: 'prefill', password: 'second', otp: '123456' });
+    expect(document.querySelector('fieldset')?.disabled).toBe(true);
+    expect(password.value).toBe('second');
+    expect(password.type).toBe('password');
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    expect(button.title).toBe(STRINGS['zh-TW'].showPassword);
+  });
+
+  it.each([
+    { type: 'reset' },
+    { type: 'login_result', ok: true },
+    { type: 'prefill', password: 'replacement' },
+  ] as const)('ends password reveal on $type', async (message) => {
+    await ready();
+    host.send(VALID);
+    const button = document.querySelector('button');
+    if (!button) throw new Error('missing reveal button');
+    button.click();
+    host.send(message);
+    expect(document.querySelector<HTMLInputElement>('#password')?.type).toBe(
+      'password',
+    );
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it.each([false, true])(
+    'submits edited credentials once with input bubbles=%s',
+    async (bubbles) => {
+      await ready();
+      host.send(VALID);
+      await vi.advanceTimersByTimeAsync(0);
+      const edits = { email: 'edited@example.com', password: 'changed' };
+      const start = host.sent.length;
+      for (const [name, value] of Object.entries(edits)) {
+        const input = document.querySelector<HTMLInputElement>(`#${name}`);
+        if (!input) throw new Error(name);
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles }));
+      }
+      host.send({ type: 'request_submit', attempt: 1 });
+      await vi.advanceTimersByTimeAsync(800);
+      expect(answers(host)).toEqual([
+        expect.objectContaining({
+          type: 'submit_login',
+          email: toHex(edits.email),
+          password: toHex(edits.password),
+          otp: VALID.otp,
+        }),
+      ]);
+      expect(
+        host.sent.slice(start).filter((m) => m.type === 'validity'),
+      ).toHaveLength(2);
+    },
+  );
 });

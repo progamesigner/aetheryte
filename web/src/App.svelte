@@ -105,6 +105,7 @@
     inputs.email.defaultValue = email;
     form.reset();
     flushSync(() => {
+      showPassword = false;
       password = '';
       otp = '';
       otpExpiresAt = null;
@@ -259,7 +260,10 @@
           break;
         case 'prefill':
           if (msg.email !== undefined) email = msg.email;
-          if (msg.password !== undefined) password = msg.password;
+          if (msg.password !== undefined) {
+            showPassword = false;
+            password = msg.password;
+          }
           if (msg.otp !== undefined) otp = msg.otp;
           if (msg.otpExpiresAt !== undefined) otpExpiresAt = msg.otpExpiresAt;
           if (msg.pending !== undefined) pending = msg.pending;
@@ -356,7 +360,7 @@
         bind:this={inputs[name]}
         onblur={() => syncFieldAria(name)}
         oninvalid={() => syncFieldAria(name)}
-        oninput={(e) => onEdit(name, e)}
+        oninputcapture={(e) => onEdit(name, e)}
         oncompositionend={() => {
           if (name === 'otp') keepDigits(inputs.otp);
         }}
