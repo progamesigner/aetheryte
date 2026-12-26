@@ -747,22 +747,23 @@ public final class LaunchController: ObservableObject {
 
     private func runGame(_ request: GameRunRequest) async {
         let core = core
-        let launchedAt = Date()
         gameProblem = nil
         let result = await Self.background {
             core.runGame(request) { pid in
-                Task { @MainActor in
+                // Record the PID before an immediate exit can finish this run.
+                DispatchQueue.main.sync {
                     self.core.dispatch(.gameStarted(pid: pid))
                     self.gameStartedAt = Date()
                     self.phase = .gameRunning(pid: pid)
                 }
             }
         }
+        let playTime = gameStartedAt.map { Date().timeIntervalSince($0) } ?? 0
         gameStartedAt = nil
         if let code = result.exitCode {
             core.dispatch(.gameExited(exitCode: code))
             // Only a run that ends right away failed: the TC client quits normally with exit code 1.
-            if Date().timeIntervalSince(launchedAt) < minimumGameRun {
+            if playTime < minimumGameRun {
                 gameProblem = .key("login.quick_exit", ["code": .text(String(code))])
             }
             await pushSettings()

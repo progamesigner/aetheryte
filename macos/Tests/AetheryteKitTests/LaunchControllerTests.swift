@@ -318,6 +318,22 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertEqual(controller.phase, .ready, "retry prepares a new launch")
     }
 
+    func testAnImmediateExitAfterASlowStartKeepsTheLauncherOpen() async throws {
+        let core = FakeCore()
+        core.startDelay = 0.3
+        let controller = makeController(core, gameDir: try gameDir())
+        controller.minimumGameRun = 0.15
+        controller.start(arguments: [])
+        await waitFor { controller.phase == .ready }
+
+        let loggedIn = await login(controller)
+        XCTAssertTrue(loggedIn)
+        await waitFor { controller.finishedRuns == 1 }
+
+        XCTAssertEqual(controller.phase, .failed(.key("login.quick_exit", ["code": "0"])))
+        XCTAssertEqual(finished, 0)
+    }
+
     func testAFullRunEndsNormallyWhateverItsExitCode() async throws {
         // The TC client exits with 1 when the player quits normally.
         let core = FakeCore()
