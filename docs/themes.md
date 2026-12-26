@@ -29,3 +29,43 @@ from the game.
 - On Windows the main text of the dark game themes stays white.
 - When high contrast is on in Windows or on the Linux desktop, its colours are used instead of the
   theme's.
+
+## How the apps use a theme
+
+The three apps read the same [colour catalogue](../core/src/theme.rs). General themes keep the
+system colours, including the accent. Their swatches appear only in the theme list. Game themes
+supply all the colours below. Festivals supply the accent, its text colour and the link colour
+for each appearance.
+
+| Colour | Where it goes |
+| --- | --- |
+| `window`, `card`, `field` | The window background, the cards and the login fields |
+| `line`, `frame` | Lines around fields and between rows, and the outline of each card. `frame_width` sets its thickness in logical pixels. |
+| `text`, `secondary` | Main text and quieter details such as the game version |
+| `accent`, `on_accent` | The main button and the text on it |
+| `link` | Links and festival drawings |
+| `ok` | The green status icon when all worlds are up. Maintenance uses red. |
+
+Each app uses its own controls. Only the three login fields use a [web page](../web/src/app.css).
+The app supplies its font, colours and field size. A focused field has a ring on macOS and Linux
+and an underline on Windows.
+
+| Control | macOS (SwiftUI) | Windows (WinUI 3) | Linux (GTK and libadwaita) |
+| --- | --- | --- | --- |
+| Region and world status | Toolbar menu and popover | Title bar menu and flyout | Header bar menu and popover |
+| 啟動遊戲 (Start Game) and more options | Prominent button and menu | Two adjoining buttons, the second opening a menu | Split button |
+| Settings | Tabs with grouped forms | Navigation view with rows of settings | Preferences dialog |
+
+## Checking a design change
+
+The core tests check contrast against the catalogue colours and sample system backgrounds.
+They require at least 4.5:1 for text and 3:1 for the green status icon. Check the actual window
+on macOS 15 and 26, Windows and Linux too.
+
+| Try | What to look for |
+| --- | --- |
+| Open at 1200 × 860, shrink the window and widen it again | The banner stays above the news on the left and the login card on the right. Only whole news rows fit, without scrolling. The last row ends level with the card. |
+| Switch the system between light and dark | Follow system and festivals change with it. Light, Dark and the four game themes stay fixed. |
+| Try each game theme, then a festival in both appearances. Close settings. | The fields match the card, focus and error messages stay visible, and the festival drawings reappear in place. |
+| Go from login to a download and then to a running game | At login the account menu sits above the fields and the version above the button. Progress is centred. The festival scene disappears when the fields do, but the large corner motif stays. |
+| Turn on high contrast on Windows or Linux | System colours take over. Check the fields, links and button labels as well as the rest of the window. |
