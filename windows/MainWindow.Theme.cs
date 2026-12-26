@@ -43,8 +43,7 @@ public sealed partial class MainWindow
 
     private readonly IReadOnlyList<LauncherTheme> _themes = LauncherTheme.Parse(CoreBridge.ThemesJson());
     private readonly List<(Path Drawing, LauncherTheme Theme)> _themeSamples = [];
-    /// <summary>Windows' own colour of each brush a theme has changed, to put back.</summary>
-    private readonly Dictionary<SolidColorBrush, Color> _ownColors = [];
+    private readonly Dictionary<SolidColorBrush, (Color Color, double Opacity)> _originalBrushes = [];
     private LauncherTheme _theme = null!;
 
     /// <summary>Before the first frame, so a saved theme does not flash the system one.</summary>
@@ -88,8 +87,12 @@ public sealed partial class MainWindow
     /// <summary>Recolours the shared brushes, so menus and dialogs outside RootGrid change too.</summary>
     private void RecolorBrushes()
     {
-        foreach (var (brush, color) in _ownColors) brush.Color = color;
-        _ownColors.Clear();
+        foreach (var (brush, original) in _originalBrushes)
+        {
+            brush.Color = original.Color;
+            if (brush.Opacity != original.Opacity) brush.Opacity = original.Opacity;
+        }
+        _originalBrushes.Clear();
         foreach (var dark in new[] { false, true })
         {
             // The accent may have changed in Windows since, so it is never put back from memory.
@@ -100,8 +103,9 @@ public sealed partial class MainWindow
             foreach (var (key, color) in _theme.Brushes(dark))
             {
                 if (ThemeBrush(key, dark) is not { } brush) continue;
-                _ownColors.TryAdd(brush, brush.Color);
+                _originalBrushes.TryAdd(brush, (brush.Color, brush.Opacity));
                 brush.Color = Parse(color);
+                if (_theme.FillOpacity(key, dark) is { } opacity) brush.Opacity = opacity;
             }
         }
     }

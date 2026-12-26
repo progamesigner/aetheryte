@@ -219,13 +219,11 @@ public sealed partial class MainWindow : Window
     {
         var c = _controller;
         var phase = c.Phase;
-        if (phase != _renderedPhase)
-        {
-            PhaseChanged(_renderedPhase, phase);
-            // Only the restart action depends on the launch phase, never on patch progress.
-            if (_updates.Stage == UpdateStage.Ready) RenderUpdate();
-        }
-        if (c.SettingsOpen && AboutPage.Visibility == Visibility.Visible) RenderAboutUpdate();
+        var phaseChanged = phase != _renderedPhase;
+        if (phaseChanged) PhaseChanged(_renderedPhase, phase);
+        // Only the restart action depends on the launch phase, never on patch progress.
+        if (phaseChanged && _updates.Stage == UpdateStage.Ready) RenderUpdate();
+        else if (c.SettingsOpen && AboutPage.Visibility == Visibility.Visible) RenderAboutUpdate();
         AccountButton.IsEnabled = c.CanChangeSettings;
 
         ShowSettings(c.SettingsOpen);
@@ -1078,7 +1076,7 @@ public sealed partial class MainWindow : Window
             w.WriteString("--ae-focus-style", "underline");
             w.WriteString("--ae-icon-cell", dark ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.05)");
             w.WriteString("--ae-warning", dark ? "#FCE100" : "#9D5D00");
-            w.WriteString("--ae-error", dark ? "#FF6B6B" : "#C42B1C");
+            w.WriteString("--ae-error", LauncherTheme.ErrorColor(dark));
             w.WriteString("--ae-success", dark ? "#6CCB5F" : "#0F7B0F");
             w.WriteString("--ae-radius", "4px");
             w.WriteString("--ae-field-height", "36px");

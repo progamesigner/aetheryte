@@ -12,6 +12,18 @@ public class ButtonStyleTests
         .Where(style => style.Attribute(X + "Key") is not null)
         .ToDictionary(style => (string)style.Attribute(X + "Key")!);
 
+    [Theory]
+    [InlineData("BannerPrevious")]
+    [InlineData("BannerNext")]
+    public void BannerScrimStaysBehindTheArrowWhenWinUIReplacesItsBackground(string name)
+    {
+        var arrow = Window.Descendants(Ui + "Button").Single(b => (string?)b.Attribute(X + "Name") == name);
+        Assert.Equal("{StaticResource BannerNavBackdropStyle}", (string?)arrow.Parent!.Attribute("Style"));
+        var background = Styles["BannerNavBackdropStyle"].Elements(Ui + "Setter")
+            .Single(s => (string?)s.Attribute("Property") == "Background");
+        Assert.Equal("{StaticResource BannerScrimBrush}", (string?)background.Attribute("Value"));
+    }
+
     [Fact]
     public void UpdatePillKeepsProgressVisibleAndEmphasizesOnlyAnExpandedRestart()
     {

@@ -65,13 +65,18 @@
                 <Setter Property="Background" Value="Transparent" />
                 <Setter Property="BorderThickness" Value="0" />
             </Style>
-            <SolidColorBrush x:Key="BannerScrimBrush" Color="#80000000" />
+            <SolidColorBrush x:Key="BannerScrimBrush" Color="#B8000000" />
+            <Style x:Key="BannerNavBackdropStyle" TargetType="Border">
+                <Setter Property="Background" Value="{StaticResource BannerScrimBrush}" />
+                <Setter Property="Margin" Value="12,0" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="CornerRadius" Value="16" />
+            </Style>
             <Style x:Key="BannerNavButtonStyle" BasedOn="{StaticResource QuietButtonStyle}" TargetType="Button">
                 <Setter Property="Width" Value="32" />
                 <Setter Property="Height" Value="32" />
                 <Setter Property="VerticalAlignment" Value="Center" />
                 <Setter Property="CornerRadius" Value="16" />
-                <Setter Property="Background" Value="{StaticResource BannerScrimBrush}" />
             </Style>
             <Style x:Key="BannerImageButtonStyle" TargetType="Button" BasedOn="{StaticResource QuietButtonStyle}">
                 <Setter Property="CornerRadius" Value="0" />
@@ -424,28 +429,28 @@
                     HorizontalContentAlignment="Stretch"
                     VerticalContentAlignment="Stretch"
                     IsTabStop="False" />
-                <!-- Dark controls on a scrim, so they read on any banner image. -->
+                <!-- Keep the scrim behind the buttons when WinUI replaces their hover and press fills. -->
                 <Grid x:Name="BannerControls" RequestedTheme="Dark" Visibility="Collapsed">
-                    <Button
-                        x:Name="BannerPrevious"
-                        Margin="12,0"
-                        HorizontalAlignment="Left"
-                        l:Say.Name="banner.previous"
-                        Click="BannerPrevious_Click"
-                        Style="{StaticResource BannerNavButtonStyle}"
-                        l:Say.Tip="banner.previous">
-                        <FontIcon FontSize="12" Glyph="&#xE76B;" />
-                    </Button>
-                    <Button
-                        x:Name="BannerNext"
-                        Margin="12,0"
-                        HorizontalAlignment="Right"
-                        l:Say.Name="banner.next"
-                        Click="BannerNext_Click"
-                        Style="{StaticResource BannerNavButtonStyle}"
-                        l:Say.Tip="banner.next">
-                        <FontIcon FontSize="12" Glyph="&#xE76C;" />
-                    </Button>
+                    <Border HorizontalAlignment="Left" Style="{StaticResource BannerNavBackdropStyle}">
+                        <Button
+                            x:Name="BannerPrevious"
+                            l:Say.Name="banner.previous"
+                            Click="BannerPrevious_Click"
+                            Style="{StaticResource BannerNavButtonStyle}"
+                            l:Say.Tip="banner.previous">
+                            <FontIcon FontSize="12" Glyph="&#xE76B;" />
+                        </Button>
+                    </Border>
+                    <Border HorizontalAlignment="Right" Style="{StaticResource BannerNavBackdropStyle}">
+                        <Button
+                            x:Name="BannerNext"
+                            l:Say.Name="banner.next"
+                            Click="BannerNext_Click"
+                            Style="{StaticResource BannerNavButtonStyle}"
+                            l:Say.Tip="banner.next">
+                            <FontIcon FontSize="12" Glyph="&#xE76C;" />
+                        </Button>
+                    </Border>
                     <Border
                         Margin="0,0,0,10"
                         Padding="8,2"

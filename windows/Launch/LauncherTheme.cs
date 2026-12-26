@@ -79,6 +79,17 @@ internal sealed record LauncherTheme(
         return brushes;
     }
 
+    // Match WinUI's SystemFillColorCritical on the embedded login card.
+    public static string ErrorColor(bool dark) => dark ? "#FF99A4" : "#C42B1C";
+
+    // Native light hover and press fills let too much of the card through behind white labels.
+    public double? FillOpacity(string key, bool dark) => dark || Light is null ? null : key switch
+    {
+        "AccentFillColorSecondaryBrush" => 0.97,
+        "AccentFillColorTertiaryBrush" => 0.94,
+        _ => null,
+    };
+
     public static readonly string[] AccentFills =
         ["AccentFillColorDefaultBrush", "AccentFillColorSecondaryBrush", "AccentFillColorTertiaryBrush"];
     public static readonly string[] AccentTexts =

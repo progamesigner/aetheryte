@@ -74,4 +74,43 @@ public class LauncherThemeTests
             Assert.DoesNotContain(brushes.Keys, key => key.Contains("Disabled"));
         }
     }
+
+    [Fact]
+    public void LoginErrorsStayReadableOnTheLightestDarkCardAndTheLightCard()
+    {
+        Assert.True(Contrast(LauncherTheme.ErrorColor(true), "#234684") >= 4.5);
+        Assert.True(Contrast(LauncherTheme.ErrorColor(false), "#FCEBD7") >= 4.5);
+    }
+
+    [Theory]
+    [InlineData("AccentFillColorSecondaryBrush", 0.9)]
+    [InlineData("AccentFillColorTertiaryBrush", 0.8)]
+    public void LightAccentStatesKeepWhiteLabelsReadableOverTheCard(string key, double nativeOpacity)
+    {
+        // Moonfire Faire has the least contrast of the light festival buttons.
+        var accent = new ThemeAccent("#B84C00", "#FFFFFF", "#B84C00");
+        var festival = LauncherTheme.Find(All, "starlight") with { Id = "moonfire-faire", Light = accent };
+        var opacity = festival.FillOpacity(key, false) ?? nativeOpacity;
+        Assert.True(Contrast(accent.OnAccent, accent.Accent, opacity) >= 4.5);
+        Assert.Null(festival.FillOpacity(key, true));
+        Assert.Null(LauncherTheme.Find(All, "system").FillOpacity(key, false));
+    }
+
+    private static double Contrast(string text, string fill, double opacity = 1)
+    {
+        static double Luminance(string hex, double alpha)
+        {
+            double Linear(byte channel)
+            {
+                const int lightCardChannel = 0xFD;
+                var value = Math.Round(channel * alpha + lightCardChannel * (1 - alpha)) / 255;
+                return value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
+            }
+            var rgb = Convert.FromHexString(hex[1..]);
+            return 0.2126 * Linear(rgb[0]) + 0.7152 * Linear(rgb[1]) + 0.0722 * Linear(rgb[2]);
+        }
+        var a = Luminance(text, 1);
+        var b = Luminance(fill, opacity);
+        return (Math.Max(a, b) + 0.05) / (Math.Min(a, b) + 0.05);
+    }
 }
