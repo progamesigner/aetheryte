@@ -225,6 +225,8 @@ pub fn is_https(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|url| url.scheme() == "https" && url.host_str().is_some())
 }
 
+const DARK_ERROR: &str = "#FF99A4";
+
 /// The style sheet that recolours libadwaita for a theme; empty keeps the system's own look.
 pub fn theme_css(theme: &Theme, dark: bool, high_contrast: bool) -> String {
     let mut css = String::new();
@@ -237,9 +239,20 @@ pub fn theme_css(theme: &Theme, dark: bool, high_contrast: bool) -> String {
             ":root {{ --accent-bg-color: {}; --accent-fg-color: {}; --accent-color: {}; }}\n",
             a.accent, a.on_accent, a.link
         );
+        if !dark {
+            // A subtler hover overlay keeps white labels readable on festival accents.
+            css += "splitbutton.suggested-action > button:hover:not(:active):not(.keyboard-activating),\n\
+                    splitbutton.suggested-action > menubutton > button:hover:not(:active):not(.keyboard-activating) {\n\
+                      background-image: image(color-mix(in srgb, currentColor 6%, transparent));\n\
+                    }\n\
+                    row:active .news-tag.accent { color: var(--card-fg-color); }\n";
+        }
     }
     if let Some(s) = theme.surfaces {
         css += ":root {";
+        if dark {
+            css += &format!(" --error-color: {DARK_ERROR};");
+        }
         for (names, back) in [
             (&["window", "headerbar", "dialog"][..], s.window),
             (&["card", "popover"][..], s.card),
@@ -280,7 +293,7 @@ pub fn theme_message(dark: bool, focus: &str, surfaces: Option<Surfaces>) -> Val
             "--ae-focus-style": "ring",
             "--ae-icon-cell": pick("rgba(0,0,6,0.05)", "rgba(255,255,255,0.06)"),
             "--ae-warning": pick("#905300", "#FFC252"),
-            "--ae-error": pick("#C30000", "#FF99A4"),
+            "--ae-error": pick("#C30000", DARK_ERROR),
             "--ae-success": pick("#007C3D", "#78E9AB"),
             "--ae-radius": "9px",
             "--ae-field-height": "36px",
@@ -1787,7 +1800,13 @@ mod tests {
                 } else {
                     assert!(!css.contains("--accent"), "{}", theme.id);
                 }
+                assert_eq!(css.contains("splitbutton"), !dark && accent.is_some());
                 assert_eq!(css.contains("--window-bg-color"), theme.surfaces.is_some());
+                if dark && theme.surfaces.is_some() {
+                    let message = theme_message(dark, "#000000", theme.surfaces);
+                    let error = message["vars"]["--ae-error"].as_str().unwrap();
+                    assert!(css.contains(&format!("--error-color: {error};")));
+                }
             }
         }
     }

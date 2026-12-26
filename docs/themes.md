@@ -27,6 +27,8 @@ from the game.
 - On macOS 26 the title bar and the sides of the news banner have no drawings, because the banner
   fills the top of the window.
 - On Windows the main text of the dark game themes stays white.
+- On Linux, light custom themes use a subtler hover effect on the launch button to keep its
+  label readable. Pressing an event row uses the card’s text colour for its category.
 - When high contrast is on in Windows or on the Linux desktop, its colours are used instead of the
   theme's.
 
