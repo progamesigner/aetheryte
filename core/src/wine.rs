@@ -1,15 +1,13 @@
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::runtime::MacArch;
+use crate::runtime::{self, MacArch, Reports, VerifyError};
 
 const RELEASE_BASE: &str = "https://github.com/PlusoneChiang/ffxiv-wine/releases/download";
 const RUNTIME_MARKER: &str = ".aetheryte-runtime";
@@ -50,6 +48,10 @@ impl WineBuild {
         }
     }
 
+    fn has_runtime_files(&self, root: &Path) -> bool {
+        root.join("bin/wine").is_file() && root.join(self.windows_dir).join("ntdll.dll").is_file()
+    }
+
     pub fn url(&self) -> String {
         format!("{RELEASE_BASE}/{}/{}", self.tag, self.archive)
     }
@@ -73,13 +75,8 @@ impl WineLayout {
     }
 
     pub fn runtime_ready(&self, build: &WineBuild) -> bool {
-        self.root.join("bin/wine").is_file()
+        build.has_runtime_files(&self.root)
             && self.root.join("bin/wineserver").is_file()
-            && self
-                .root
-                .join(build.windows_dir)
-                .join("ntdll.dll")
-                .is_file()
             && read_marker(&self.root.join(RUNTIME_MARKER)) == Some(build.archive)
     }
 
@@ -249,7 +246,9 @@ pub fn install(
         }
         fs::create_dir_all(&layout.staging)?;
         let archive = layout.staging.join(build.archive);
-        download(build, &build.url(), &archive, progress)?;
+        let response = runtime::download(&build.url(), false)
+            .map_err(|e| WineError::Download(e.to_string()))?;
+        write_verified(build, response, &archive, progress)?;
         progress(InstallProgress::Extracting);
         install_archive(&layout, build, &archive)?;
         let _ = fs::remove_dir_all(&layout.staging);
@@ -262,77 +261,31 @@ pub fn install(
     Ok(())
 }
 
-fn download(
-    build: &WineBuild,
-    url: &str,
-    dest: &Path,
-    progress: &mut dyn FnMut(InstallProgress),
-) -> Result<(), WineError> {
-    let client = Client::builder()
-        .connect_timeout(Duration::from_secs(30))
-        .timeout(None)
-        .build()
-        .map_err(|e| WineError::Download(e.to_string()))?;
-    let resp = client
-        .get(url)
-        .send()
-        .and_then(|r| r.error_for_status())
-        .map_err(|e| WineError::Download(e.to_string()))?;
-    write_verified(build, resp, dest, progress)
-}
-
-/// Streams `source` into `dest`, rejecting it unless its size and SHA-256 match `build`.
 fn write_verified(
     build: &WineBuild,
     source: impl Read,
     dest: &Path,
     progress: &mut dyn FnMut(InstallProgress),
 ) -> Result<(), WineError> {
-    let mut source = source.take(build.size + 1);
-    let mut file = File::create(dest)?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 256 * 1024];
-    let mut downloaded = 0u64;
-    let mut reported = 0u64;
-    progress(InstallProgress::Downloading {
-        downloaded: 0,
-        total: build.size,
-    });
-    loop {
-        let n = source.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        file.write_all(&buf[..n])?;
-        hasher.update(&buf[..n]);
-        downloaded += n as u64;
-        if downloaded - reported >= 1 << 20 {
-            reported = downloaded;
-            progress(InstallProgress::Downloading {
-                downloaded,
-                total: build.size,
-            });
-        }
-    }
-    file.sync_all()?;
-    progress(InstallProgress::Downloading {
-        downloaded,
-        total: build.size,
-    });
-    if downloaded != build.size {
-        return Err(WineError::Size {
+    runtime::write_verified(
+        source,
+        dest,
+        build.size,
+        build.sha256,
+        Reports::EveryMiBAndEnd,
+        &mut |downloaded, total| progress(InstallProgress::Downloading { downloaded, total }),
+    )
+    .map_err(|error| match error {
+        VerifyError::Io(e) => WineError::Io(e),
+        VerifyError::Size(actual) => WineError::Size {
             expected: build.size,
-            actual: downloaded,
-        });
-    }
-    let actual = crate::auth::to_hex(hasher.finalize());
-    if actual != build.sha256 {
-        return Err(WineError::Checksum {
+            actual,
+        },
+        VerifyError::Checksum(actual) => WineError::Checksum {
             expected: build.sha256.into(),
             actual,
-        });
-    }
-    Ok(())
+        },
+    })
 }
 
 fn install_archive(
@@ -348,12 +301,7 @@ fn install_archive(
     run_with_timeout(&mut tar, Duration::from_secs(600), "tar")?;
 
     let extracted = unpack.join("wine");
-    if !extracted.join("bin/wine").is_file()
-        || !extracted
-            .join(build.windows_dir)
-            .join("ntdll.dll")
-            .is_file()
-    {
+    if !build.has_runtime_files(&extracted) {
         return Err(WineError::InvalidArchive);
     }
     fs::write(extracted.join(RUNTIME_MARKER), build.archive)?;
@@ -434,6 +382,7 @@ fn read_marker(path: &Path) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     fn fake_build(content: &[u8]) -> WineBuild {
         WineBuild {
@@ -565,5 +514,47 @@ mod tests {
                 HostSupport::UnsupportedHost
             );
         }
+    }
+
+    #[test]
+    fn reports_mebibytes_and_final_count_even_on_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = vec![0; 1 << 20];
+        let build = fake_build(&bytes);
+        let mut events = Vec::new();
+        let mut record = |event| events.push(event);
+        let dest = dir.path().join("archive");
+        write_verified(&build, bytes.as_slice(), &dest, &mut record).unwrap();
+        let err = write_verified(
+            &build,
+            bytes.as_slice().chain(io::repeat(1)),
+            &dest,
+            &mut record,
+        )
+        .unwrap_err();
+        let total = build.size;
+        assert!(
+            matches!(err, WineError::Size { expected, actual } if expected == total && actual == total + 1)
+        );
+        assert_eq!(
+            events,
+            [0, total, total, 0, total, total + 1]
+                .map(|downloaded| { InstallProgress::Downloading { downloaded, total } })
+        );
+    }
+
+    #[test]
+    fn checksum_error_keeps_both_digests() {
+        let dir = tempfile::tempdir().unwrap();
+        let build = fake_build(b"abc");
+        let err = write_verified(
+            &build,
+            b"abd".as_slice(),
+            &dir.path().join("archive"),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, WineError::Checksum { expected, actual }
+            if expected == build.sha256 && actual == crate::auth::to_hex(Sha256::digest(b"abd"))));
     }
 }

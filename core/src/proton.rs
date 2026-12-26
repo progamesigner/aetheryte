@@ -1,13 +1,12 @@
 //! Pinned Linux runtime installation; umu owns prefix setup and process lifetime.
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
-use reqwest::blocking::Client;
-use sha2::{Digest, Sha256};
 use thiserror::Error;
+
+use crate::runtime::{self, Reports, VerifyError};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Archive {
@@ -106,11 +105,8 @@ pub fn install(data_dir: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<()
     }
     let layout = ProtonLayout::new(data_dir);
     fs::create_dir_all(&layout.root)?;
-    for archive in [&PROTON, &UMU] {
-        if ready(
-            &layout.root.join(archive.sha256).join(archive.directory),
-            archive,
-        ) {
+    for (archive, installed) in [(&PROTON, &layout.proton), (&UMU, &layout.umu)] {
+        if ready(installed, archive) {
             continue;
         }
         let nonce = std::time::SystemTime::now()
@@ -125,16 +121,7 @@ pub fn install(data_dir: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<()
         // Each installer owns its staging directory; published versions are immutable.
         fs::create_dir(&staging)?;
         let result = (|| {
-            let client = Client::builder()
-                .https_only(true)
-                .connect_timeout(Duration::from_secs(30))
-                .timeout(None)
-                .build()
-                .map_err(|e| ProtonError::Download(e.to_string()))?;
-            let response = client
-                .get(archive.url)
-                .send()
-                .and_then(|response| response.error_for_status())
+            let response = runtime::download(archive.url, true)
                 .map_err(|e| ProtonError::Download(e.to_string()))?;
             let path = staging.join("archive");
             write_verified(archive, response, &path, progress)?;
@@ -155,10 +142,7 @@ pub fn install(data_dir: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<()
             }
             fs::write(directory.join(".aetheryte-sha256"), archive.sha256)?;
             if let Err(error) = fs::rename(&unpack, layout.root.join(archive.sha256))
-                && !ready(
-                    &layout.root.join(archive.sha256).join(archive.directory),
-                    archive,
-                )
+                && !ready(installed, archive)
             {
                 return Err(error.into());
             }
@@ -176,54 +160,44 @@ fn write_verified(
     destination: &Path,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(), ProtonError> {
-    let mut source = source.take(archive.size + 1);
-    let mut file = File::create(destination)?;
-    let mut hash = Sha256::new();
-    let mut buffer = vec![0; 256 * 1024];
-    let mut downloaded = 0;
-    progress(0, archive.size);
-    loop {
-        let count = source.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        file.write_all(&buffer[..count])?;
-        hash.update(&buffer[..count]);
-        downloaded += count as u64;
-        progress(downloaded, archive.size);
-    }
-    file.sync_all()?;
-    if downloaded != archive.size {
-        return Err(ProtonError::Size);
-    }
-    if crate::auth::to_hex(hash.finalize()) != archive.sha256 {
-        return Err(ProtonError::Checksum);
-    }
-    Ok(())
+    runtime::write_verified(
+        source,
+        destination,
+        archive.size,
+        archive.sha256,
+        Reports::EveryRead,
+        progress,
+    )
+    .map_err(|error| match error {
+        VerifyError::Io(e) => ProtonError::Io(e),
+        VerifyError::Size(_) => ProtonError::Size,
+        VerifyError::Checksum(_) => ProtonError::Checksum,
+    })
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 
+    const ABC: Archive = Archive {
+        sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        size: 3,
+        ..UMU
+    };
+
     #[test]
     fn download_requires_exact_size_and_digest() {
         let directory = tempfile::tempdir().unwrap();
         let destination = directory.path().join("archive");
-        let archive = Archive {
-            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-            size: 3,
-            ..UMU
-        };
-        write_verified(&archive, &b"abc"[..], &destination, &mut |_, _| {}).unwrap();
+        write_verified(&ABC, &b"abc"[..], &destination, &mut |_, _| {}).unwrap();
         for bytes in [b"ab".as_slice(), b"abcd".as_slice()] {
             assert!(matches!(
-                write_verified(&archive, bytes, &destination, &mut |_, _| {}),
+                write_verified(&ABC, bytes, &destination, &mut |_, _| {}),
                 Err(ProtonError::Size)
             ));
         }
         assert!(matches!(
-            write_verified(&archive, &b"abd"[..], &destination, &mut |_, _| {}),
+            write_verified(&ABC, &b"abd"[..], &destination, &mut |_, _| {}),
             Err(ProtonError::Checksum)
         ));
     }
@@ -251,5 +225,58 @@ pub(crate) mod tests {
         assert!(layout.ready());
         fs::write(layout.umu.join(".aetheryte-sha256"), "other version").unwrap();
         assert!(!layout.ready());
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(32))]
+        #[test]
+        fn rejects_any_single_byte_change_across_split_reads(
+            index in 0usize..3, mask in 1u8..=255, split in 0usize..=3,
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            let mut bytes = *b"abc";
+            bytes[index] ^= mask;
+            let (first, rest) = bytes.split_at(split);
+            let dest = dir.path().join("archive");
+            let result = write_verified(&ABC, first.chain(rest), &dest, &mut |_, _| {});
+            proptest::prop_assert!(matches!(result, Err(ProtonError::Checksum)));
+        }
+    }
+
+    #[test]
+    fn checks_one_extra_byte_and_reports_each_short_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = &b"ab"[..];
+        let mut rest = &b"cdefgh"[..];
+        let mut events = Vec::new();
+        let result = write_verified(
+            &ABC,
+            input.chain(&mut rest),
+            &dir.path().join("archive"),
+            &mut |done, total| events.push((done, total)),
+        );
+        assert!(matches!(result, Err(ProtonError::Size)));
+        assert_eq!(rest, b"efgh");
+        assert_eq!(events, [(0, 3), (2, 3), (4, 3)]);
+    }
+
+    #[test]
+    fn read_error_after_exact_size_is_not_eof() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::ConnectionReset.into())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let result = write_verified(
+            &ABC,
+            b"abc".as_slice().chain(Broken),
+            &dir.path().join("archive"),
+            &mut |_, _| {},
+        );
+        assert!(
+            matches!(result, Err(ProtonError::Io(e)) if e.kind() == io::ErrorKind::ConnectionReset)
+        );
     }
 }
