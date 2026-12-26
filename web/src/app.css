@@ -65,7 +65,7 @@ fieldset {
   gap: 8px;
 }
 
-fieldset:disabled {
+fieldset:disabled .box {
   opacity: 0.6;
 }
 

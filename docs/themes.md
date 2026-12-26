@@ -68,6 +68,6 @@ on macOS 15 and 26, Windows and Linux too.
 | --- | --- |
 | Open at 1200 × 860, shrink the window and widen it again | The banner stays above the news on the left and the login card on the right. Only whole news rows fit, without scrolling. The last row ends level with the card. |
 | Switch the system between light and dark | Follow system and festivals change with it. Light, Dark and the four game themes stay fixed. |
-| Try each game theme, then a festival in both appearances. Close settings. | The fields match the card, focus and error messages stay visible, and the festival drawings reappear in place. |
+| Try each game theme, then a festival in both appearances. Close settings. | The fields match the card, focus stays visible, errors stay legible when the fields dim, and the festival drawings reappear in place. |
 | Go from login to a download and then to a running game | At login the account menu sits above the fields and the version above the button. Progress is centred. The festival scene disappears when the fields do, but the large corner motif stays. |
 | Turn on high contrast on Windows or Linux | System colours take over. Check the fields, links and button labels as well as the rest of the window. |

@@ -92,7 +92,7 @@ struct LoginPanel: View {
                 .frame(height: visible ? webHeight : 0)
                 // The page pads 3 px for the focus ring; this lines its fields up with the panel.
                 .padding(.horizontal, -3)
-                .opacity(visible ? (controller.loginBusy ? 0.55 : 1) : 0)
+                .opacity(visible ? 1 : 0)
                 .allowsHitTesting(visible)
                 .accessibilityHidden(!visible)
         }

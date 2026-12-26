@@ -331,7 +331,7 @@ public final class LaunchController: ObservableObject {
         !(phase == .ready || phase == .loggingIn)
     }
 
-    /// A login is under way: Launch stays as it is, disabled, and the form dims.
+    /// A login is under way: Launch stays disabled and the page dims its inputs.
     public var loginBusy: Bool {
         phase == .loggingIn || phase == .gameRunning(pid: nil) || loginInFlight || loginStage == .signingIn
     }
