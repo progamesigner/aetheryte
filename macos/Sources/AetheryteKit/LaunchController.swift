@@ -125,6 +125,26 @@ public final class LaunchController: ObservableObject {
         didSet { if graphics != oldValue { appDefaults.set(JSON.encode(graphics), forKey: Self.graphicsKey) } }
     }
 
+    /// Folder where Wine writes `game.log` and `game.prev.log`.
+    public var logsDir: URL { dataDir.appendingPathComponent("logs", isDirectory: true) }
+
+    /// Spawns `winecfg` for the current Wine prefix; returns an error message on failure.
+    public func openWinecfg() async -> Message? {
+        let request = WineRequest(dataDir: dataDir.path, arch: arch)
+        let core = core
+        let reply = await Self.background { core.openWinecfg(request) }
+        return reply.ok ? nil : (reply.error ?? .key("common.unknown_error"))
+    }
+
+    /// Deletes and re-initializes the Wine prefix; refused while settings are locked.
+    public func rebuildWinePrefix() async -> Message? {
+        guard canChangeSettings else { return .key("common.unknown_error") }
+        let request = WineRequest(dataDir: dataDir.path, arch: arch)
+        let core = core
+        let reply = await Self.background { core.rebuildWinePrefix(request) }
+        return reply.ok ? nil : (reply.error ?? .key("common.unknown_error"))
+    }
+
     /// Before the first start nothing runs yet, so the initial values are taken as they are.
     private var settingsWritable: Bool { !started || canChangeSettings }
 

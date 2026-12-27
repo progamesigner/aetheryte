@@ -198,6 +198,16 @@ requests! {
         reply(wine::install(&req, &mut progress(on_progress, context)), done)
     };
 
+    /// Spawns `winecfg` for the installed prefix.
+    aetheryte_wine_open_winecfg_json, |req: WineRequest| {
+        reply(wine::open_winecfg(&req), done)
+    };
+
+    /// Removes and re-initializes the Wine prefix. Blocks; call off the UI thread.
+    aetheryte_wine_rebuild_prefix_json, |req: WineRequest| {
+        reply(wine::rebuild_prefix(&req), done)
+    };
+
     /// Blocks until the game and its Wine prefix exit. Emits `game_started` with the pid first.
     aetheryte_run_game_json, |spec: LaunchSpec, on_event, context| {
         let mut emit = progress(on_event, context);

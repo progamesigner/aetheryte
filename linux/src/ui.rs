@@ -1713,6 +1713,38 @@ pub fn preferences(
     runtime.add(&prefix_row);
     compat.add(&runtime);
     compat.add(&graphics_group(input, graphics));
+
+    let tools = preferences_group("runtime.tools", None);
+    let winecfg_row = adw::ActionRow::new();
+    titled(&winecfg_row, "runtime.winecfg");
+    live(&winecfg_row, |row| {
+        row.set_subtitle(t("runtime.winecfg_about"))
+    });
+    let winecfg_btn = text_button(input, "runtime.winecfg", || Msg::OpenWinecfg);
+    winecfg_row.add_suffix(&winecfg_btn);
+    tools.add(&winecfg_row);
+
+    let logs_row = adw::ActionRow::new();
+    titled(&logs_row, "runtime.open_logs");
+    live(&logs_row, |row| {
+        row.set_subtitle(t("runtime.open_logs_about"))
+    });
+    let logs_btn = text_button(input, "runtime.open_logs", || Msg::OpenLogs);
+    logs_row.add_suffix(&logs_btn);
+    tools.add(&logs_row);
+
+    let rebuild_row = adw::ActionRow::new();
+    titled(&rebuild_row, "runtime.rebuild_prefix");
+    live(&rebuild_row, |row| {
+        row.set_subtitle(t("runtime.rebuild_prefix_about"))
+    });
+    let rebuild_btn = text_button(input, "runtime.rebuild_action", || {
+        Msg::ConfirmRebuildPrefix
+    });
+    rebuild_btn.add_css_class("destructive-action");
+    rebuild_row.add_suffix(&rebuild_btn);
+    tools.add(&rebuild_row);
+    compat.add(&tools);
     dialog.add(&compat);
 
     let sender = input.clone();

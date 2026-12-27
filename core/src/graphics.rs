@@ -30,6 +30,10 @@ pub struct Graphics {
     pub hud: bool,
     #[serde(default = "default_game_mode")]
     pub game_mode: bool,
+    /// Map macOS Option keys to Windows Alt in Wine.
+    pub option_is_alt: bool,
+    /// Map macOS Command keys to Windows Ctrl in Wine.
+    pub command_is_ctrl: bool,
 }
 
 impl Default for Graphics {
@@ -39,6 +43,8 @@ impl Default for Graphics {
             resolution: Resolution::Standard,
             hud: false,
             game_mode: true,
+            option_is_alt: false,
+            command_is_ctrl: false,
         }
     }
 }
@@ -98,6 +104,8 @@ mod tests {
         let graphics: Graphics = serde_json::from_str("{}").unwrap();
         assert_eq!(graphics, Graphics::default());
         assert!(graphics.game_mode);
+        assert!(!graphics.option_is_alt);
+        assert!(!graphics.command_is_ctrl);
         assert!(env(|command| graphics.apply_wine(command)).is_empty());
         assert!(env(|command| graphics.apply_proton(command)).is_empty());
     }
@@ -105,10 +113,12 @@ mod tests {
     #[test]
     fn each_setting_reaches_the_layer_that_draws() {
         let graphics: Graphics = serde_json::from_str(
-            r#"{"frame_limit":60,"resolution":"metalfx","hud":true,"game_mode":false}"#,
+            r#"{"frame_limit":60,"resolution":"metalfx","hud":true,"game_mode":false,"option_is_alt":true,"command_is_ctrl":true}"#,
         )
         .unwrap();
         assert!(!graphics.game_mode);
+        assert!(graphics.option_is_alt);
+        assert!(graphics.command_is_ctrl);
         assert_eq!(
             env(|command| graphics.apply_wine(command)),
             [

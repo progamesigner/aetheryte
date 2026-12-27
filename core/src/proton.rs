@@ -90,6 +90,29 @@ impl ProtonLayout {
             .env("PROTON_VERB", "waitforexitandrun");
         Ok(command)
     }
+
+    /// Spawns `winecfg` inside the Proton prefix without blocking the caller.
+    pub fn open_winecfg(&self) -> Result<(), ProtonError> {
+        let mut command = self.command(Path::new("winecfg"))?;
+        command
+            .env("PROTON_VERB", "runinprefix")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        Ok(())
+    }
+
+    /// Removes the Proton prefix so umu-launcher builds a fresh one on the next launch.
+    pub fn rebuild_prefix(&self) -> Result<(), ProtonError> {
+        if !self.ready() {
+            return Err(ProtonError::NotReady);
+        }
+        if self.prefix.exists() {
+            fs::remove_dir_all(&self.prefix)?;
+        }
+        Ok(())
+    }
 }
 
 fn ready(directory: &Path, archive: &Archive) -> bool {
@@ -278,5 +301,18 @@ pub(crate) mod tests {
         assert!(
             matches!(result, Err(ProtonError::Io(e)) if e.kind() == io::ErrorKind::ConnectionReset)
         );
+    }
+
+    #[test]
+    fn rebuild_prefix_removes_existing_prefix_when_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = ProtonLayout::new(dir.path());
+        assert!(matches!(empty.rebuild_prefix(), Err(ProtonError::NotReady)));
+
+        let layout = installed(dir.path());
+        fs::create_dir_all(layout.prefix.join("drive_c")).unwrap();
+        assert!(layout.prefix.exists());
+        layout.rebuild_prefix().unwrap();
+        assert!(!layout.prefix.exists());
     }
 }

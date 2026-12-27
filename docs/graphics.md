@@ -16,6 +16,8 @@ runs as it does without them.
 | 解析度 (resolution) | Yes | No |
 | 顯示效能資訊 (show performance information) | Yes | Yes |
 | 遊戲模式 (Game Mode) | Yes | Yes |
+| Command 鍵對應 Ctrl (Command acts as Ctrl) | Yes | No |
+| Option 鍵對應 Alt (Option acts as Alt) | Yes | No |
 
 ## Frame rate limit
 
@@ -59,3 +61,18 @@ On Linux, Aetheryte registers the game process with the desktop's GameMode porta
 (`org.freedesktop.portal.GameMode`, falling back to `com.feralinteractive.GameMode`) while the
 game runs, and unregisters it when the game exits. If GameMode is not installed on the system, the
 game still starts normally.
+
+## Command and Option key mapping on macOS
+
+Off by default. Both options write to Wine's Mac Driver registry keys before the game starts:
+
+- Command 鍵對應 Ctrl (Command acts as Ctrl): sets `LeftCommandIsCtrl` and `RightCommandIsCtrl`.
+- Option 鍵對應 Alt (Option acts as Alt): sets `LeftOptionIsAlt` and `RightOptionIsAlt`.
+
+## Runtime tools
+
+Under 工具 (Tools) on macOS (執行環境 / Runtime) and Linux (相容層 / Compatibility layer):
+
+- 開啟 winecfg (Open winecfg): opens Wine's configuration window for the active prefix.
+- 開啟紀錄資料夾 (Open logs folder): opens `<data dir>/logs`, where `game.log` and `game.prev.log` are kept.
+- 重建 Wine Prefix (Rebuild Wine prefix): deletes and recreates the Wine/Proton prefix after confirmation. Game files, settings profiles and accounts are untouched.

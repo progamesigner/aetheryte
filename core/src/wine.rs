@@ -212,17 +212,37 @@ impl WineLayout {
         cmd
     }
 
-    /// Makes the prefix draw in the display's own pixels or in points; it keeps the choice.
-    pub fn set_retina(&self, on: bool) -> Result<(), WineError> {
+    /// Syncs Wine's Mac Driver registry values (Retina, Option/Command mapping) when changed.
+    pub fn apply_mac_driver(
+        &self,
+        retina_on: bool,
+        option_is_alt: bool,
+        command_is_ctrl: bool,
+    ) -> Result<(), WineError> {
         let registry = fs::read(self.prefix.join("user.reg")).unwrap_or_default();
-        if retina(&String::from_utf8_lossy(&registry)) == on {
-            return Ok(());
+        let text = String::from_utf8_lossy(&registry);
+        let desired = [
+            ("RetinaMode", retina_on),
+            ("LeftOptionIsAlt", option_is_alt),
+            ("RightOptionIsAlt", option_is_alt),
+            ("LeftCommandIsCtrl", command_is_ctrl),
+            ("RightCommandIsCtrl", command_is_ctrl),
+        ];
+        let mut changed = false;
+        for (name, on) in desired {
+            if mac_driver_bool(&text, name) == on {
+                continue;
+            }
+            let mut cmd = self.command("reg");
+            cmd.args(["add", r"HKCU\Software\Wine\Mac Driver", "/v", name])
+                .args(["/d", if on { "y" } else { "n" }, "/f"]);
+            run_with_timeout(&mut cmd, Duration::from_secs(60), "reg add")?;
+            changed = true;
         }
-        let mut cmd = self.command("reg");
-        cmd.args(["add", r"HKCU\Software\Wine\Mac Driver", "/v", "RetinaMode"])
-            .args(["/d", if on { "y" } else { "n" }, "/f"]);
-        run_with_timeout(&mut cmd, Duration::from_secs(60), "reg add")?;
-        self.wait_server(Duration::from_secs(60))
+        if changed {
+            self.wait_server(Duration::from_secs(60))?;
+        }
+        Ok(())
     }
 
     /// Blocks until every Wine process in the prefix has exited and the registry is saved.
@@ -274,6 +294,8 @@ pub enum WineError {
     MacosTooOld,
     #[error("Wine runtimes are only supported on macOS")]
     UnsupportedHost,
+    #[error("Wine runtime is not installed")]
+    NotReady,
     #[error("download failed: {0}")]
     Download(String),
     #[error("archive checksum mismatch (expected {expected}, got {actual})")]
@@ -488,14 +510,56 @@ fn run_with_timeout(
     }
 }
 
-/// Whether the Mac driver's key in a prefix's `user.reg` turns Retina mode on.
-fn retina(registry: &str) -> bool {
+/// Whether a Mac driver registry value in a prefix's `user.reg` is set to `"y"`.
+fn mac_driver_bool(registry: &str, name: &str) -> bool {
+    let prefix = format!("\"{name}\"=\"y");
     registry
         .lines()
         .skip_while(|line| !line.starts_with(r"[Software\\Wine\\Mac Driver]"))
         .skip(1)
         .take_while(|line| !line.starts_with('['))
-        .any(|line| line.starts_with("\"RetinaMode\"=\"y"))
+        .any(|line| line.starts_with(&prefix))
+}
+
+#[cfg(test)]
+fn retina(registry: &str) -> bool {
+    mac_driver_bool(registry, "RetinaMode")
+}
+
+/// Opens Wine's configuration window for the installed prefix without blocking the caller.
+pub fn open_winecfg(req: &WineRequest) -> Result<(), WineError> {
+    let build = WineBuild::for_arch(req.arch);
+    let layout = WineLayout::new(&req.data_dir);
+    if !layout.runtime_ready(build) || !layout.prefix_ready(build) {
+        return Err(WineError::NotReady);
+    }
+    let mut cmd = layout.command("winecfg");
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| WineError::Command("winecfg", e.to_string()))?;
+    Ok(())
+}
+
+/// Removes the Wine prefix and boots a fresh one; the game and launcher settings are untouched.
+pub fn rebuild_prefix(req: &WineRequest) -> Result<(), WineError> {
+    let build = WineBuild::for_arch(req.arch);
+    let layout = WineLayout::new(&req.data_dir);
+    if !layout.runtime_ready(build) {
+        return Err(WineError::NotReady);
+    }
+    let _ = Command::new(layout.root.join("bin/wineserver"))
+        .arg("-k")
+        .env("WINEPREFIX", &layout.prefix)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if layout.prefix.exists() {
+        fs::remove_dir_all(&layout.prefix)?;
+    }
+    boot_prefix(&layout, build)
 }
 
 fn read_marker(path: &Path) -> Option<&'static str> {
@@ -693,5 +757,59 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, WineError::Checksum { expected, actual }
             if expected == build.sha256 && actual == crate::auth::to_hex(Sha256::digest(b"abd"))));
+    }
+
+    #[test]
+    fn reads_mac_driver_key_mapping_booleans() {
+        let reg = "[Software\\\\Wine\\\\Mac Driver] 1\n\"LeftOptionIsAlt\"=\"y\"\n\"LeftCommandIsCtrl\"=\"n\"\n";
+        assert!(mac_driver_bool(reg, "LeftOptionIsAlt"));
+        assert!(!mac_driver_bool(reg, "RightOptionIsAlt"));
+        assert!(!mac_driver_bool(reg, "LeftCommandIsCtrl"));
+    }
+
+    #[test]
+    fn open_winecfg_and_rebuild_require_installed_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let req = WineRequest {
+            data_dir: dir.path().to_path_buf(),
+            arch: MacArch::X86_64Rosetta,
+        };
+        assert!(matches!(open_winecfg(&req), Err(WineError::NotReady)));
+        assert!(matches!(rebuild_prefix(&req), Err(WineError::NotReady)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rebuild_prefix_replaces_existing_prefix_contents() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let build = WineBuild::for_arch(MacArch::X86_64Rosetta);
+        let layout = WineLayout::new(dir.path());
+        fs::create_dir_all(layout.root.join("bin")).unwrap();
+        fs::create_dir_all(layout.root.join(build.windows_dir)).unwrap();
+        fs::write(layout.root.join(build.windows_dir).join("ntdll.dll"), "").unwrap();
+        fs::write(layout.root.join(RUNTIME_MARKER), build.archive).unwrap();
+        let wine = layout.root.join("bin/wine");
+        fs::write(
+            &wine,
+            "#!/bin/sh\nmkdir -p \"$WINEPREFIX/drive_c/windows/system32\"\nexit 0\n",
+        )
+        .unwrap();
+        fs::set_permissions(&wine, fs::Permissions::from_mode(0o755)).unwrap();
+        let server = layout.root.join("bin/wineserver");
+        fs::write(&server, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+
+        fs::create_dir_all(layout.prefix.join("drive_c/windows/system32")).unwrap();
+        let stale = layout.prefix.join("stale.txt");
+        fs::write(&stale, "old").unwrap();
+
+        let req = WineRequest {
+            data_dir: dir.path().to_path_buf(),
+            arch: MacArch::X86_64Rosetta,
+        };
+        rebuild_prefix(&req).unwrap();
+        assert!(!stale.exists());
+        assert!(layout.prefix_ready(build));
     }
 }

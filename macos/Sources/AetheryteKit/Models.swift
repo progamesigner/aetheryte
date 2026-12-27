@@ -142,6 +142,8 @@ public struct GraphicsSettings: Codable, Equatable, Sendable {
     public var resolution = Resolution.standard
     public var hud = false
     public var gameMode = true
+    public var optionIsAlt = false
+    public var commandIsCtrl = false
 
     public init() {}
 
@@ -151,6 +153,8 @@ public struct GraphicsSettings: Codable, Equatable, Sendable {
         resolution = try c.decodeIfPresent(Resolution.self, forKey: .resolution) ?? .standard
         hud = try c.decodeIfPresent(Bool.self, forKey: .hud) ?? false
         gameMode = try c.decodeIfPresent(Bool.self, forKey: .gameMode) ?? true
+        optionIsAlt = try c.decodeIfPresent(Bool.self, forKey: .optionIsAlt) ?? false
+        commandIsCtrl = try c.decodeIfPresent(Bool.self, forKey: .commandIsCtrl) ?? false
     }
 
     /// The limits macOS can keep: a display shows each frame for a whole number of refreshes.
@@ -373,6 +377,8 @@ public protocol CoreAPI: Sendable {
     func login(_ request: LoginRequest) -> LoginResponse
     func wineStatus(_ request: WineRequest) -> CallResult
     func installWine(_ request: WineRequest, progress: @escaping @Sendable (InstallProgress) -> Void) -> CallResult
+    func openWinecfg(_ request: WineRequest) -> CallResult
+    func rebuildWinePrefix(_ request: WineRequest) -> CallResult
     func runGame(_ request: GameRunRequest, started: @escaping @Sendable (UInt32) -> Void) -> CallResult
     func syncPull(_ spec: SyncSpec) -> SyncResult
     func syncPush(_ spec: SyncSpec) -> SyncResult

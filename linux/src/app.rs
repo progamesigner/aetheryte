@@ -97,6 +97,11 @@ pub enum Msg {
     OpenGameDir,
     OpenGameSettings,
     OpenPrefix,
+    OpenLogs,
+    OpenWinecfg,
+    ConfirmRebuildPrefix,
+    RebuildPrefix,
+    PrefixRebuilt(Result<(), Message>),
     Preferences,
     PreferencesClosed,
     Shortcuts,
@@ -209,6 +214,11 @@ impl std::fmt::Debug for Msg {
             Self::OpenGameDir => "OpenGameDir",
             Self::OpenGameSettings => "OpenGameSettings",
             Self::OpenPrefix => "OpenPrefix",
+            Self::OpenLogs => "OpenLogs",
+            Self::OpenWinecfg => "OpenWinecfg",
+            Self::ConfirmRebuildPrefix => "ConfirmRebuildPrefix",
+            Self::RebuildPrefix => "RebuildPrefix",
+            Self::PrefixRebuilt(_) => "PrefixRebuilt",
             Self::Preferences => "Preferences",
             Self::PreferencesClosed => "PreferencesClosed",
             Self::Shortcuts => "Shortcuts",
@@ -964,6 +974,70 @@ impl Component for App {
             Msg::OpenPrefix => {
                 self.open_folder(widgets, root, ProtonLayout::new(&self.data).prefix)
             }
+            Msg::OpenLogs => {
+                let logs = self.data.join("logs");
+                let _ = std::fs::create_dir_all(&logs);
+                self.open_folder(widgets, root, logs);
+            }
+            Msg::OpenWinecfg => {
+                if !self.can_change_settings() {
+                    return;
+                }
+                if let Err(error) = ProtonLayout::new(&self.data).open_winecfg() {
+                    widgets
+                        .toasts
+                        .add_toast(adw::Toast::new(&words::show(&Message::from(&error))));
+                }
+            }
+            Msg::ConfirmRebuildPrefix => {
+                if !self.can_change_settings() {
+                    return;
+                }
+                let dialog = adw::AlertDialog::new(
+                    Some(t("runtime.rebuild_confirm")),
+                    Some(t("runtime.rebuild_confirm_about")),
+                );
+                dialog.add_response("cancel", t("common.cancel"));
+                dialog.add_response("rebuild", t("runtime.rebuild_action"));
+                dialog.set_response_appearance("rebuild", adw::ResponseAppearance::Destructive);
+                dialog.set_default_response(Some("cancel"));
+                dialog.set_close_response("cancel");
+                let input = sender.input_sender().clone();
+                dialog.connect_response(None, move |_, response| {
+                    if response == "rebuild" {
+                        input.emit(Msg::RebuildPrefix);
+                    }
+                });
+                let parent: &gtk::Widget = widgets
+                    .prefs
+                    .as_ref()
+                    .map_or(root.upcast_ref(), |p| p.dialog.upcast_ref());
+                dialog.present(Some(parent));
+            }
+            Msg::RebuildPrefix => {
+                if !self.can_change_settings() {
+                    return;
+                }
+                widgets
+                    .toasts
+                    .add_toast(adw::Toast::new(t("runtime.rebuilding")));
+                let data = self.data.clone();
+                let input = sender.input_sender().clone();
+                std::thread::spawn(move || {
+                    let result = ProtonLayout::new(&data)
+                        .rebuild_prefix()
+                        .map_err(|error| Message::from(&error));
+                    input.emit(Msg::PrefixRebuilt(result));
+                });
+            }
+            Msg::PrefixRebuilt(result) => match result {
+                Ok(()) => widgets
+                    .toasts
+                    .add_toast(adw::Toast::new(t("runtime.rebuilt"))),
+                Err(error) => widgets
+                    .toasts
+                    .add_toast(adw::Toast::new(&words::show(&error))),
+            },
             Msg::Preferences => {
                 let prefix = ProtonLayout::new(&self.data).prefix;
                 let prefs = ui::preferences(

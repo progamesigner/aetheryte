@@ -229,7 +229,11 @@ fn game_command(spec: &LaunchSpec) -> Result<(Command, Option<WineLayout>), Laun
 pub fn run_game(spec: &LaunchSpec, on_started: &mut dyn FnMut(u32)) -> Result<i32, LaunchError> {
     let (mut cmd, layout) = game_command(spec)?;
     if let Some(layout) = &layout {
-        layout.set_retina(spec.graphics.resolution == Resolution::Retina)?;
+        layout.apply_mac_driver(
+            spec.graphics.resolution == Resolution::Retina,
+            spec.graphics.option_is_alt,
+            spec.graphics.command_is_ctrl,
+        )?;
     }
     let log = match (&spec.runtime, spec.data_dir.as_deref()) {
         (Runtime::Native, _) | (_, None) => None,

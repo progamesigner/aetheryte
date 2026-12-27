@@ -658,6 +658,10 @@ private struct ProfileNameSheet: View {
 
 private struct RuntimeSettings: View {
     @ObservedObject var controller: LaunchController
+    @State private var confirmRebuild = false
+    @State private var rebuilding = false
+    @State private var toolStatus: Message?
+    @State private var toolIsError = false
 
     private var frameLimits: [Int] {
         GraphicsSettings.frameLimits(
@@ -673,7 +677,7 @@ private struct RuntimeSettings: View {
                 } label: {
                     InfoLabel(title: t("runtime.wine_version"), text: t("runtime.change_about"))
                 }
-                .disabled(!controller.canChangeSettings)
+                .disabled(!controller.canChangeSettings || rebuilding)
             } header: {
                 Text(t("runtime.title"))
             }
@@ -697,14 +701,86 @@ private struct RuntimeSettings: View {
                 Toggle(isOn: $controller.graphics.gameMode) {
                     InfoLabel(title: t("graphics.game_mode"), text: t("graphics.game_mode_about"))
                 }
+                Toggle(isOn: $controller.graphics.commandIsCtrl) {
+                    InfoLabel(title: t("graphics.command_is_ctrl"), text: t("graphics.command_is_ctrl_about"))
+                }
+                Toggle(isOn: $controller.graphics.optionIsAlt) {
+                    InfoLabel(title: t("graphics.option_is_alt"), text: t("graphics.option_is_alt_about"))
+                }
             } header: {
                 Text(t("graphics.title"))
             } footer: {
                 Footnote(text: t("graphics.applies"))
             }
+            Section {
+                LabeledContent {
+                    Button(t("runtime.winecfg")) {
+                        toolStatus = nil
+                        Task {
+                            if let error = await controller.openWinecfg() {
+                                toolIsError = true
+                                toolStatus = error
+                            }
+                        }
+                    }
+                    .disabled(!controller.canChangeSettings || rebuilding)
+                } label: {
+                    InfoLabel(title: t("runtime.winecfg"), text: t("runtime.winecfg_about"))
+                }
+                LabeledContent {
+                    Button(t("runtime.open_logs")) {
+                        let logs = controller.logsDir
+                        try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+                        NSWorkspace.shared.open(logs)
+                    }
+                } label: {
+                    InfoLabel(title: t("runtime.open_logs"), text: t("runtime.open_logs_about"))
+                }
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        if rebuilding {
+                            ProgressView().controlSize(.small)
+                            Text(t("runtime.rebuilding")).font(.caption).secondaryText()
+                        }
+                        Button(t("runtime.rebuild_action"), role: .destructive) {
+                            confirmRebuild = true
+                        }
+                        .disabled(!controller.canChangeSettings || rebuilding)
+                    }
+                } label: {
+                    InfoLabel(title: t("runtime.rebuild_prefix"), text: t("runtime.rebuild_prefix_about"))
+                }
+                if let status = toolStatus {
+                    Text(status.shown)
+                        .font(.caption)
+                        .foregroundStyle(toolIsError ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                }
+            } header: {
+                Text(t("runtime.tools"))
+            }
         }
         .modifier(ThemedForm())
         .fixedSize(horizontal: false, vertical: true)
+        .alert(t("runtime.rebuild_confirm"), isPresented: $confirmRebuild) {
+            Button(t("runtime.rebuild_action"), role: .destructive) {
+                rebuilding = true
+                toolStatus = nil
+                Task {
+                    let error = await controller.rebuildWinePrefix()
+                    rebuilding = false
+                    if let error {
+                        toolIsError = true
+                        toolStatus = error
+                    } else {
+                        toolIsError = false
+                        toolStatus = .key("runtime.rebuilt")
+                    }
+                }
+            }
+            Button(t("common.cancel"), role: .cancel) {}
+        } message: {
+            Text(t("runtime.rebuild_confirm_about"))
+        }
     }
 }
 

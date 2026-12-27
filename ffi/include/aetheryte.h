@@ -26,6 +26,8 @@ char *aetheryte_launch_game_json(const char *request_json);
 /* The calls below block; run them off the UI thread. */
 char *aetheryte_wine_status_json(const char *request_json);
 char *aetheryte_wine_install_json(const char *request_json, AetheryteEventFn on_progress, void *context);
+char *aetheryte_wine_open_winecfg_json(const char *request_json);
+char *aetheryte_wine_rebuild_prefix_json(const char *request_json);
 char *aetheryte_run_game_json(const char *request_json, AetheryteEventFn on_event, void *context);
 /* Sync replies are {"ok":true,"result":{"outcome":...}} or {"ok":false,"error":...}. */
 char *aetheryte_sync_pull_json(const char *request_json);

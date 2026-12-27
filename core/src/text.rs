@@ -298,6 +298,7 @@ impl From<&WineError> for Message {
             WineError::RosettaMissing => Self::key("runtime.rosetta"),
             WineError::MacosTooOld => Self::key("runtime.arm_needs"),
             WineError::UnsupportedHost => Self::key("runtime.unsupported"),
+            WineError::NotReady => Self::key("runtime.not_ready"),
             WineError::Download(source) => detail("error.runtime_download", source),
             WineError::Checksum { .. } | WineError::Size { .. } => Self::key("error.runtime_check"),
             WineError::InvalidArchive => Self::key("error.runtime_unusable"),

@@ -87,6 +87,16 @@ final class FakeCore: CoreAPI, @unchecked Sendable {
         return CallResult(ok: true, error: nil, status: nil, exitCode: nil)
     }
 
+    func openWinecfg(_ request: WineRequest) -> CallResult {
+        enter("openWinecfg")
+        return CallResult(ok: true, error: nil, status: nil, exitCode: nil)
+    }
+
+    func rebuildWinePrefix(_ request: WineRequest) -> CallResult {
+        enter("rebuildWinePrefix")
+        return CallResult(ok: true, error: nil, status: nil, exitCode: nil)
+    }
+
     func runGame(_ request: GameRunRequest, started: @escaping @Sendable (UInt32) -> Void) -> CallResult {
         lastRun = request
         if startDelay > 0 { Thread.sleep(forTimeInterval: startDelay) }
@@ -247,7 +257,7 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertEqual(object["runtime"] as? [String: String], ["kind": "wine_mac", "arch": "x86_64_rosetta"])
         XCTAssertEqual(
             JSON.encode(run.graphics).sortedJSON,
-            #"{"frame_limit":0,"game_mode":true,"hud":false,"resolution":"standard"}"#.sortedJSON)
+            #"{"command_is_ctrl":false,"frame_limit":0,"game_mode":true,"hud":false,"option_is_alt":false,"resolution":"standard"}"#.sortedJSON)
     }
 
     func testFrameLimitsDivideTheRefreshRate() {

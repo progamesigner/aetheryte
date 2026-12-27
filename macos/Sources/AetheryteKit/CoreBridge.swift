@@ -66,6 +66,14 @@ public final class CoreBridge: CoreAPI, @unchecked Sendable {
         return Self.result(out)
     }
 
+    public func openWinecfg(_ request: WineRequest) -> CallResult {
+        Self.result(Self.take(aetheryte_wine_open_winecfg_json(JSON.encode(request))))
+    }
+
+    public func rebuildWinePrefix(_ request: WineRequest) -> CallResult {
+        Self.result(Self.take(aetheryte_wine_rebuild_prefix_json(JSON.encode(request))))
+    }
+
     public func runGame(
         _ request: GameRunRequest,
         started: @escaping @Sendable (UInt32) -> Void
