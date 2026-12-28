@@ -775,7 +775,16 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_edit_becoming_a_deletion_requires_a_new_choice() {
+    fn an_edit_becoming_a_deletion_requires_a_new_choice() {
+        for (side, key) in [
+            ("local", "sync.here_deleted"),
+            ("remote", "sync.there_deleted"),
+        ] {
+            review_deletion(side, key);
+        }
+    }
+
+    fn review_deletion(side: &str, key: &str) {
         let root = std::env::temp_dir().join(format!("aetheryte-review-{}", std::process::id()));
         let remote = root.join("a/ffxivConfig/HOTBAR.DAT");
         let local = root.join("b/ffxivConfig/HOTBAR.DAT");
@@ -789,10 +798,14 @@ mod tests {
         let prompt = sync_call(aetheryte_sync_pull_json, sync_spec(&root, "b"));
         assert_eq!(prompt["result"]["outcome"], "conflict");
         let mut request = sync_spec(&root, "b");
-        request["choices"] = json!({ "HOTBAR.DAT": "remote" });
+        request["choices"] = json!({ "HOTBAR.DAT": side });
         request["revision"] = prompt["result"]["revision"].clone();
-        std::fs::remove_file(remote).unwrap();
-        sync_call(aetheryte_sync_push_json, sync_spec(&root, "a"));
+        if side == "remote" {
+            std::fs::remove_file(&remote).unwrap();
+            sync_call(aetheryte_sync_push_json, sync_spec(&root, "a"));
+        } else {
+            std::fs::remove_file(&local).unwrap();
+        }
         let state = || std::fs::read(root.join("b/state.json")).unwrap();
         let count = || std::fs::read_dir(root.join("store")).unwrap().count();
         let before = (state(), count());
@@ -800,10 +813,18 @@ mod tests {
         let preserved = std::fs::read_to_string(&local).ok();
         let after = (state(), count());
         std::fs::remove_dir_all(&root).unwrap();
-        assert_eq!(preserved.as_deref(), Some("private"));
+        assert_eq!(
+            preserved.as_deref(),
+            (side == "remote").then_some("private")
+        );
         assert_eq!(after, before);
         assert_eq!(refreshed["result"]["outcome"], "conflict");
-        assert!(refreshed["result"]["files"][0]["remote"].is_null());
+        assert!(refreshed["result"]["files"][0][side].is_null());
+        assert_eq!(
+            prompt["result"]["files"][0]["change"]["key"],
+            "sync.both_changed"
+        );
+        assert_eq!(refreshed["result"]["files"][0]["change"]["key"], key);
         assert_ne!(refreshed["result"]["revision"], request["revision"]);
     }
 

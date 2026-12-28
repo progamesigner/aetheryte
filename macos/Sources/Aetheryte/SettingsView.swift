@@ -689,9 +689,10 @@ private struct RuntimeSettings: View {
                     InfoLabel(title: t("graphics.frame_limit"), text: t("graphics.frame_about"))
                 }
                 Picker(selection: $controller.graphics.resolution) {
-                    Text(t("graphics.resolution_standard")).tag(GraphicsSettings.Resolution.standard)
-                    Text(t("graphics.resolution_metalfx")).tag(GraphicsSettings.Resolution.metalfx)
-                    Text(t("graphics.resolution_retina")).tag(GraphicsSettings.Resolution.retina)
+                    Text(t("graphics.resolution_wine")).tag(GraphicsSettings.Resolution?.none)
+                    Text(t("graphics.resolution_standard")).tag(GraphicsSettings.Resolution?.some(.standard))
+                    Text(t("graphics.resolution_metalfx")).tag(GraphicsSettings.Resolution?.some(.metalfx))
+                    Text(t("graphics.resolution_retina")).tag(GraphicsSettings.Resolution?.some(.retina))
                 } label: {
                     InfoLabel(title: t("graphics.resolution"), text: t("graphics.resolution_about"))
                 }

@@ -311,6 +311,25 @@ describe('the login page', () => {
     expect(document.querySelector<HTMLInputElement>('#otp')?.value).toBe('');
   });
 
+  it('clears a removed account without releasing the busy lock', async () => {
+    await ready();
+    const fieldset = document.querySelector('fieldset');
+    const value = (name: string) =>
+      document.querySelector<HTMLInputElement>(`#${name}`)?.value;
+    host.send({ ...VALID, pending: true, otpExpiresAt: Date.now() + 30000 });
+    host.send({ type: 'lock', value: true });
+    expect(document.querySelector('[role="img"]')).not.toBeNull();
+    host.send({ type: 'prefill', password: '', otp: '', otpExpiresAt: null });
+    host.send({ type: 'prefill', pending: false });
+    expect(fieldset?.disabled).toBe(true);
+    expect(value('email')).toBe(VALID.email.trim());
+    expect(value('password')).toBe('');
+    expect(value('otp')).toBe('');
+    expect(document.querySelector('[role="img"]')).toBeNull();
+    host.send({ type: 'lock', value: false });
+    expect(fieldset?.disabled).toBe(false);
+  });
+
   it('only schedules countdown updates while a code is live', async () => {
     await ready();
     await vi.advanceTimersByTimeAsync(2000);

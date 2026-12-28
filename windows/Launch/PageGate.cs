@@ -28,6 +28,14 @@ internal sealed class PageGate(LaunchController controller)
         return true;
     }
 
+    // Removal clears the picked account even while the page is waiting for an install.
+    public bool AccountRemoved(string id, string? selectedId)
+    {
+        if (id != selectedId) return false;
+        _accountChanged = false;
+        return true;
+    }
+
     /// <summary>True when a saved password can be read now; otherwise defers it until Ready.</summary>
     public bool PasswordFillNow()
     {

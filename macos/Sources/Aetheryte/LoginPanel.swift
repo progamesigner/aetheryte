@@ -489,7 +489,7 @@ private struct ConflictView: View {
                     ForEach(files, id: \.path) { file in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(file.path).lineLimit(1).truncationMode(.head)
-                            Text(change(file)).font(.caption).secondaryText()
+                            Text(file.change.shown).font(.caption).secondaryText()
                             Picker("", selection: binding(file.path)) {
                                 Text(t("sync.this_computer")).tag(SyncSide?.some(.local))
                                 Text(t("sync.folder")).tag(SyncSide?.some(.remote))
@@ -511,14 +511,6 @@ private struct ConflictView: View {
 
     private func binding(_ path: String) -> Binding<SyncSide?> {
         Binding(get: { choices[path] }, set: { choices[path] = $0 })
-    }
-
-    private func change(_ file: ConflictFile) -> String {
-        switch (file.localChanged, file.remoteChanged) {
-        case (true, true): t("sync.both_changed")
-        case (true, false): file.local == nil ? t("sync.here_deleted") : t("sync.here_changed")
-        default: file.remote == nil ? t("sync.there_deleted") : t("sync.there_changed")
-        }
     }
 }
 

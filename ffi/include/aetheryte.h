@@ -30,6 +30,7 @@ char *aetheryte_wine_open_winecfg_json(const char *request_json);
 char *aetheryte_wine_rebuild_prefix_json(const char *request_json);
 char *aetheryte_run_game_json(const char *request_json, AetheryteEventFn on_event, void *context);
 /* Sync replies are {"ok":true,"result":{"outcome":...}} or {"ok":false,"error":...}. */
+/* Conflict files include a localized change message as a {"key","args"?} object. */
 char *aetheryte_sync_pull_json(const char *request_json);
 char *aetheryte_sync_push_json(const char *request_json);
 /* Echo the conflict revision with choices. A changed revision can return a new conflict. */

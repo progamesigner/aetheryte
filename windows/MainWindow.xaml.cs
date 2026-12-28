@@ -554,14 +554,7 @@ public sealed partial class MainWindow : Window
         ConflictList.Children.Clear();
         foreach (var file in files)
         {
-            var change = (file.LocalChanged, file.RemoteChanged) switch
-            {
-                (true, true) => Words.T("sync.both_changed"),
-                (true, false) => Words.T(file.Local is null ? "sync.here_deleted" : "sync.here_changed"),
-                _ => Words.T(file.Remote is null ? "sync.there_deleted" : "sync.there_changed"),
-            };
-
-            var name = new TextBlock { Text = $"{file.Path} · {change}", TextWrapping = TextWrapping.Wrap };
+            var name = new TextBlock { Text = $"{file.Path} · {file.Change.Shown}", TextWrapping = TextWrapping.Wrap };
             var radios = new RadioButtons { Header = name, MaxColumns = 2 };
             AutomationPropertiesName(radios, name.Text);
             radios.Items.Add(Words.T("sync.this_computer"));

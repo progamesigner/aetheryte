@@ -35,7 +35,10 @@ keyring and saves nothing; you can still type your password each time.
   saved and keep the account.
 - Changing a saved password only changes the copy on this computer, not the password of the game
   account.
-- Removing an account removes its password and key from the keychain too.
+- Removing an account removes its password and key from the keychain too. If you remove the
+  selected account, the login form keeps the email and clears the password and one-time password.
+  You can type them yourself once the launcher is ready. Removing another account leaves the
+  form unchanged.
 
 ## Letting Aetheryte generate the one-time password
 

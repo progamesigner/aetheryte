@@ -7,7 +7,7 @@ namespace Aetheryte.Windows.Tests;
 public sealed class LaunchControllerTests : IDisposable
 {
     private const string ConflictReply =
-        """{"ok":true,"result":{"outcome":"conflict","revision":"first","files":[{"path":"FFXIV_CHR01/HOTBAR.DAT","base":"a","local":"b","remote":"c"}]}}""";
+        """{"ok":true,"result":{"outcome":"conflict","revision":"first","files":[{"path":"FFXIV_CHR01/HOTBAR.DAT","base":"a","local":"b","remote":"c","change":{"key":"sync.both_changed"}}]}}""";
 
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"aetheryte-tests-{Guid.NewGuid():N}");
     private int _finished;
@@ -176,6 +176,11 @@ public sealed class LaunchControllerTests : IDisposable
         var page = new PageGate(controller);
         page.Fresh();
         Assert.False(page.AccountFillDue(changed: true));
+        Assert.False(page.AccountRemoved("a", selectedId: "b"));
+        var removed = new PageGate(controller);
+        Assert.False(removed.AccountFillDue(changed: true));
+        removed.Fresh();
+        Assert.True(removed.AccountRemoved("b", selectedId: "b"));
         Assert.Equal(new InstallOffer(resume, 100, 200), controller.Offer);
         Assert.False(controller.CanLogin);
         Assert.True(controller.CanChangeSettings);
@@ -184,6 +189,9 @@ public sealed class LaunchControllerTests : IDisposable
 
         controller.InstallGame();
         await WaitFor(() => controller.Phase == LaunchPhase.Ready);
+        Assert.False(removed.AccountFillDue(changed: false));
+        Assert.False(removed.AccountRemoved("a", selectedId: null));
+        Assert.True(removed.AccountRemoved("a", selectedId: "a"));
         Assert.True(page.AccountFillDue(changed: false));
         Assert.False(page.AccountFillDue(changed: false));
         Assert.True(page.AccountFillDue(changed: true));
@@ -373,13 +381,23 @@ public sealed class LaunchControllerTests : IDisposable
     [Fact]
     public async Task ARefreshedConflictRequiresAnotherChoiceWithItsOwnRevision()
     {
-        var core = new FakeCore { PullReply = ConflictReply, ResolveReply = ConflictReply.Replace("first", "second") };
+        var core = new FakeCore
+        {
+            PullReply = ConflictReply,
+            ResolveReply = ConflictReply.Replace("first", "second")
+                .Replace("\"remote\":\"c\"", "\"remote\":null")
+                .Replace("sync.both_changed", "sync.there_deleted"),
+        };
         var controller = MakeController(core, GameDir(), syncDir: "/sync");
         controller.Start([]);
         await WaitFor(() => controller.Phase == LaunchPhase.Conflict);
         var files = controller.ConflictFiles;
+        Assert.Equal(Words.T("sync.both_changed"), Assert.Single(files).Change.Shown);
         controller.Resolve(new Dictionary<string, SyncSide> { ["FFXIV_CHR01/HOTBAR.DAT"] = SyncSide.Remote });
         await WaitFor(() => controller.Phase == LaunchPhase.Conflict && controller.ConflictFiles != files);
+        var refreshed = Assert.Single(controller.ConflictFiles);
+        Assert.True(refreshed.LocalChanged && refreshed.RemoteChanged);
+        Assert.Equal(Words.T("sync.there_deleted"), refreshed.Change.Shown);
         Assert.Equal("first", (string?)core.LastResolve!["revision"]);
         Assert.False(controller.CanLogin);
         core.ResolveReply = """{"ok":true,"result":{"outcome":"pushed"}}""";

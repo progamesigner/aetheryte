@@ -695,6 +695,7 @@ impl Component for App {
                             title.set_xalign(0.0);
                             title.add_css_class("heading");
                             row.append(&title);
+                            row.append(&ui::conflict_change(file.change));
                             let local = gtk::CheckButton::new();
                             let remote = gtk::CheckButton::new();
                             for (button, key) in
@@ -1253,8 +1254,16 @@ impl Component for App {
                 let Some(account) = self.config.account(&id).cloned() else {
                     return;
                 };
+                let selected = self.account_fill.removed(&id, &self.config.here().account);
                 self.config.remove_account(&id);
                 save(&self.data, &self.config, widgets);
+                if selected {
+                    self.totp_generation.set(self.totp_generation.get() + 1);
+                    post(
+                        &widgets.web,
+                        json!({ "type": "prefill", "password": "", "otp": "", "otpExpiresAt": null }),
+                    );
+                }
                 self.show_account(widgets);
                 self.refresh_accounts(widgets, &sender);
                 let input = sender.input_sender();

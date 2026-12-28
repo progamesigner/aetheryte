@@ -198,6 +198,13 @@ fn game_command(spec: &LaunchSpec) -> Result<(Command, Option<WineLayout>), Laun
             if !layout.runtime_ready(build) || !layout.prefix_ready(build) {
                 return Err(LaunchError::WineNotReady);
             }
+            layout.apply_mac_driver(
+                spec.graphics
+                    .resolution
+                    .map(|resolution| resolution == Resolution::Retina),
+                spec.graphics.option_is_alt,
+                spec.graphics.command_is_ctrl,
+            )?;
             let mut cmd = if spec.graphics.game_mode {
                 layout.game_mode_command(&resolved.executable)?
             } else {
@@ -228,13 +235,6 @@ fn game_command(spec: &LaunchSpec) -> Result<(Command, Option<WineLayout>), Laun
 /// `game.prev.log`); a log that cannot be opened never stops the launch.
 pub fn run_game(spec: &LaunchSpec, on_started: &mut dyn FnMut(u32)) -> Result<i32, LaunchError> {
     let (mut cmd, layout) = game_command(spec)?;
-    if let Some(layout) = &layout {
-        layout.apply_mac_driver(
-            spec.graphics.resolution == Resolution::Retina,
-            spec.graphics.option_is_alt,
-            spec.graphics.command_is_ctrl,
-        )?;
-    }
     let log = match (&spec.runtime, spec.data_dir.as_deref()) {
         (Runtime::Native, _) | (_, None) => None,
         (_, Some(data_dir)) => GameLog::open(data_dir, spec.session_id.trim(), &cmd).ok(),
@@ -537,34 +537,37 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn wine_request(directory: &Path, script: &str) -> LaunchSpec {
+        let game_dir = directory.join("game");
+        fs::create_dir_all(game_dir.join("game")).unwrap();
+        fs::write(game_dir.join("game/ffxiv_dx11.exe"), "").unwrap();
+        serde_json::from_value(serde_json::json!({
+            "game_dir": game_dir,
+            "session_id": "SID",
+            "runtime": {"kind": "wine_mac", "arch": "x86_64_rosetta"},
+            "data_dir": fake_wine(directory, script),
+        }))
+        .unwrap()
+    }
+
+    #[cfg(unix)]
     #[test]
     fn the_prefix_follows_the_resolution_before_the_game_starts() {
         let directory = tempfile::tempdir().unwrap();
         // Records what Wine is asked to run, and keeps the registry as `reg add` would.
-        let data = fake_wine(
+        let mut spec = wine_request(
             directory.path(),
             "#!/bin/sh\necho \"$1 $2 $7\" >> \"$WINEPREFIX/calls\"\n\
              [ \"$1\" = reg ] && printf '[Software\\\\\\\\Wine\\\\\\\\Mac Driver] 1\\n\"RetinaMode\"=\"%s\"\\n' \"$7\" > \"$WINEPREFIX/user.reg\"\n\
              exit 0\n",
         );
-        let game_dir = directory.path().join("game");
-        fs::create_dir_all(game_dir.join("game")).unwrap();
-        fs::write(game_dir.join("game/ffxiv_dx11.exe"), "").unwrap();
-        let mut spec = LaunchSpec {
-            region: Region::Taiwan,
-            game_dir,
-            user_path: None,
-            session_id: "SID".into(),
-            runtime: Runtime::WineMac {
-                arch: crate::runtime::MacArch::X86_64Rosetta,
-            },
-            data_dir: Some(data.clone()),
-            graphics: Graphics::default(),
-        };
-        let mut calls = |resolution| {
-            let calls = data.join("wineprefix/calls");
+        let prefix = spec.data_dir.as_ref().unwrap().join("wineprefix");
+        let registry = prefix.join("user.reg");
+        let untouched = spec.graphics;
+        let mut calls = |graphics: Graphics| {
+            let calls = prefix.join("calls");
             let _ = fs::remove_file(&calls);
-            spec.graphics.resolution = resolution;
+            spec.graphics = graphics;
             run_game(&spec, &mut |_| {}).unwrap();
             let calls = fs::read_to_string(calls).unwrap();
             calls
@@ -572,10 +575,69 @@ mod tests {
                 .map(|line| line.starts_with("reg add ").then(|| line[8..].to_owned()))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(calls(Resolution::Standard), [None]);
-        assert_eq!(calls(Resolution::Retina), [Some("y".into()), None]);
-        assert_eq!(calls(Resolution::Retina), [None]);
-        assert_eq!(calls(Resolution::Metalfx), [Some("n".into()), None]);
+        let standard = serde_json::from_str(r#"{"resolution":"standard"}"#).unwrap();
+        let retina = serde_json::from_str(r#"{"resolution":"retina"}"#).unwrap();
+        let metalfx = serde_json::from_str(r#"{"resolution":"metalfx"}"#).unwrap();
+        let other = serde_json::from_str(r#"{"frame_limit":60,"hud":true}"#).unwrap();
+
+        assert_eq!(calls(untouched), [None]);
+        assert!(!registry.exists());
+        assert_eq!(calls(standard), [None]);
+        assert_eq!(calls(retina), [Some("y".into()), None]);
+        let existing = fs::read(&registry).unwrap();
+        assert_eq!(calls(untouched), [None]);
+        assert_eq!(calls(other), [None]);
+        assert_eq!(fs::read(&registry).unwrap(), existing);
+        assert_eq!(calls(retina), [None]);
+        assert_eq!(calls(standard), [Some("n".into()), None]);
+        assert_eq!(calls(standard), [None]);
+        assert_eq!(calls(retina), [Some("y".into()), None]);
+        assert_eq!(calls(metalfx), [Some("n".into()), None]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keyboard_mapping_leaves_unspecified_retina_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut spec = wine_request(
+            directory.path(),
+            "#!/bin/sh\necho \"$1 $5 $7\" >> \"$WINEPREFIX/calls\"\nexit 0\n",
+        );
+        let prefix = spec.data_dir.as_ref().unwrap().join("wineprefix");
+        let registry = prefix.join("user.reg");
+        let existing = "[Software\\\\Wine\\\\Mac Driver] 1\n\"RetinaMode\"=\"y\"\n";
+        fs::write(&registry, existing).unwrap();
+        spec.graphics.option_is_alt = true;
+        spec.graphics.command_is_ctrl = true;
+        run_game(&spec, &mut |_| {}).unwrap();
+        let calls = fs::read_to_string(prefix.join("calls")).unwrap();
+        assert!(!calls.contains("RetinaMode"));
+        for name in [
+            "LeftOptionIsAlt",
+            "RightOptionIsAlt",
+            "LeftCommandIsCtrl",
+            "RightCommandIsCtrl",
+        ] {
+            assert!(calls.contains(&format!("reg {name} y")), "{calls}");
+        }
+        assert_eq!(fs::read_to_string(registry).unwrap(), existing);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn both_launch_paths_apply_explicit_resolution_only_when_starting() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut spec = wine_request(directory.path(), "#!/bin/sh\nexit 1\n");
+        spec.graphics = serde_json::from_str(r#"{"resolution":"retina"}"#).unwrap();
+        prepare_game_launch(&spec).unwrap();
+        assert!(matches!(
+            run_game(&spec, &mut |_| panic!("game started")),
+            Err(LaunchError::Wine(WineError::Command("reg add", _)))
+        ));
+        assert!(matches!(
+            spawn_game(&spec),
+            Err(LaunchError::Wine(WineError::Command("reg add", _)))
+        ));
     }
 
     #[cfg(unix)]

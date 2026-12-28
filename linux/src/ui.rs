@@ -11,7 +11,7 @@ use aetheryte_core::feeds::NewsCategory;
 use aetheryte_core::graphics::Graphics;
 use aetheryte_core::scatter::{self, Layout, Rect, Spot};
 use aetheryte_core::secrets::SecretKind;
-use aetheryte_core::text::Language;
+use aetheryte_core::text::{Language, Message};
 use aetheryte_core::theme::{Art, Group, THEMES, Theme};
 
 use crate::app::{AccountForm, AccountPart, Folder, Msg};
@@ -438,6 +438,14 @@ fn label(text: &str, classes: &[&str]) -> gtk::Label {
 fn words(key: &'static str, classes: &[&str]) -> gtk::Label {
     let label = label("", classes);
     live(&label, move |label| label.set_label(t(key)));
+    label
+}
+
+pub fn conflict_change(change: Message) -> gtk::Label {
+    let label = gtk::Label::builder().wrap(true).xalign(0.0).build();
+    live(&label, move |label| {
+        label.set_label(&crate::words::show(&change))
+    });
     label
 }
 
@@ -2262,6 +2270,12 @@ mod tests {
         adw::init().unwrap();
         let (input, messages) = relm4::channel();
         let update = update_pill(&input);
+        let changes = [
+            "sync.both_changed",
+            "sync.here_deleted",
+            "sync.there_deleted",
+        ]
+        .map(|key| (key, conflict_change(Message::key(key))));
         let later = update
             .action
             .prev_sibling()
@@ -2270,6 +2284,9 @@ mod tests {
             .unwrap();
         for language in Language::ALL {
             crate::words::set_language(language);
+            for (key, label) in &changes {
+                assert_eq!(label.text().as_str(), t(key));
+            }
             assert_eq!(later.label().as_deref(), Some(t("common.later")));
             assert!(update.action.has_css_class("suggested-action"));
             assert!(!later.has_css_class("suggested-action"));

@@ -524,6 +524,14 @@ impl AccountFill {
         phase == Phase::Ready && std::mem::take(&mut self.pending)
     }
 
+    pub fn removed(&mut self, id: &str, selected_id: &str) -> bool {
+        if id != selected_id {
+            return false;
+        }
+        self.pending = false;
+        true
+    }
+
     /// True when a saved password can be read now; otherwise defers it until Ready.
     pub fn password_now(&mut self, phase: Phase) -> bool {
         if phase == Phase::Ready {
@@ -1334,6 +1342,23 @@ mod tests {
         assert!(fill.due(Phase::Ready, false));
         assert!(fill.password_now(Phase::Ready));
         assert!(!fill.due(Phase::Ready, false));
+    }
+
+    #[test]
+    fn only_removing_the_selected_account_clears_the_page_and_cancels_its_fill() {
+        let mut fill = AccountFill::default();
+        assert!(!fill.due(Phase::Offer { resume: false }, true));
+        assert!(!fill.removed("a", "b"));
+        assert!(fill.due(Phase::Ready, false));
+        assert!(fill.removed("b", "b"));
+        assert!(!fill.removed("a", ""));
+
+        assert!(!fill.due(Phase::Offer { resume: true }, true));
+        assert!(fill.removed("b", "b"));
+        assert!(!fill.due(Phase::Patching, false));
+        assert!(!fill.due(Phase::Syncing, false));
+        assert!(!fill.due(Phase::Ready, false));
+        assert!(fill.due(Phase::Ready, true));
     }
 
     #[test]

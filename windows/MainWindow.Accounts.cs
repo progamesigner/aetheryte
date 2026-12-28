@@ -107,10 +107,15 @@ public sealed partial class MainWindow
     {
         if (changed) _typing = null;
         if (!_page.AccountFillDue(changed) || _accounts.Selected is not { } account) return;
+        FillSelection(account);
+    }
+
+    private void FillSelection(Account? account)
+    {
         PostToPage(Json.Object(w =>
         {
             w.WriteString("type", "prefill");
-            w.WriteString("email", account.Email);
+            if (account is not null) w.WriteString("email", account.Email);
             w.WriteString("password", "");
             w.WriteString("otp", "");
             w.WriteNull("otpExpiresAt");
@@ -575,10 +580,16 @@ public sealed partial class MainWindow
             DefaultButton = ContentDialogButton.Close,
         };
         if (await ShowAsync(dialog) != ContentDialogResult.Primary) return;
+        var selectedId = _accounts.Selected?.Id;
         if (!_accounts.Remove(id))
         {
             ShowAccountsError("save");
             return;
+        }
+        if (_page.AccountRemoved(id, selectedId))
+        {
+            _typing = null;
+            FillSelection(null);
         }
         RenderAccounts();
         await ShowSecretResultAsync(await _secrets.DeleteAsync(account));

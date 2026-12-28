@@ -15,6 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::text::Message;
+
 /// Relative path (`/`-separated) to SHA-256 hex.
 pub type Tree = BTreeMap<String, String>;
 
@@ -51,6 +53,7 @@ pub struct ConflictFile {
     pub base: Option<String>,
     pub local: Option<String>,
     pub remote: Option<String>,
+    pub change: Message,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,11 +247,24 @@ impl Context {
         let empty = Tree::new();
         let remote = self.remote.as_ref().map_or(&empty, |(_, files)| files);
         let files = differing(&self.local, remote)
-            .map(|path| ConflictFile {
-                base: self.base.get(path).cloned(),
-                local: self.local.get(path).cloned(),
-                remote: remote.get(path).cloned(),
-                path: path.clone(),
+            .map(|path| {
+                let base = self.base.get(path);
+                let local = self.local.get(path);
+                let remote = remote.get(path);
+                let key = match (base, local, remote) {
+                    (Some(_), None, _) => "sync.here_deleted",
+                    (Some(_), _, None) => "sync.there_deleted",
+                    _ if remote == base => "sync.here_changed",
+                    _ if local == base => "sync.there_changed",
+                    _ => "sync.both_changed",
+                };
+                ConflictFile {
+                    path: path.clone(),
+                    base: base.cloned(),
+                    local: local.cloned(),
+                    remote: remote.cloned(),
+                    change: Message::key(key),
+                }
             })
             .collect();
         SyncOutcome::Conflict { revision, files }
@@ -725,6 +741,14 @@ mod tests {
             };
             prop_assert_eq!(pushed, SyncOutcome::Conflict { revision: revision.clone(), files: files.clone() });
 
+            for file in &files {
+                let existed = start.contains_key(&file.path);
+                let change = serde_json::to_value(file).unwrap();
+                prop_assert_eq!(change["change"]["key"] == "sync.here_deleted",
+                    existed && !mine.contains_key(&file.path));
+                prop_assert_eq!(change["change"]["key"] == "sync.there_deleted",
+                    existed && !theirs.contains_key(&file.path));
+            }
             let choices: BTreeMap<String, Side> = files
                 .iter()
                 .zip(take_local.iter().cycle())

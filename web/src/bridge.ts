@@ -39,7 +39,7 @@ export type HostInbound =
       email?: string;
       password?: string;
       otp?: string;
-      otpExpiresAt?: number;
+      otpExpiresAt?: number | null;
       /** Saved secrets fill in once the host unlocks them at launch; until then the fields stay locked. */
       pending?: boolean;
     }

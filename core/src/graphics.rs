@@ -5,11 +5,10 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 /// Under Wine on a Retina display; Proton has no counterpart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Resolution {
     /// Drawn in points, and stretched to the display's pixels by macOS.
-    #[default]
     Standard,
     /// Drawn in points, and scaled to the display's pixels by MetalFX.
     Metalfx,
@@ -26,7 +25,9 @@ fn default_game_mode() -> bool {
 pub struct Graphics {
     /// Frames per second; 0 sets no limit.
     pub frame_limit: u32,
-    pub resolution: Resolution,
+    /// No selection leaves the Wine prefix's Retina setting alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Resolution>,
     pub hud: bool,
     #[serde(default = "default_game_mode")]
     pub game_mode: bool,
@@ -40,7 +41,7 @@ impl Default for Graphics {
     fn default() -> Self {
         Self {
             frame_limit: 0,
-            resolution: Resolution::Standard,
+            resolution: None,
             hud: false,
             game_mode: true,
             option_is_alt: false,
@@ -58,7 +59,7 @@ impl Graphics {
                 format!("d3d11.preferredMaxFrameRate={};", self.frame_limit),
             );
         }
-        if self.resolution == Resolution::Metalfx {
+        if self.resolution == Some(Resolution::Metalfx) {
             command.env("DXMT_METALFX_SPATIAL_SWAPCHAIN", "1");
         }
         if self.hud {
@@ -103,6 +104,12 @@ mod tests {
     fn the_default_changes_nothing() {
         let graphics: Graphics = serde_json::from_str("{}").unwrap();
         assert_eq!(graphics, Graphics::default());
+        assert!(
+            serde_json::to_value(graphics)
+                .unwrap()
+                .get("resolution")
+                .is_none()
+        );
         assert!(graphics.game_mode);
         assert!(!graphics.option_is_alt);
         assert!(!graphics.command_is_ctrl);

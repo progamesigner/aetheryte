@@ -23,7 +23,7 @@ internal enum LaunchPhase
 internal sealed record InstallOffer(bool Resume, long DownloadBytes, long InstalledBytes);
 
 /// <summary>One differing file; a null hash means the file is missing on that side.</summary>
-internal sealed record ConflictFile(string Path, string? Base, string? Local, string? Remote)
+internal sealed record ConflictFile(string Path, string? Base, string? Local, string? Remote, Message Change)
 {
     public bool LocalChanged => Local != Base;
     public bool RemoteChanged => Remote != Base;

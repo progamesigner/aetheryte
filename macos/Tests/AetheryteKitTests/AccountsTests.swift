@@ -506,10 +506,37 @@ final class AccountsTests: XCTestCase {
         let secrets = FakeSecrets()
         let (model, unlocker, _) = try await lockedSetup(secrets: secrets)
         await model.setUnlockFirst(true)
+        XCTAssertNotNil(model.launchUnlock)
+        var sent: [[String: Any]] = []
+        model.send = { sent.append($0) }
         await model.remove(try XCTUnwrap(model.list.selectedID))
+        XCTAssertNil(model.launchUnlock)
+        XCTAssertEqual(sent.compactMap { $0["pending"] as? Bool }, [false])
+        XCTAssertEqual(sent.compactMap { $0["password"] as? String }, [""])
+        XCTAssertEqual(sent.compactMap { $0["otp"] as? String }, [""])
+        XCTAssertTrue(sent.contains { $0["otpExpiresAt"] is NSNull })
+        XCTAssertTrue(sent.allSatisfy { $0["type"] as? String == "prefill" && $0["email"] == nil })
         XCTAssertEqual(secrets.all(.sealedPassword), [:])
         XCTAssertEqual(secrets.all(.sealedTotp), [:])
         XCTAssertEqual(unlocker.asked, 0)
+    }
+
+    func testRemovingAnotherAccountLeavesManualEditsAlone() async throws {
+        let (model, _, _) = try await lockedSetup()
+        let first = try XCTUnwrap(model.list.selectedID)
+        let second = model.list.add(name: "", email: "b@example.com")
+        let third = model.list.add(name: "", email: "c@example.com")
+        var sent: [[String: Any]] = []
+        model.send = { sent.append($0) }
+        await model.remove(first)
+        XCTAssertEqual(model.list.selectedID, third.id)
+        XCTAssertTrue(sent.isEmpty)
+        await model.remove(third.id)
+        XCTAssertNil(model.list.selectedID)
+        XCTAssertEqual(sent.compactMap { $0["password"] as? String }, [""])
+        sent.removeAll()
+        await model.remove(second.id)
+        XCTAssertTrue(sent.isEmpty)
     }
 
     /// Runs only where there is a Secure Enclave and a login password, as on a real Mac.

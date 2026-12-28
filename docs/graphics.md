@@ -37,13 +37,18 @@ like 1920×1080, for example.
 
 | Choice | How the game draws |
 |---|---|
-| 標準 (standard), the default | At 1920×1080 in the example, stretched to the display by macOS |
+| 沿用 Wine 設定 (use Wine setting), the default | Keeps the current Retina mode in Wine, normally standard on a new installation |
+| 標準 (standard) | At 1920×1080 in the example, stretched to the display by macOS |
 | MetalFX 升頻 (MetalFX upscaling) | At 1920×1080, scaled up to 3840×2160 by Apple's MetalFX |
 | Retina 原生 (native Retina) | At up to 3840×2160, the sharpest and the most demanding |
 
-The game sees a different screen size after you switch to or from native Retina, so you may need
-to pick the resolution in the game again. The launcher keeps this choice in the registry of the
-Wine prefix and writes it just before the game starts.
+Changing the frame rate limit or showing performance information leaves the resolution alone.
+When you choose Standard or MetalFX, Aetheryte turns off native Retina in the Wine prefix
+just before the next game starts. Choosing Native Retina turns it on. Switching back to
+沿用 Wine 設定 (use Wine setting) keeps the last mode Wine saved and stops applying MetalFX.
+
+After switching to or from native Retina, you may need to pick the resolution in the game again
+because the game sees a different screen size.
 
 ## Performance information
 

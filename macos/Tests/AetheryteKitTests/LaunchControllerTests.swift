@@ -193,7 +193,7 @@ final class FakeCore: CoreAPI, @unchecked Sendable {
     }
 }
 
-private let conflictReply = #"{"ok":true,"result":{"outcome":"conflict","revision":"first","files":[{"path":"FFXIV_CHR01/HOTBAR.DAT","base":"a","local":"b","remote":"c"}]}}"#
+private let conflictReply = #"{"ok":true,"result":{"outcome":"conflict","revision":"first","files":[{"path":"FFXIV_CHR01/HOTBAR.DAT","base":"a","local":"b","remote":"c","change":{"key":"sync.both_changed"}}]}}"#
 
 /// Keeps settings in memory so test runs leave no preference files behind.
 final class MemorySettings: SettingsStore {
@@ -257,7 +257,25 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertEqual(object["runtime"] as? [String: String], ["kind": "wine_mac", "arch": "x86_64_rosetta"])
         XCTAssertEqual(
             JSON.encode(run.graphics).sortedJSON,
-            #"{"command_is_ctrl":false,"frame_limit":0,"game_mode":true,"hud":false,"option_is_alt":false,"resolution":"standard"}"#.sortedJSON)
+            #"{"command_is_ctrl":false,"frame_limit":0,"game_mode":true,"hud":false,"option_is_alt":false}"#.sortedJSON)
+    }
+
+    func testChangingOtherGraphicsLeavesWineResolutionAloneUntilSelected() throws {
+        let settings = MemorySettings()
+        let directory = try gameDir()
+        let first = makeController(FakeCore(), gameDir: directory, appDefaults: settings)
+        XCTAssertNil(first.graphics.resolution)
+        first.graphics.frameLimit = 60
+        first.graphics.hud = true
+
+        let next = makeController(FakeCore(), gameDir: directory, appDefaults: settings)
+        XCTAssertEqual(JSON.encode(next.graphics).sortedJSON, #"{"command_is_ctrl":false,"frame_limit":60,"game_mode":true,"hud":true,"option_is_alt":false}"#.sortedJSON)
+        next.graphics.resolution = .standard
+
+        let saved = makeController(FakeCore(), gameDir: directory, appDefaults: settings)
+        XCTAssertEqual(
+            JSON.encode(saved.graphics).sortedJSON,
+            #"{"command_is_ctrl":false,"frame_limit":60,"game_mode":true,"hud":true,"option_is_alt":false,"resolution":"standard"}"#.sortedJSON)
     }
 
     func testFrameLimitsDivideTheRefreshRate() {
@@ -412,7 +430,7 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertEqual(Array(core.intents.suffix(2)), [.updateChecked(needsPatch: true), .patchFinished])
     }
 
-    func testAccountPickedDuringInstallFillsOnceAndStaysLocked() async throws {
+    private func installWithLockedAccount() throws -> (LaunchController, AccountsModel, Account, FakeUnlocker) {
         let core = FakeCore()
         core.checkReplies.insert(
             #"{"ok":true,"result":{"state":"empty","needs_patch":true,"installed":{},"patches":[],"total_bytes":100,"installed_bytes":200}}"#,
@@ -428,6 +446,11 @@ final class LaunchControllerTests: XCTestCase {
         let unlocker = FakeUnlocker()
         let accounts = AccountsModel(
             list: list, secrets: FakeSecrets(), controller: controller, unlocker: unlocker, settings: root)
+        return (controller, accounts, target, unlocker)
+    }
+
+    func testAccountPickedDuringInstallFillsOnceAndStaysLocked() async throws {
+        let (controller, accounts, target, unlocker) = try installWithLockedAccount()
         let bridge = LoginBridge(controller: controller)
         bridge.accounts = accounts
         var sent: [[String: Any]] = []
@@ -475,6 +498,35 @@ final class LaunchControllerTests: XCTestCase {
         await waitFor { sent.contains { $0["password"] as? String == "hunter2" } }
         XCTAssertTrue(sent.contains { $0["password"] as? String == "hunter2" })
         XCTAssertEqual(unlocker.asked, 0)
+    }
+
+    func testRemovingThePendingPickDuringInstallOpensTheSamePage() async throws {
+        let (controller, accounts, target, unlocker) = try installWithLockedAccount()
+        let other = try XCTUnwrap(accounts.list.selectedID)
+        let bridge = LoginBridge(controller: controller)
+        bridge.accounts = accounts
+        var sent: [[String: Any]] = []
+        bridge.send = { sent.append($0) }
+        controller.start(arguments: [])
+        await waitFor { if case .awaitingInstall = controller.phase { true } else { false } }
+        accounts.pick(target.id)
+        bridge.receive(["type": "ready", "recaptchaLoaded": true])
+        XCTAssertEqual(sent.compactMap { $0["pending"] as? Bool }, [true])
+        sent.removeAll()
+        await accounts.remove(other)
+        XCTAssertTrue(sent.isEmpty)
+        await accounts.remove(target.id)
+        controller.installGame()
+        await waitFor { controller.phase == .ready }
+        XCTAssertTrue(bridge.isPageReady)
+        XCTAssertNil(accounts.list.selected)
+        XCTAssertNil(accounts.launchUnlock)
+        XCTAssertEqual(unlocker.asked, 0)
+        XCTAssertEqual(sent.compactMap { $0["pending"] as? Bool }, [false])
+        XCTAssertEqual(sent.compactMap { $0["password"] as? String }, [""])
+        XCTAssertEqual(sent.compactMap { $0["otp"] as? String }, [""])
+        XCTAssertTrue(sent.contains { $0["otpExpiresAt"] is NSNull })
+        XCTAssertFalse(sent.contains { $0["email"] != nil })
     }
 
     func testSuggestsTheDefaultFolderOnlyWhenNoneIsSaved() {
@@ -595,12 +647,20 @@ final class LaunchControllerTests: XCTestCase {
         let core = FakeCore()
         core.pullReply = conflictReply
         core.resolveReply = conflictReply.replacingOccurrences(of: "first", with: "second")
+            .replacingOccurrences(of: #""local":"b""#, with: #""local":null"#)
+            .replacingOccurrences(of: "sync.both_changed", with: "sync.here_deleted")
         let controller = makeController(core, gameDir: try gameDir(), syncDir: "/sync")
         controller.start(arguments: [])
         await waitFor { if case .conflict = controller.phase { true } else { false } }
+        guard case .conflict(let first, _) = controller.phase else { return XCTFail() }
+        XCTAssertEqual(first.files.first?.change, .key("sync.both_changed"))
         let choices: [String: SyncSide] = ["FFXIV_CHR01/HOTBAR.DAT": .remote]
         controller.resolve(choices, revision: "first")
         await waitFor { if case .conflict(let c, _) = controller.phase { c.revision == "second" } else { false } }
+        guard case .conflict(let second, _) = controller.phase,
+              let file = second.files.first else { return XCTFail() }
+        XCTAssertTrue(file.localChanged && file.remoteChanged)
+        XCTAssertEqual(file.change, .key("sync.here_deleted"))
         XCTAssertEqual(core.lastRevision, "first")
         controller.resolve(choices, revision: "first")
         XCTAssertEqual(core.resolvesStarted, 1)

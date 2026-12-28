@@ -303,14 +303,16 @@ public final class AccountsModel: ObservableObject {
     /// Sends the picked account's email and clears the rest, then its saved secrets once read.
     public func refill() {
         typing = nil
+        guard list.selectedID != nil else { return }
         refillPending = controller.phase != .ready
         if !refillPending { fillSelection(in: controller.phase) }
     }
 
     private func fillSelection(in phase: LaunchController.Phase) {
         refillPending = false
-        guard let account = list.selected else { return }
-        send(["type": "prefill", "email": account.email, "password": "", "otp": "", "otpExpiresAt": NSNull()])
+        var fields: [String: Any] = ["type": "prefill", "password": "", "otp": "", "otpExpiresAt": NSNull()]
+        if let account = list.selected { fields["email"] = account.email }
+        send(fields)
         fillPassword(in: phase)
     }
 
@@ -661,7 +663,12 @@ public final class AccountsModel: ObservableObject {
     public func remove(_ id: String) async {
         await inOrder { [self] in
             guard let account = list.find(id) else { return }
+            let selected = list.selectedID == id
             list.remove(id)
+            if selected {
+                typing = nil
+                fillSelection(in: controller.phase)
+            }
             if account.savedPassword { await delete([account.sealed ? .sealedPassword : .password], of: id) }
             if account.savedTotp { await delete([account.sealed ? .sealedTotp : .totp], of: id) }
         }

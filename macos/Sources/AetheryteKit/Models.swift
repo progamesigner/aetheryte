@@ -139,7 +139,7 @@ public struct GraphicsSettings: Codable, Equatable, Sendable {
 
     /// Frames per second; 0 sets no limit.
     public var frameLimit = 0
-    public var resolution = Resolution.standard
+    public var resolution: Resolution?
     public var hud = false
     public var gameMode = true
     public var optionIsAlt = false
@@ -150,7 +150,7 @@ public struct GraphicsSettings: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         frameLimit = try c.decodeIfPresent(Int.self, forKey: .frameLimit) ?? 0
-        resolution = try c.decodeIfPresent(Resolution.self, forKey: .resolution) ?? .standard
+        resolution = try c.decodeIfPresent(Resolution.self, forKey: .resolution)
         hud = try c.decodeIfPresent(Bool.self, forKey: .hud) ?? false
         gameMode = try c.decodeIfPresent(Bool.self, forKey: .gameMode) ?? true
         optionIsAlt = try c.decodeIfPresent(Bool.self, forKey: .optionIsAlt) ?? false
@@ -285,6 +285,7 @@ public struct ConflictFile: Decodable, Equatable, Sendable {
     public let base: String?
     public let local: String?
     public let remote: String?
+    public let change: Message
 
     public var localChanged: Bool { local != base }
     public var remoteChanged: Bool { remote != base }

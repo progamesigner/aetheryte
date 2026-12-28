@@ -215,7 +215,7 @@ impl WineLayout {
     /// Syncs Wine's Mac Driver registry values (Retina, Option/Command mapping) when changed.
     pub fn apply_mac_driver(
         &self,
-        retina_on: bool,
+        retina_on: Option<bool>,
         option_is_alt: bool,
         command_is_ctrl: bool,
     ) -> Result<(), WineError> {
@@ -223,13 +223,14 @@ impl WineLayout {
         let text = String::from_utf8_lossy(&registry);
         let desired = [
             ("RetinaMode", retina_on),
-            ("LeftOptionIsAlt", option_is_alt),
-            ("RightOptionIsAlt", option_is_alt),
-            ("LeftCommandIsCtrl", command_is_ctrl),
-            ("RightCommandIsCtrl", command_is_ctrl),
+            ("LeftOptionIsAlt", Some(option_is_alt)),
+            ("RightOptionIsAlt", Some(option_is_alt)),
+            ("LeftCommandIsCtrl", Some(command_is_ctrl)),
+            ("RightCommandIsCtrl", Some(command_is_ctrl)),
         ];
         let mut changed = false;
         for (name, on) in desired {
+            let Some(on) = on else { continue };
             if mac_driver_bool(&text, name) == on {
                 continue;
             }

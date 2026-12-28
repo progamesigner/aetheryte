@@ -1011,11 +1011,14 @@ internal sealed class LaunchController
         {
             foreach (var file in entries.EnumerateArray())
             {
+                if (!file.TryGetProperty("change", out var value) || Message.Read(value) is not { } change)
+                    return SyncOutcome.Failed;
                 list.Add(new ConflictFile(
                     Json.String(file, "path") ?? "",
                     Json.String(file, "base"),
                     Json.String(file, "local"),
-                    Json.String(file, "remote")));
+                    Json.String(file, "remote"),
+                    change));
             }
         }
         files = list;
