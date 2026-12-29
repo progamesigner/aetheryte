@@ -29,6 +29,57 @@ final class ThemeTests: XCTestCase {
         }
     }
 
+    func testDownloadLabelKeepsItsWidthAcrossDigitChanges() {
+        func width(_ percent: Int) -> CGFloat {
+            let text = t("update.downloading", ["percent": String(percent)])
+            let view = UpdatePill.labelText(text, downloading: true).monospacedDigit()
+            return NSHostingView(rootView: view).fittingSize.width
+        }
+        defer { Words.shared.pick("zh-TW") }
+        for language in ["zh-TW", "en", "ja"] {
+            Words.shared.pick(language)
+            XCTAssertEqual(width(9), width(10))
+            XCTAssertEqual(width(99), width(100))
+        }
+    }
+
+    func testPatchProgressKeepsItsSizeAsNumbersChange() {
+        let width = LoginPanel.width - 32
+        func size(_ done: Int64?, _ speed: Int64?, _ eta: Int64?) -> CGSize {
+            let view = ProgressBlock(title: "Patch", done: done, total: 1_073_000_000, speed: speed, eta: eta)
+            return NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: width, height: 0))
+        }
+        defer { Words.shared.pick("zh-TW") }
+        for language in ["zh-TW", "en", "ja"] {
+            Words.shared.pick(language)
+            let start = size(0, nil, nil)
+            XCTAssertEqual(start.width, width)
+            XCTAssertEqual(size(nil, nil, nil), start)
+            XCTAssertEqual(size(1_060_000_000, 128_000_000, 35999), start)
+            XCTAssertEqual(size(1_073_000_000, nil, nil), start)
+        }
+    }
+
+    func testOfficialMenuDrawsLightInkOnGlassAndDarkToolbars() throws {
+        for glass in [false, true] {
+            for dark in [false, true] {
+                let image = TitleBarGlyph.officialMenuImage(dark: dark, glass: glass)
+                XCTAssertFalse(image.isTemplate)
+                let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(image.tiffRepresentation)))
+                var samples = 0
+                for y in 0..<bitmap.pixelsHigh {
+                    for x in 0..<bitmap.pixelsWide {
+                        guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceGray),
+                              pixel.alphaComponent > 0.7 else { continue }
+                        XCTAssertEqual(pixel.whiteComponent, glass || dark ? 1 : 0, accuracy: 0.02)
+                        samples += 1
+                    }
+                }
+                XCTAssertGreaterThan(samples, 0)
+            }
+        }
+    }
+
     func testWorldButtonUsesTheThemeOnlyOnAnOpaqueToolbar() {
         for dark in [false, true] {
             for glass in [false, true] {

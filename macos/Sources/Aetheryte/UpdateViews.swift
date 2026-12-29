@@ -44,7 +44,7 @@ struct UpdatePill: View {
     private var label: some View {
         HStack(spacing: 5) {
             UpdateGlyph(stage: updates.stage)
-            if !collapsed { Text(text) }
+            if !collapsed { Self.labelText(text, downloading: isDownloading) }
         }
         .font(.system(size: 12, weight: .semibold))
         .monospacedDigit()
@@ -58,6 +58,13 @@ struct UpdatePill: View {
             }
         }
         .contentShape(Capsule())
+    }
+
+    static func labelText(_ text: String, downloading: Bool) -> some View {
+        ZStack(alignment: .leading) {
+            if downloading { Text(t("update.downloading", ["percent": "100"])).hidden() }
+            Text(text)
+        }
     }
 
     private var background: Color {

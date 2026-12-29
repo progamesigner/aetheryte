@@ -8,6 +8,8 @@ before every login.
 The launcher checks for a newer release when it starts and every six hours after that. When it
 finds one, a pill appears in the title bar. Its popover lists the highlights and links to the
 full notes. 稍後 (later) folds the pill to an icon until the next start.
+On macOS the pill keeps the same width throughout the download, even when the percentage
+reaches 100%.
 
 The update section in About (in the settings under 遊戲 on Linux) shows when the last check ran and what it
 found, and has a button to check again.

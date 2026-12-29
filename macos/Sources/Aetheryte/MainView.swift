@@ -144,7 +144,8 @@ private struct MainToolbar: ToolbarContent {
                 linkItem(t("links.store"), "bag", links.store)
                 linkItem(t("links.buy"), "cart", links.upgrade)
             } label: {
-                Image(nsImage: TitleBarGlyph.image(TitleBarGlyph.officialMenu, .stroke, size: 16, color: nil))
+                Image(nsImage: TitleBarGlyph.officialMenuImage(dark: colorScheme == .dark, glass: Theme.glass))
+                    .renderingMode(.original)
             }
             .menuStyle(.borderlessButton)
             .tint(.primary)

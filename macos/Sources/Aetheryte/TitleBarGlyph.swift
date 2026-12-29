@@ -39,7 +39,7 @@ enum TitleBarGlyph {
     }()
 
     /// The crystal for the official site menu: an outline with a facet, stroked at 1.5 of 24.
-    static let officialMenu: Path = {
+    private static let officialMenu: Path = {
         var path = Path()
         path.addLines([
             CGPoint(x: 12, y: 2.5), CGPoint(x: 17.6, y: 6.3), CGPoint(x: 18.4, y: 14.6),
@@ -54,11 +54,18 @@ enum TitleBarGlyph {
         return path
     }()
 
+    // A borderless Menu can show the black template pixels even on dark glass.
+    @MainActor
+    static func officialMenuImage(dark: Bool, glass: Bool) -> NSImage {
+        let scheme: ColorScheme = glass || dark ? .dark : .light
+        return image(officialMenu, .stroke, size: 16, color: .labelColor, scheme: scheme)
+    }
+
     enum Style { case fill, stroke }
 
     /// A crisp image at `size` points. A nil colour makes a template that follows the foreground.
     @MainActor
-    static func image(_ path: Path, _ style: Style, size: CGFloat, color: NSColor?) -> NSImage {
+    static func image(_ path: Path, _ style: Style, size: CGFloat, color: NSColor?, scheme: ColorScheme = .light) -> NSImage {
         let scaled = path.applying(CGAffineTransform(scaleX: size / 24, y: size / 24))
         let ink = Color(nsColor: color ?? .black)
         let view = Group {
@@ -70,7 +77,7 @@ enum TitleBarGlyph {
             }
         }
         .frame(width: size, height: size)
-        let renderer = ImageRenderer(content: view)
+        let renderer = ImageRenderer(content: view.environment(\.colorScheme, scheme))
         renderer.scale = 2
         let image = renderer.nsImage ?? NSImage()
         image.isTemplate = color == nil

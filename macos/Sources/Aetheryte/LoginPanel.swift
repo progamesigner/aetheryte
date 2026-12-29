@@ -348,7 +348,7 @@ private struct LoginStatus: View {
     }
 }
 
-private struct ProgressBlock: View {
+struct ProgressBlock: View {
     let title: String
     var done: Int64?
     var total: Int64?
@@ -358,21 +358,28 @@ private struct ProgressBlock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.system(size: 13, weight: .semibold))
-            if let done, let total, total > 0 {
-                ProgressView(value: Double(done), total: Double(total))
-                HStack {
+            ProgressView(value: fraction).progressViewStyle(.linear)
+            HStack {
+                if let done, let total, total > 0 {
                     Text("\(Int(Double(done) * 100 / Double(total)))% · \(sizeText(done)) / \(sizeText(total))")
-                    Spacer()
+                    Spacer(minLength: 8)
                     Text(rate)
                 }
-                .font(.caption.monospacedDigit())
-                .secondaryText()
-            } else {
-                ProgressView().progressViewStyle(.linear)
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .font(.caption.monospacedDigit())
+            .secondaryText()
+            // Keep the bar in place while the total is unknown or the numbers shrink to fit.
+            .frame(height: 16)
         }
-        .frame(maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+
+    private var fraction: Double? {
+        guard let done, let total, total > 0 else { return nil }
+        return Double(done) / Double(total)
     }
 
     private var rate: String {
