@@ -6,6 +6,7 @@ import { RECAPTCHA_SITE_KEY } from './src/constants';
 export default defineConfig({
   build: {
     emptyOutDir: true,
+    license: true,
     outDir: '../dist',
   },
   plugins: [

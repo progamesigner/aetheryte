@@ -19,5 +19,6 @@ package() {
   install -d "$pkgdir/usr/bin"
   ln -s /usr/lib/aetheryte/aetheryte "$pkgdir/usr/bin/aetheryte"
   cp -r share "$pkgdir/usr/share"
-  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -d "$pkgdir/usr/share/licenses/$pkgname"
+  cp -r licenses/. "$pkgdir/usr/share/licenses/$pkgname/"
 }

@@ -52,6 +52,8 @@ modules:
       - install -Dm755 target/release/aetheryte /app/bin/aetheryte
       - mkdir -p /app/share/aetheryte/web
       - cp -r web/dist/. /app/share/aetheryte/web/
+      - mkdir -p /app/share/licenses/com.progamesigner.Aetheryte
+      - cp -r linux/licenses/. /app/share/licenses/com.progamesigner.Aetheryte/
       - install -Dm644 linux/com.progamesigner.Aetheryte.desktop /app/share/applications/com.progamesigner.Aetheryte.desktop
       - install -Dm644 assets/icon/aetheryte.svg /app/share/icons/hicolor/scalable/apps/com.progamesigner.Aetheryte.svg
       - install -Dm644 assets/icon/aetheryte-symbolic.svg /app/share/icons/hicolor/symbolic/apps/com.progamesigner.Aetheryte-symbolic.svg
@@ -68,3 +70,6 @@ modules:
           - linux/dist-aur
           - dist
           - .flatpak-builder
+      - type: dir
+        path: ../target/vendor
+        dest: target/vendor

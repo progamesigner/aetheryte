@@ -135,7 +135,7 @@ jobs:
         sudo tar -xzf nfpm.tar.gz -C /usr/local/bin nfpm
         rm nfpm.tar.gz
     - run: cargo xtask dist linux
-    - run: cargo vendor --locked linux/vendor > linux/cargo-vendor.toml
+    - run: cp -r linux/dist/licenses linux/licenses
     # flatpak-builder passes no environment through; Cargo's [env] carries the keys to rustc.
     - run: |
         keys=$(printf '%s' "$AUTO_UPDATE_SIGNING_PUBLIC_KEYS" | tr -s ' \r\n\t,' ' ')

@@ -86,7 +86,7 @@ repository root:
 
 ```sh
 cargo xtask web
-cargo vendor --locked linux/vendor > linux/cargo-vendor.toml
+cargo xtask licenses linux/licenses
 flatpak-builder --user --install --arch=x86_64 --force-clean \
   linux/build linux/com.progamesigner.Aetheryte.yml
 ```

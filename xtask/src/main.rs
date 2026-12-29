@@ -13,6 +13,7 @@ tasks:
   macos [--debug]   build macos/dist/Aetheryte.app
   windows           build windows/dist/Aetheryte-<version>-windows-x64-setup.exe
   linux             build linux/dist/aetheryte and stage the login page
+  licenses <dir>    collect license texts and list.json into <dir>
   dist <platform>   build and package a release into dist/:
                       macos    .dmg (needs dmgbuild) and .zip
                       windows  setup.exe and portable .zip, each also -slim (needs the Windows App Runtime)
@@ -42,6 +43,7 @@ fn main() -> ExitCode {
         ["macos", "--debug"] => macos("debug"),
         ["windows"] => windows(),
         ["linux"] => linux(),
+        ["licenses", directory] => licenses(Path::new(directory)).and_then(Licenses::save),
         ["dist", "macos"] => dist_macos(),
         ["dist", "windows"] => dist_windows(),
         ["dist", "linux"] => dist_linux(),
@@ -93,6 +95,180 @@ fn ffi() -> Result {
     run(&mut cargo)
 }
 
+type LicenseRow = (String, String, String, String, u64);
+
+struct Licenses {
+    root: PathBuf,
+    rows: Vec<LicenseRow>,
+}
+
+impl Licenses {
+    fn file(&mut self, source: &Path, relative: &Path, package: (&str, &str, &str)) -> Result {
+        let target = self.root.join(relative);
+        fs::create_dir_all(target.parent().unwrap()).map_err(io_err(&target))?;
+        let mut text = fs::read_to_string(source).map_err(io_err(source))?;
+        if source
+            .extension()
+            .is_some_and(|e| e == "html" || e == "htm")
+        {
+            let mut tag = false;
+            text = text
+                .chars()
+                .filter(|c| match c {
+                    '<' => {
+                        tag = true;
+                        false
+                    }
+                    '>' => {
+                        tag = false;
+                        false
+                    }
+                    _ => !tag,
+                })
+                .collect::<String>();
+            for (entity, value) in [
+                ("&lt;", "<"),
+                ("&gt;", ">"),
+                ("&quot;", "\""),
+                ("&#39;", "'"),
+                ("&nbsp;", " "),
+                ("&amp;", "&"),
+            ] {
+                text = text.replace(entity, value);
+            }
+        }
+        fs::write(&target, &text).map_err(io_err(&target))?;
+        self.rows.push((
+            package.0.into(),
+            package.1.into(),
+            package.2.into(),
+            relative.to_string_lossy().replace('\\', "/"),
+            text.len() as u64,
+        ));
+        Ok(())
+    }
+
+    fn directory(&mut self, source: &Path, relative: &Path, package: (&str, &str, &str)) -> Result {
+        for entry in fs::read_dir(source).map_err(io_err(source))? {
+            let entry = entry.map_err(io_err(source))?;
+            let path = entry.path();
+            let name = entry.file_name();
+            let destination = relative.join(&name);
+            let name = name.to_string_lossy().to_ascii_lowercase();
+            if path.is_dir() {
+                self.directory(&path, &destination, package)?;
+            } else if ["licen", "unlic", "notice", "copy", "authors", "third"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            {
+                self.file(&path, &destination, package)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn save(mut self) -> Result {
+        self.rows
+            .sort_by(|a, b| (&a.0, &a.1, &a.3).cmp(&(&b.0, &b.1, &b.3)));
+        let json = serde_json::to_string(&self.rows).map_err(|e| e.to_string())?;
+        fs::write(self.root.join("list.json"), json).map_err(io_err(&self.root))
+    }
+}
+
+fn licenses(destination: &Path) -> Result<Licenses> {
+    let repo = repo();
+    let config = output(
+        Command::new("cargo")
+            .args(["vendor", "--locked", "--versioned-dirs"])
+            .arg("target/vendor")
+            .current_dir(&repo),
+    )?;
+    fs::write(repo.join("linux/cargo-vendor.toml"), config).map_err(io_err(&repo))?;
+    let rustc = output(Command::new("rustc").arg("-vV"))?;
+    let host = rustc
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .unwrap();
+    let rust_version = rustc
+        .lines()
+        .find_map(|line| line.strip_prefix("release: "))
+        .unwrap();
+    let package = if cfg!(target_os = "linux") {
+        "aetheryte-linux"
+    } else {
+        "aetheryte-ffi"
+    };
+    let tree = output(
+        Command::new("cargo")
+            .args(["tree", "--locked", "--target", host, "-e", "normal"])
+            .args(["--prefix", "none", "--format", "{p}|{l}", "-p", package])
+            .current_dir(&repo),
+    )?;
+    let mut packages = std::collections::BTreeSet::new();
+    for line in tree.lines() {
+        let (package, license) = line.trim_end_matches(" (*)").split_once('|').unwrap();
+        let mut parts = package.split_whitespace();
+        let name = parts.next().unwrap();
+        let version = parts.next().unwrap().trim_start_matches('v');
+        if !name.starts_with("aetheryte-") {
+            packages.insert((name, version, license));
+        }
+    }
+    let mut result = Licenses {
+        root: destination.into(),
+        rows: Vec::new(),
+    };
+    result.file(
+        &repo.join("LICENSE"),
+        Path::new("LICENSE"),
+        ("Aetheryte", VERSION, "MIT"),
+    )?;
+    for (name, version, license) in packages {
+        let directory = format!("crates/{name}-{version}");
+        result.directory(
+            &repo.join("target/vendor").join(format!("{name}-{version}")),
+            Path::new(&directory),
+            (name, version, license),
+        )?;
+        if name == "webkit6" {
+            result.file(
+                &repo.join("third-party/webkit6-rs/LICENSE"),
+                Path::new("WebKit-LICENSE"),
+                ("webkit6-rs", version, "MIT"),
+            )?;
+        }
+    }
+    let sysroot = output(Command::new("rustc").args(["--print", "sysroot"]))?;
+    result.file(
+        &Path::new(&sysroot).join("share/doc/rust/COPYRIGHT-library.html"),
+        Path::new("Rust-COPYRIGHT.txt"),
+        ("licenses.rust", rust_version, "licenses.notices"),
+    )?;
+    for (name, source, target) in [
+        ("svelte", "web/dist/.vite/license.md", "WEB.md"),
+        (
+            "vite",
+            "web/node_modules/vite/LICENSE.md",
+            "Vite-LICENSE.md",
+        ),
+    ] {
+        let path = repo.join(format!("web/node_modules/{name}/package.json"));
+        let package: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).map_err(io_err(&path))?)
+                .map_err(|e| e.to_string())?;
+        result.file(
+            &repo.join(source),
+            Path::new(target),
+            (
+                name,
+                package["version"].as_str().unwrap(),
+                package["license"].as_str().unwrap(),
+            ),
+        )?;
+    }
+    Ok(result)
+}
+
 fn macos(config: &str) -> Result {
     let repo = repo();
     let here = repo.join("macos");
@@ -125,6 +301,7 @@ fn macos(config: &str) -> Result {
     copy(&bin.join("Aetheryte"), &contents.join("MacOS/Aetheryte"))?;
     copy(&here.join("Info.plist"), &contents.join("Info.plist"))?;
     copy_dir(&repo.join("web/dist"), &contents.join("Resources/web"))?;
+    licenses(&contents.join("Resources/licenses"))?.save()?;
     copy(
         &here.join("AppIcon.icns"),
         &contents.join("Resources/AppIcon.icns"),
@@ -164,6 +341,7 @@ fn publish_windows(out: &Path, self_contained: bool) -> Result {
     }
     let variant = if self_contained { "full" } else { "slim" };
     let dotnet = env::var_os("DOTNET").unwrap_or_else(|| "dotnet".into());
+    let packages = repo.join(format!("windows/obj/{variant}/packages"));
     run(Command::new(dotnet)
         .args([
             "publish",
@@ -177,9 +355,34 @@ fn publish_windows(out: &Path, self_contained: bool) -> Result {
         // Separate folders, so one variant's build never reuses the other's objects.
         .arg(format!("-p:BaseIntermediateOutputPath=obj/{variant}/"))
         .arg(format!("-p:BaseOutputPath=bin/{variant}/"))
+        .arg(format!("-p:RestorePackagesPath={}", packages.display()))
         .arg("-o")
         .arg(out)
         .current_dir(&repo))?;
+    let mut result = licenses(&out.join("licenses"))?;
+    for package in fs::read_dir(&packages).map_err(io_err(&packages))? {
+        let package = package.map_err(io_err(&packages))?.path();
+        for version in fs::read_dir(&package).map_err(io_err(&package))? {
+            let version = version.map_err(io_err(&package))?.path();
+            let name = package.file_name().unwrap().to_string_lossy();
+            let number = version.file_name().unwrap().to_string_lossy();
+            let nuspec = version.join(format!("{name}.nuspec"));
+            let xml = fs::read_to_string(&nuspec).map_err(io_err(&nuspec))?;
+            let license = xml
+                .split("<license ")
+                .nth(1)
+                .and_then(|s| s.split_once('>'))
+                .and_then(|(_, s)| s.split_once("</license>"))
+                .map(|(s, _)| s)
+                .unwrap_or("");
+            result.directory(
+                &version,
+                &Path::new("nuget").join(name.as_ref()).join(number.as_ref()),
+                (&name, &number, license),
+            )?;
+        }
+    }
+    result.save()?;
     trim_windows(out)
 }
 
@@ -492,6 +695,7 @@ fn linux() -> Result {
         &dist.join("aetheryte"),
     )?;
     copy_dir(&repo.join("web/dist"), &dist.join("web"))?;
+    licenses(&dist.join("licenses"))?.save()?;
     // The same share/ layout the Flatpak installs, so the tarball carries its icon and launcher.
     let share = dist.join("share");
     for (from, to) in [

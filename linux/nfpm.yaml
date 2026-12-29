@@ -41,5 +41,6 @@ contents:
   - src: linux/dist/share/
     dst: /usr/share
     type: tree
-  - src: LICENSE
-    dst: /usr/share/licenses/aetheryte/LICENSE
+  - src: linux/dist/licenses/
+    dst: /usr/share/licenses/aetheryte
+    type: tree
