@@ -27,7 +27,10 @@ pub struct Code {
 /// Base32, the form kept in the credential store.
 pub fn normalize(input: &str) -> Result<String, TotpError> {
     let input = input.trim();
-    let secret = if input.len() >= 10 && input[..10].eq_ignore_ascii_case("otpauth://") {
+    let secret = if input
+        .get(..10)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("otpauth://"))
+    {
         from_uri(input)?
     } else {
         input.to_owned()
@@ -188,7 +191,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn refuses_multibyte_utf8_across_prefix_boundary() {
+        for input in [
+            "123456789\u{4c327}",
+            "123456789é",
+            "otpauth:/中",
+            "認證金鑰一二三四五",
+        ] {
+            assert_eq!(normalize(input), Err(TotpError::Malformed), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn errors_do_not_contain_the_secret() {
+        for input in [
+            format!("{RFC_KEY}!"),
+            format!("otpauth://hotp/x?secret={RFC_KEY}&counter=1"),
+            format!("otpauth://totp/x?secret={RFC_KEY}&algorithm=SHA256"),
+            format!("otpauth://totp/x?secret={RFC_KEY}&digits=8"),
+            format!("otpauth://totp/x?secret={RFC_KEY}&period=60"),
+        ] {
+            let err = normalize(&input).unwrap_err();
+            assert!(!err.to_string().contains(RFC_KEY), "{err}");
+        }
+    }
+
     proptest! {
+        #[test]
+        fn normalize_never_panics_on_arbitrary_utf8(input in any::<String>()) {
+            let _ = normalize(&input);
+        }
+
         #[test]
         fn any_key_gives_six_digits_valid_until_its_step_ends(
             key in proptest::collection::vec(any::<u8>(), 10..64),
