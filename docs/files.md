@@ -30,6 +30,9 @@ Launcher settings and the account list are in `config.json` in the data folder o
 Linux, and in the app's preferences on macOS. Passwords are never in these files; see
 [Accounts](accounts.md).
 
+Open 關於 (About) to search the bundled third-party license files, expand their full text
+and copy a document; the original license text stays in its original language.
+
 ### The game
 
 The launcher suggests the folder the official Taiwan installer uses: `FINAL FANTASY XIV TC`

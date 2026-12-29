@@ -831,9 +831,10 @@ private struct AboutSettings: View {
                     }
                 }
             }
+            Section { LicenseList() }
         }
         .modifier(ThemedForm())
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(height: 600)
     }
 }
 

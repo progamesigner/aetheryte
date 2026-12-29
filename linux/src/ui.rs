@@ -2250,13 +2250,35 @@ pub fn shortcuts() -> adw::ShortcutsDialog {
     dialog
 }
 
-pub fn about() -> adw::AboutDialog {
-    adw::AboutDialog::builder()
-        .application_name("Aetheryte")
-        .application_icon("com.progamesigner.Aetheryte")
-        .developer_name("progamesigner")
-        .version(env!("CARGO_PKG_VERSION"))
-        .license_type(gtk::License::MitX11)
+pub fn about() -> adw::Dialog {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let title = adw::WindowTitle::new(t("app.about"), "");
+    content.append(&adw::HeaderBar::builder().title_widget(&title).build());
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 20);
+    body.set_margin_all(20);
+    body.set_vexpand(true);
+    let identity = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+    let icon = gtk::Image::from_icon_name("com.progamesigner.Aetheryte");
+    icon.set_pixel_size(56);
+    identity.append(&icon);
+    let details = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    for line in [
+        label("Aetheryte", &["title-2"]),
+        label(env!("CARGO_PKG_VERSION"), &["dim-label"]),
+        label("progamesigner", &["dim-label", "caption"]),
+    ] {
+        line.set_xalign(0.0);
+        details.append(&line);
+    }
+    identity.append(&details);
+    body.append(&identity);
+    body.append(&crate::licenses::view());
+    content.append(&body);
+    adw::Dialog::builder()
+        .title(t("app.about"))
+        .content_width(680)
+        .content_height(680)
+        .child(&content)
         .build()
 }
 

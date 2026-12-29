@@ -888,6 +888,27 @@
                                 </StackPanel>
                             </Button>
                         </Grid>
+                        <Grid x:Name="LicenseToolbar" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" Margin="0,20,0,8" SizeChanged="LicenseToolbar_SizeChanged">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock l:Say.Text="licenses.title" FontWeight="SemiBold" />
+                                <TextBlock x:Name="LicenseCount" Style="{StaticResource SettingsDescriptionStyle}" />
+                            </StackPanel>
+                            <AutoSuggestBox x:Name="LicenseSearch" Grid.Column="1" MinWidth="240"
+                                l:Say.Name="licenses.search" TextChanged="LicenseSearch_TextChanged">
+                                <AutoSuggestBox.QueryIcon><SymbolIcon Symbol="Find" /></AutoSuggestBox.QueryIcon>
+                            </AutoSuggestBox>
+                        </Grid>
+                        <TextBlock x:Name="LicenseStatus" TextWrapping="Wrap" Style="{StaticResource SettingsDescriptionStyle}" />
+                        <ListView x:Name="LicenseList" MaxHeight="360" SelectionMode="None"
+                            ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
+                            <ListView.ItemContainerStyle>
+                                <Style TargetType="ListViewItem">
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    <Setter Property="Padding" Value="0" />
+                                    <Setter Property="Margin" Value="0,0,0,4" />
+                                </Style>
+                            </ListView.ItemContainerStyle>
+                        </ListView>
                     </StackPanel>
                 </StackPanel>
             </ScrollViewer>

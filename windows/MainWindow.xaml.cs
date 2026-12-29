@@ -982,7 +982,11 @@ public sealed partial class MainWindow : Window
         AccountsPage.Visibility = tag == "accounts" ? Visibility.Visible : Visibility.Collapsed;
         GamePage.Visibility = tag == "game" ? Visibility.Visible : Visibility.Collapsed;
         AboutPage.Visibility = tag == "about" ? Visibility.Visible : Visibility.Collapsed;
-        if (tag == "about") RenderAboutUpdate();
+        if (tag == "about")
+        {
+            RenderAboutUpdate();
+            _ = LoadLicensesAsync();
+        }
         if (tag == "accounts") RenderUnlock();
     }
 

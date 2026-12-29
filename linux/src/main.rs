@@ -5,6 +5,8 @@ mod config;
 #[cfg(target_os = "linux")]
 mod gamemode;
 #[cfg(target_os = "linux")]
+mod licenses;
+#[cfg(target_os = "linux")]
 mod logic;
 #[cfg(target_os = "linux")]
 mod tray;

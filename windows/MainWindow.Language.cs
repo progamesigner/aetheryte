@@ -38,6 +38,7 @@ public sealed partial class MainWindow
         Say.Again();
         FillLanguages();
         RenderVersion();
+        RenderLicenses();
         if (SettingsView.SelectedItem is NavigationViewItem page) SettingsHeader.Text = page.Content as string ?? "";
         BuildThemeCards();
         RecolorSamples(RootGrid.ActualTheme == ElementTheme.Dark);
