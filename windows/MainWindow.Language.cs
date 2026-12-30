@@ -27,7 +27,6 @@ public sealed partial class MainWindow
     private void LanguageBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_fillingLanguages || LanguageBox.SelectedItem is not ComboBoxItem { Tag: string tag } || tag == Words.Saved) return;
-        // The list is filled again, which it does not allow while it reports a selection.
         DispatcherQueue.TryEnqueue(() => Words.Pick(tag));
     }
 
@@ -36,7 +35,7 @@ public sealed partial class MainWindow
     {
         RootGrid.Language = Words.Language;
         Say.Again();
-        FillLanguages();
+        ((ComboBoxItem)LanguageBox.Items[0]).Content = Words.T("settings.language_system");
         RenderVersion();
         RenderLicenses();
         if (SettingsView.SelectedItem is NavigationViewItem page) SettingsHeader.Text = page.Content as string ?? "";
