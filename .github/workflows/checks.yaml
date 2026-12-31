@@ -83,8 +83,19 @@ jobs:
     - run: cargo xtask linux
 
   macos:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        # The app needs the macOS 26 SDK, which is not the default on macOS 15.
+        - os: macos-15
+          xcode: /Applications/Xcode_26.3.app
+        - os: macos-26
+          xcode: /Applications/Xcode.app
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: ${{ matrix.xcode }}/Contents/Developer
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
