@@ -40,7 +40,8 @@ xattr -dr com.apple.quarantine /Applications/Aetheryte.app
 ```
 
 The game runs through Rosetta 2 unless you change that in the settings. If Rosetta is not
-installed yet, run `softwareupdate --install-rosetta`.
+installed yet, run `softwareupdate --install-rosetta`. On macOS 27 or later you can do without
+it: the launcher then picks ARM64EC, which is still experimental, the first time it runs.
 
 **Linux, x86_64.** The Flatpak brings its own libraries; Flatpak fetches the GNOME 49 runtime
 from Flathub.

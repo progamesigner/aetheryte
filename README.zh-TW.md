@@ -24,7 +24,7 @@ SmartScreen 可能會跳出一次警告，選「其他資訊」，再選「仍�
 xattr -dr com.apple.quarantine /Applications/Aetheryte.app
 ```
 
-遊戲預設透過 Rosetta 2 執行，可以在設定裡更改。還沒安裝 Rosetta 的話，請執行 `softwareupdate --install-rosetta`。
+遊戲預設透過 Rosetta 2 執行，可以在設定裡更改。還沒安裝 Rosetta 的話，請執行 `softwareupdate --install-rosetta`。macOS 27 以上也可以不裝，啟動器第一次執行時會自動改用 ARM64EC（實驗性）。
 
 **Linux，x86_64。** Flatpak 版自帶需要的函式庫，Flatpak 會從 Flathub 下載 GNOME 49 runtime。
 
