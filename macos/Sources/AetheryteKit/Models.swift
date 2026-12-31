@@ -142,19 +142,30 @@ public struct GraphicsSettings: Codable, Equatable, Sendable {
     public var resolution: Resolution?
     public var hud = false
     public var gameMode = true
-    public var optionIsAlt = false
-    public var commandIsCtrl = false
+    public var leftOptionIsAlt = true
+    public var rightOptionIsAlt = true
+    public var leftCommandIsCtrl = true
+    public var rightCommandIsCtrl = true
+
+    private enum LegacyCodingKeys: String, CodingKey {
+        case optionIsAlt, commandIsCtrl
+    }
 
     public init() {}
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
         frameLimit = try c.decodeIfPresent(Int.self, forKey: .frameLimit) ?? 0
         resolution = try c.decodeIfPresent(Resolution.self, forKey: .resolution)
         hud = try c.decodeIfPresent(Bool.self, forKey: .hud) ?? false
         gameMode = try c.decodeIfPresent(Bool.self, forKey: .gameMode) ?? true
-        optionIsAlt = try c.decodeIfPresent(Bool.self, forKey: .optionIsAlt) ?? false
-        commandIsCtrl = try c.decodeIfPresent(Bool.self, forKey: .commandIsCtrl) ?? false
+        let optionIsAlt = try legacy.decodeIfPresent(Bool.self, forKey: .optionIsAlt) ?? true
+        let commandIsCtrl = try legacy.decodeIfPresent(Bool.self, forKey: .commandIsCtrl) ?? true
+        leftOptionIsAlt = try c.decodeIfPresent(Bool.self, forKey: .leftOptionIsAlt) ?? optionIsAlt
+        rightOptionIsAlt = try c.decodeIfPresent(Bool.self, forKey: .rightOptionIsAlt) ?? optionIsAlt
+        leftCommandIsCtrl = try c.decodeIfPresent(Bool.self, forKey: .leftCommandIsCtrl) ?? commandIsCtrl
+        rightCommandIsCtrl = try c.decodeIfPresent(Bool.self, forKey: .rightCommandIsCtrl) ?? commandIsCtrl
     }
 
     /// The limits macOS can keep: a display shows each frame for a whole number of refreshes.

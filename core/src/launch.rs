@@ -202,8 +202,10 @@ fn game_command(spec: &LaunchSpec) -> Result<(Command, Option<WineLayout>), Laun
                 spec.graphics
                     .resolution
                     .map(|resolution| resolution == Resolution::Retina),
-                spec.graphics.option_is_alt,
-                spec.graphics.command_is_ctrl,
+                spec.graphics.left_option_is_alt,
+                spec.graphics.right_option_is_alt,
+                spec.graphics.left_command_is_ctrl,
+                spec.graphics.right_command_is_ctrl,
             )?;
             let mut cmd = if spec.graphics.game_mode {
                 layout.game_mode_command(arch, &resolved.executable)?
@@ -488,6 +490,17 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn without_key_mappings(graphics: Graphics) -> Graphics {
+        Graphics {
+            left_option_is_alt: false,
+            right_option_is_alt: false,
+            left_command_is_ctrl: false,
+            right_command_is_ctrl: false,
+            ..graphics
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn logs_wine_output_and_exit_code_without_the_session_id() {
         let directory = tempfile::tempdir().unwrap();
@@ -508,7 +521,7 @@ mod tests {
                 arch: crate::runtime::MacArch::X86_64Rosetta,
             },
             data_dir: Some(data.clone()),
-            graphics: Graphics::default(),
+            graphics: without_key_mappings(Graphics::default()),
         };
         let mut started = None;
         assert_eq!(run_game(&spec, &mut |pid| started = Some(pid)).unwrap(), 3);
@@ -571,7 +584,7 @@ mod tests {
         let mut calls = |graphics: Graphics| {
             let calls = prefix.join("calls");
             let _ = fs::remove_file(&calls);
-            spec.graphics = graphics;
+            spec.graphics = without_key_mappings(graphics);
             run_game(&spec, &mut |_| {}).unwrap();
             let calls = fs::read_to_string(calls).unwrap();
             calls
@@ -601,7 +614,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn keyboard_mapping_leaves_unspecified_retina_alone() {
+    fn maps_each_key_independently_and_leaves_unspecified_retina_alone() {
         let directory = tempfile::tempdir().unwrap();
         let mut spec = wine_request(
             directory.path(),
@@ -609,20 +622,27 @@ mod tests {
         );
         let prefix = spec.data_dir.as_ref().unwrap().join("wineprefix");
         let registry = prefix.join("user.reg");
-        let existing = "[Software\\\\Wine\\\\Mac Driver] 1\n\"RetinaMode\"=\"y\"\n";
+        let existing = "[Software\\\\Wine\\\\Mac Driver] 1\n\
+            \"RetinaMode\"=\"y\"\n\
+            \"LeftOptionIsAlt\"=\"n\"\n\
+            \"RightOptionIsAlt\"=\"y\"\n\
+            \"LeftCommandIsCtrl\"=\"y\"\n\
+            \"RightCommandIsCtrl\"=\"n\"\n";
         fs::write(&registry, existing).unwrap();
-        spec.graphics.option_is_alt = true;
-        spec.graphics.command_is_ctrl = true;
+        spec.graphics.left_option_is_alt = true;
+        spec.graphics.right_option_is_alt = false;
+        spec.graphics.left_command_is_ctrl = false;
+        spec.graphics.right_command_is_ctrl = true;
         run_game(&spec, &mut |_| {}).unwrap();
         let calls = fs::read_to_string(prefix.join("calls")).unwrap();
         assert!(!calls.contains("RetinaMode"));
-        for name in [
-            "LeftOptionIsAlt",
-            "RightOptionIsAlt",
-            "LeftCommandIsCtrl",
-            "RightCommandIsCtrl",
+        for (name, value) in [
+            ("LeftOptionIsAlt", "y"),
+            ("RightOptionIsAlt", "n"),
+            ("LeftCommandIsCtrl", "n"),
+            ("RightCommandIsCtrl", "y"),
         ] {
-            assert!(calls.contains(&format!("reg {name} y")), "{calls}");
+            assert!(calls.contains(&format!("reg {name} {value}")), "{calls}");
         }
         assert_eq!(fs::read_to_string(registry).unwrap(), existing);
     }

@@ -220,17 +220,19 @@ impl WineLayout {
     pub fn apply_mac_driver(
         &self,
         retina_on: Option<bool>,
-        option_is_alt: bool,
-        command_is_ctrl: bool,
+        left_option_is_alt: bool,
+        right_option_is_alt: bool,
+        left_command_is_ctrl: bool,
+        right_command_is_ctrl: bool,
     ) -> Result<(), WineError> {
         let registry = fs::read(self.prefix.join("user.reg")).unwrap_or_default();
         let text = String::from_utf8_lossy(&registry);
         let desired = [
             ("RetinaMode", retina_on),
-            ("LeftOptionIsAlt", Some(option_is_alt)),
-            ("RightOptionIsAlt", Some(option_is_alt)),
-            ("LeftCommandIsCtrl", Some(command_is_ctrl)),
-            ("RightCommandIsCtrl", Some(command_is_ctrl)),
+            ("LeftOptionIsAlt", Some(left_option_is_alt)),
+            ("RightOptionIsAlt", Some(right_option_is_alt)),
+            ("LeftCommandIsCtrl", Some(left_command_is_ctrl)),
+            ("RightCommandIsCtrl", Some(right_command_is_ctrl)),
         ];
         let mut changed = false;
         for (name, on) in desired {

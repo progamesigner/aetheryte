@@ -16,8 +16,10 @@ runs as it does without them.
 | 解析度 (resolution) | Yes | No |
 | 顯示效能資訊 (show performance information) | Yes | Yes |
 | 遊戲模式 (Game Mode) | Yes | Yes |
-| Command 鍵對應 Ctrl (Command acts as Ctrl) | Yes | No |
-| Option 鍵對應 Alt (Option acts as Alt) | Yes | No |
+| 左側 Command 鍵對應 Ctrl (Left Command acts as Ctrl) | Yes | No |
+| 右側 Command 鍵對應 Ctrl (Right Command acts as Ctrl) | Yes | No |
+| 左側 Option 鍵對應 Alt (Left Option acts as Alt) | Yes | No |
+| 右側 Option 鍵對應 Alt (Right Option acts as Alt) | Yes | No |
 
 ## Frame rate limit
 
@@ -72,16 +74,17 @@ game still starts normally.
 
 ## Command and Option key mapping on macOS
 
-Both settings are off by default. Each affects the left and right keys in Wine the next time
-you start the game. macOS shortcuts still take priority.
+All four settings are on by default, so Command works as Ctrl and Option works as Alt on both sides
+of the keyboard. If you changed a graphics setting in an earlier version, your saved choice stays,
+even if these were off. Each key can be set on its own, and a change takes effect the next time you
+start the game. macOS shortcuts still take priority.
 
-- With Command 鍵對應 Ctrl (Command acts as Ctrl) off, Wine treats Command as Alt.
-  Turn it on to use Command for Ctrl shortcuts. The Control key still works.
-- With Option 鍵對應 Alt (Option acts as Alt) off, Option modifies text input. Turn it on to use
-  Option for Alt shortcuts, such as Option+P for party chat with the default key bindings.
-
-Turn both on to use Command for Ctrl and Option for Alt. Turning on only the first setting leaves
-neither Command nor Option mapped to Alt.
+- 左側 Command 鍵對應 Ctrl (Left Command acts as Ctrl) and 右側 Command 鍵對應 Ctrl
+  (Right Command acts as Ctrl): turn one off and Wine treats that key as Alt. The Control key
+  works either way.
+- 左側 Option 鍵對應 Alt (Left Option acts as Alt) and 右側 Option 鍵對應 Alt
+  (Right Option acts as Alt): turn one off to type macOS special characters with that key. While
+  on, it works for Alt shortcuts, such as Option+P for party chat with the default key bindings.
 
 ## Runtime tools
 

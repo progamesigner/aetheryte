@@ -702,11 +702,25 @@ private struct RuntimeSettings: View {
                 Toggle(isOn: $controller.graphics.gameMode) {
                     InfoLabel(title: t("graphics.game_mode"), text: t("graphics.game_mode_about"))
                 }
-                Toggle(isOn: $controller.graphics.commandIsCtrl) {
-                    InfoLabel(title: t("graphics.command_is_ctrl"), text: t("graphics.command_is_ctrl_about"))
+                Toggle(isOn: $controller.graphics.leftCommandIsCtrl) {
+                    InfoLabel(
+                        title: t("graphics.command_left_is_ctrl"),
+                        text: t("graphics.command_is_ctrl_about"))
                 }
-                Toggle(isOn: $controller.graphics.optionIsAlt) {
-                    InfoLabel(title: t("graphics.option_is_alt"), text: t("graphics.option_is_alt_about"))
+                Toggle(isOn: $controller.graphics.rightCommandIsCtrl) {
+                    InfoLabel(
+                        title: t("graphics.command_right_is_ctrl"),
+                        text: t("graphics.command_is_ctrl_about"))
+                }
+                Toggle(isOn: $controller.graphics.leftOptionIsAlt) {
+                    InfoLabel(
+                        title: t("graphics.option_left_is_alt"),
+                        text: t("graphics.option_is_alt_about"))
+                }
+                Toggle(isOn: $controller.graphics.rightOptionIsAlt) {
+                    InfoLabel(
+                        title: t("graphics.option_right_is_alt"),
+                        text: t("graphics.option_is_alt_about"))
                 }
             } header: {
                 Text(t("graphics.title"))

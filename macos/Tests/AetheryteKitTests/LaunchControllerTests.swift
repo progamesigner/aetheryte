@@ -257,7 +257,7 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertEqual(object["runtime"] as? [String: String], ["kind": "wine_mac", "arch": "x86_64_rosetta"])
         XCTAssertEqual(
             JSON.encode(run.graphics).sortedJSON,
-            #"{"command_is_ctrl":false,"frame_limit":0,"game_mode":true,"hud":false,"option_is_alt":false}"#.sortedJSON)
+            #"{"frame_limit":0,"game_mode":true,"hud":false,"left_command_is_ctrl":true,"left_option_is_alt":true,"right_command_is_ctrl":true,"right_option_is_alt":true}"#.sortedJSON)
     }
 
     func testChangingOtherGraphicsLeavesWineResolutionAloneUntilSelected() throws {
@@ -269,13 +269,13 @@ final class LaunchControllerTests: XCTestCase {
         first.graphics.hud = true
 
         let next = makeController(FakeCore(), gameDir: directory, appDefaults: settings)
-        XCTAssertEqual(JSON.encode(next.graphics).sortedJSON, #"{"command_is_ctrl":false,"frame_limit":60,"game_mode":true,"hud":true,"option_is_alt":false}"#.sortedJSON)
+        XCTAssertEqual(JSON.encode(next.graphics).sortedJSON, #"{"frame_limit":60,"game_mode":true,"hud":true,"left_command_is_ctrl":true,"left_option_is_alt":true,"right_command_is_ctrl":true,"right_option_is_alt":true}"#.sortedJSON)
         next.graphics.resolution = .standard
 
         let saved = makeController(FakeCore(), gameDir: directory, appDefaults: settings)
         XCTAssertEqual(
             JSON.encode(saved.graphics).sortedJSON,
-            #"{"command_is_ctrl":false,"frame_limit":60,"game_mode":true,"hud":true,"option_is_alt":false,"resolution":"standard"}"#.sortedJSON)
+            #"{"frame_limit":60,"game_mode":true,"hud":true,"left_command_is_ctrl":true,"left_option_is_alt":true,"resolution":"standard","right_command_is_ctrl":true,"right_option_is_alt":true}"#.sortedJSON)
     }
 
     func testFrameLimitsDivideTheRefreshRate() {
@@ -295,6 +295,10 @@ final class LaunchControllerTests: XCTestCase {
         first.graphics.resolution = .retina
         first.graphics.hud = true
         first.graphics.gameMode = false
+        first.graphics.leftOptionIsAlt = true
+        first.graphics.rightOptionIsAlt = false
+        first.graphics.leftCommandIsCtrl = false
+        first.graphics.rightCommandIsCtrl = true
 
         let controller = makeController(core, gameDir: try gameDir(), appDefaults: settings)
         controller.start(arguments: [])
@@ -309,6 +313,34 @@ final class LaunchControllerTests: XCTestCase {
         XCTAssertEqual(legacy.resolution, .metalfx)
         XCTAssertTrue(legacy.hud)
         XCTAssertTrue(legacy.gameMode)
+        XCTAssertTrue(legacy.leftOptionIsAlt)
+        XCTAssertTrue(legacy.rightOptionIsAlt)
+        XCTAssertTrue(legacy.leftCommandIsCtrl)
+        XCTAssertTrue(legacy.rightCommandIsCtrl)
+
+        let legacyMappings = try XCTUnwrap(JSON.decode(
+            GraphicsSettings.self,
+            from: #"{"option_is_alt":true,"command_is_ctrl":true}"#))
+        XCTAssertTrue(legacyMappings.leftOptionIsAlt)
+        XCTAssertTrue(legacyMappings.rightOptionIsAlt)
+        XCTAssertTrue(legacyMappings.leftCommandIsCtrl)
+        XCTAssertTrue(legacyMappings.rightCommandIsCtrl)
+
+        let legacyOff = try XCTUnwrap(JSON.decode(
+            GraphicsSettings.self,
+            from: #"{"option_is_alt":false,"command_is_ctrl":false}"#))
+        XCTAssertFalse(legacyOff.leftOptionIsAlt)
+        XCTAssertFalse(legacyOff.rightOptionIsAlt)
+        XCTAssertFalse(legacyOff.leftCommandIsCtrl)
+        XCTAssertFalse(legacyOff.rightCommandIsCtrl)
+
+        let separateMappings = try XCTUnwrap(JSON.decode(
+            GraphicsSettings.self,
+            from: #"{"left_option_is_alt":true,"right_option_is_alt":false,"left_command_is_ctrl":false,"right_command_is_ctrl":true}"#))
+        XCTAssertTrue(separateMappings.leftOptionIsAlt)
+        XCTAssertFalse(separateMappings.rightOptionIsAlt)
+        XCTAssertFalse(separateMappings.leftCommandIsCtrl)
+        XCTAssertTrue(separateMappings.rightCommandIsCtrl)
     }
 
     func testRunsGameAndReturnsCoreToAwaitingLogin() async throws {
