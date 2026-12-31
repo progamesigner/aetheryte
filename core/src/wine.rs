@@ -128,11 +128,9 @@ impl WineLayout {
         arch: MacArch,
         program: impl AsRef<std::ffi::OsStr>,
     ) -> Result<Command, WineError> {
+        // The ARM64EC loader is a game bundle already, and re-signing it drops its entitlements.
         if arch == MacArch::Arm64Fex {
-            return Ok(self.command_with_loader(
-                self.prepare_game_app(&self.root.join("bin/wine"))?,
-                program,
-            ));
+            return Ok(self.command(program));
         }
         // bin/wine would exec the Unix loader outside the bundle and lose the game identity.
         let unix = self.root.join("lib/wine/x86_64-unix");
@@ -785,6 +783,19 @@ mod tests {
         };
         assert!(matches!(open_winecfg(&req), Err(WineError::NotReady)));
         assert!(matches!(rebuild_prefix(&req), Err(WineError::NotReady)));
+    }
+
+    #[test]
+    fn arm64ec_starts_the_loader_that_carries_apples_entitlement() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = WineLayout::new(dir.path());
+        fs::create_dir_all(layout.root.join("bin")).unwrap();
+        fs::write(layout.root.join("bin/wine"), "").unwrap();
+        let cmd = layout
+            .game_mode_command(MacArch::Arm64Fex, "game.exe")
+            .unwrap();
+        assert_eq!(cmd.get_program(), layout.root.join("bin/wine"));
+        assert!(!layout.game_app_dir().exists());
     }
 
     #[cfg(unix)]
