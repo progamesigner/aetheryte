@@ -271,6 +271,8 @@ pub enum HostSupport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WineStatus {
     pub host: HostSupport,
+    /// The build to use on this Mac until the player picks one.
+    pub recommended: MacArch,
     pub runtime_ready: bool,
     pub prefix_ready: bool,
     pub archive: &'static str,
@@ -322,16 +324,35 @@ pub fn host_support(arch: MacArch) -> HostSupport {
     if !cfg!(target_os = "macos") {
         return HostSupport::UnsupportedHost;
     }
+    let apple_silicon = cfg!(target_arch = "aarch64");
+    mac_support(arch, apple_silicon, rosetta_available, macos_major)
+}
+
+fn mac_support(
+    arch: MacArch,
+    apple_silicon: bool,
+    rosetta: impl Fn() -> bool,
+    macos: impl Fn() -> Option<u32>,
+) -> HostSupport {
     match arch {
-        MacArch::X86_64Rosetta if cfg!(target_arch = "aarch64") && !rosetta_available() => {
-            HostSupport::RosettaMissing
-        }
+        MacArch::X86_64Rosetta if apple_silicon && !rosetta() => HostSupport::RosettaMissing,
         MacArch::X86_64Rosetta => HostSupport::Supported,
-        MacArch::Arm64Fex if !cfg!(target_arch = "aarch64") => HostSupport::UnsupportedHost,
-        MacArch::Arm64Fex => match macos_major() {
+        MacArch::Arm64Fex if !apple_silicon => HostSupport::UnsupportedHost,
+        MacArch::Arm64Fex => match macos() {
             Some(major) if major >= MIN_ARM64EC_MACOS => HostSupport::Supported,
             _ => HostSupport::MacosTooOld,
         },
+    }
+}
+
+/// Rosetta stays the default; ARM64EC takes over only where it is the one that runs.
+fn recommended_arch(support: impl Fn(MacArch) -> HostSupport) -> MacArch {
+    if support(MacArch::X86_64Rosetta) != HostSupport::Supported
+        && support(MacArch::Arm64Fex) == HostSupport::Supported
+    {
+        MacArch::Arm64Fex
+    } else {
+        MacArch::X86_64Rosetta
     }
 }
 
@@ -362,6 +383,7 @@ pub fn status(req: &WineRequest) -> WineStatus {
     let layout = WineLayout::new(&req.data_dir);
     WineStatus {
         host: host_support(req.arch),
+        recommended: recommended_arch(host_support),
         runtime_ready: layout.runtime_ready(build),
         prefix_ready: layout.prefix_ready(build),
         archive: build.archive,
@@ -783,6 +805,29 @@ mod tests {
         };
         assert!(matches!(open_winecfg(&req), Err(WineError::NotReady)));
         assert!(matches!(rebuild_prefix(&req), Err(WineError::NotReady)));
+    }
+
+    #[test]
+    fn recommends_arm64ec_only_where_rosetta_is_missing_and_macos_is_new_enough() {
+        use MacArch::{Arm64Fex, X86_64Rosetta};
+        for (apple_silicon, rosetta, macos, expected) in [
+            (true, true, Some(15), X86_64Rosetta),
+            (true, true, Some(26), X86_64Rosetta),
+            (true, true, Some(27), X86_64Rosetta),
+            (true, false, Some(15), X86_64Rosetta),
+            (true, false, Some(26), X86_64Rosetta),
+            (true, false, Some(27), Arm64Fex),
+            (true, false, Some(28), Arm64Fex),
+            (true, false, None, X86_64Rosetta),
+            (false, false, Some(27), X86_64Rosetta),
+        ] {
+            let support = |arch| mac_support(arch, apple_silicon, || rosetta, || macos);
+            assert_eq!(
+                recommended_arch(support),
+                expected,
+                "apple silicon {apple_silicon}, rosetta {rosetta}, macOS {macos:?}"
+            );
+        }
     }
 
     #[test]

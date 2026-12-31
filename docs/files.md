@@ -62,6 +62,9 @@ The settings under 相容層 (compatibility layer) offer two builds:
   `softwareupdate --install-rosetta`.
 - ARM64EC with FEX, marked experimental. It needs macOS 27 or later.
 
+On a Mac with macOS 27 or later and no Rosetta, the launcher picks ARM64EC by itself the first
+time. It keeps that choice, or yours, until you change it here.
+
 ## The compatibility layer on Linux
 
 On Linux, Aetheryte downloads GE-Proton11-16 and umu-launcher 1.4.4 on first start into `proton`

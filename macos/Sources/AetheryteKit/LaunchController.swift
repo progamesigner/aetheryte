@@ -558,6 +558,13 @@ public final class LaunchController: ObservableObject {
                 phase = .failed(result.error ?? .key("runtime.wine_status"))
                 return
             }
+            // Saved, so installing Rosetta later does not download another Wine.
+            if appDefaults.string(forKey: Self.archKey) == nil, status.recommended != arch {
+                storedArch = status.recommended
+                appDefaults.set(status.recommended.rawValue, forKey: Self.archKey)
+                prepareRuntime()
+                return
+            }
             wineStatus = status
             switch status.host {
             case .supported:

@@ -119,6 +119,7 @@ public enum HostSupport: String, Decodable, Sendable {
 
 public struct WineStatus: Decodable, Equatable, Sendable {
     public let host: HostSupport
+    public var recommended: MacArch = .x86_64Rosetta
     public let runtimeReady: Bool
     public let prefixReady: Bool
     public let archive: String

@@ -10,6 +10,8 @@ final class FakeCore: CoreAPI, @unchecked Sendable {
     var status = WineStatus(
         host: .supported, runtimeReady: true, prefixReady: true,
         archive: "a.tar.xz", downloadBytes: 1)
+    /// Answers for one Wine build; `status` covers the rest.
+    var statusByArch: [MacArch: WineStatus] = [:]
     var loginOK = true
     var exitCode: Int32? = 0
     /// When set, the fake game keeps running after it starts until the test signals.
@@ -78,6 +80,9 @@ final class FakeCore: CoreAPI, @unchecked Sendable {
 
     func wineStatus(_ request: WineRequest) -> CallResult {
         enter("wineStatus")
+        if let status = statusByArch[request.arch] {
+            return CallResult(ok: true, error: nil, status: status, exitCode: nil)
+        }
         return CallResult(ok: true, error: nil, status: status, exitCode: nil)
     }
 
@@ -613,6 +618,37 @@ final class LaunchControllerTests: XCTestCase {
         await waitFor { controller.phase == .ready }
         XCTAssertEqual(controller.phase, .ready)
         XCTAssertEqual(controller.wineStatus?.runtimeReady, true)
+    }
+
+    /// A Mac on macOS 27 without Rosetta: only ARM64EC runs there.
+    private func coreWithoutRosetta() -> FakeCore {
+        let core = FakeCore()
+        for (arch, host) in [(MacArch.x86_64Rosetta, HostSupport.rosettaMissing), (.arm64Fex, .supported)] {
+            core.statusByArch[arch] = WineStatus(
+                host: host, recommended: .arm64Fex, runtimeReady: true, prefixReady: true, archive: "a",
+                downloadBytes: 1)
+        }
+        return core
+    }
+
+    func testUsesTheRecommendedWineUntilThePlayerPicksOne() async {
+        let settings = MemorySettings()
+        let controller = makeController(coreWithoutRosetta(), gameDir: "/nonexistent", defaults: settings)
+        controller.start(arguments: [])
+        await waitFor { controller.phase == .ready }
+        XCTAssertEqual(controller.phase, .ready)
+        XCTAssertEqual(controller.arch, .arm64Fex)
+        XCTAssertEqual(settings.string(forKey: "wineArch"), MacArch.arm64Fex.rawValue)
+    }
+
+    func testKeepsTheWineThePlayerPicked() async {
+        let settings = MemorySettings()
+        settings.set(MacArch.x86_64Rosetta.rawValue, forKey: "wineArch")
+        let controller = makeController(coreWithoutRosetta(), gameDir: "/nonexistent", defaults: settings)
+        controller.start(arguments: [])
+        await waitFor { if case .failed = controller.phase { true } else { false } }
+        XCTAssertEqual(controller.phase, .failed(.key("runtime.rosetta")))
+        XCTAssertEqual(controller.arch, .x86_64Rosetta)
     }
 
     func testBlocksLoginWhenRosettaMissing() async {
