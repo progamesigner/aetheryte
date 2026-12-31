@@ -59,8 +59,11 @@ frame rate and frame times.
 
 On by default.
 
-On macOS, Aetheryte launches Wine through a minimal game app bundle (`FINAL FANTASY XIV.app`) so
-macOS can activate Game Mode when the game runs full-screen.
+On macOS, Aetheryte keeps the Wine process that draws the game inside `FINAL FANTASY XIV.app`
+when you use Rosetta. This lets macOS recognise the game. The switch takes effect the next time
+you start the game. macOS decides when to turn Game Mode on. To check it, open 遊戲覆疊
+(Game Overlay) in the menu bar while playing full-screen, then choose 設定 (Settings) on
+macOS 26. On macOS 15, use the 遊戲 (Game) menu.
 
 On Linux, Aetheryte registers the game process with the desktop's GameMode portal
 (`org.freedesktop.portal.GameMode`, falling back to `com.feralinteractive.GameMode`) while the
@@ -69,10 +72,16 @@ game still starts normally.
 
 ## Command and Option key mapping on macOS
 
-Off by default. Both options write to Wine's Mac Driver registry keys before the game starts:
+Both settings are off by default. Each affects the left and right keys in Wine the next time
+you start the game. macOS shortcuts still take priority.
 
-- Command 鍵對應 Ctrl (Command acts as Ctrl): sets `LeftCommandIsCtrl` and `RightCommandIsCtrl`.
-- Option 鍵對應 Alt (Option acts as Alt): sets `LeftOptionIsAlt` and `RightOptionIsAlt`.
+- With Command 鍵對應 Ctrl (Command acts as Ctrl) off, Wine treats Command as Alt.
+  Turn it on to use Command for Ctrl shortcuts. The Control key still works.
+- With Option 鍵對應 Alt (Option acts as Alt) off, Option modifies text input. Turn it on to use
+  Option for Alt shortcuts, such as Option+P for party chat with the default key bindings.
+
+Turn both on to use Command for Ctrl and Option for Alt. Turning on only the first setting leaves
+neither Command nor Option mapped to Alt.
 
 ## Runtime tools
 

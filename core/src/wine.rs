@@ -46,20 +46,6 @@ const GAME_APP_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 "#;
 
-fn same_binary(source: &Path, target: &Path) -> bool {
-    let (Ok(a), Ok(b)) = (fs::metadata(source), fs::metadata(target)) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if a.dev() == b.dev() && a.ino() == b.ino() {
-            return true;
-        }
-    }
-    a.len() == b.len() && a.modified().ok() == b.modified().ok()
-}
-
 /// A pinned Wine build; `sha256` and `size` come from the GitHub release metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WineBuild {
@@ -139,17 +125,33 @@ impl WineLayout {
     /// Launches via a minimal game .app bundle so macOS can activate Game Mode in full-screen.
     pub fn game_mode_command(
         &self,
+        arch: MacArch,
         program: impl AsRef<std::ffi::OsStr>,
     ) -> Result<Command, WineError> {
-        let loader = self.prepare_game_app()?;
-        Ok(self.command_with_loader(loader, program))
+        if arch == MacArch::Arm64Fex {
+            return Ok(self.command_with_loader(
+                self.prepare_game_app(&self.root.join("bin/wine"))?,
+                program,
+            ));
+        }
+        // bin/wine would exec the Unix loader outside the bundle and lose the game identity.
+        let unix = self.root.join("lib/wine/x86_64-unix");
+        if !unix.join("ntdll.so").is_file() {
+            return Err(WineError::NotReady);
+        }
+        let loader = self.prepare_game_app(&unix.join("wine"))?;
+        let mut cmd = self.command_with_loader(loader, program);
+        // ntdll resolves Wine's data files relative to its original directory.
+        cmd.env("WINELOADERNOEXEC", "1")
+            .env("DYLD_LIBRARY_PATH", unix);
+        Ok(cmd)
     }
 
     pub fn game_app_dir(&self) -> PathBuf {
         self.root.join("FINAL FANTASY XIV.app")
     }
 
-    fn prepare_game_app(&self) -> Result<PathBuf, WineError> {
+    fn prepare_game_app(&self, source: &Path) -> Result<PathBuf, WineError> {
         let bundle = self.game_app_dir();
         let contents = bundle.join("Contents");
         let macos = contents.join("MacOS");
@@ -161,24 +163,26 @@ impl WineLayout {
             fs::write(&plist_path, GAME_APP_PLIST)?;
         }
 
-        let source = self.root.join("bin/wine");
         let target = macos.join("wine");
-        let bin_changed = !same_binary(&source, &target);
-        if bin_changed {
-            let _ = fs::remove_file(&target);
-            if fs::hard_link(&source, &target).is_err() {
-                fs::copy(&source, &target)?;
-            }
+        // Older bundles can share an inode with bin/wine. Never overwrite or sign that file.
+        match fs::remove_file(&target) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
         }
+        fs::copy(source, &target)?;
 
         #[cfg(target_os = "macos")]
-        if plist_changed || bin_changed {
-            let _ = Command::new("/usr/bin/codesign")
+        {
+            let result = Command::new("/usr/bin/codesign")
                 .args(["--force", "--sign", "-"])
                 .arg(&bundle)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+                .output()?;
+            if !result.status.success() {
+                return Err(WineError::Command(
+                    "codesign",
+                    String::from_utf8_lossy(&result.stderr).into_owned(),
+                ));
+            }
         }
 
         Ok(target)

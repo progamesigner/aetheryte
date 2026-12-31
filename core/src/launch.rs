@@ -206,7 +206,7 @@ fn game_command(spec: &LaunchSpec) -> Result<(Command, Option<WineLayout>), Laun
                 spec.graphics.command_is_ctrl,
             )?;
             let mut cmd = if spec.graphics.game_mode {
-                layout.game_mode_command(&resolved.executable)?
+                layout.game_mode_command(arch, &resolved.executable)?
             } else {
                 layout.command(&resolved.executable)
             };
@@ -477,6 +477,10 @@ mod tests {
             fs::write(&path, body).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         }
+        let unix = root.join("lib/wine/x86_64-unix");
+        fs::create_dir_all(&unix).unwrap();
+        fs::copy(root.join("bin/wine"), unix.join("wine")).unwrap();
+        fs::write(unix.join("ntdll.so"), "").unwrap();
         let prefix = data.join("wineprefix");
         fs::create_dir_all(prefix.join("drive_c/windows/system32")).unwrap();
         fs::write(prefix.join(".aetheryte-prefix"), build.archive).unwrap();
@@ -800,6 +804,12 @@ mod tests {
             graphics: Graphics::default(),
         };
 
+        let root = data.join("wine");
+        let macos = root.join("FINAL FANTASY XIV.app/Contents/MacOS");
+        fs::create_dir_all(&macos).unwrap();
+        fs::hard_link(root.join("bin/wine"), macos.join("wine")).unwrap();
+        let loader = root.join("lib/wine/x86_64-unix/wine");
+        fs::write(&loader, "#!/bin/sh\nexit 42\n").unwrap();
         let (cmd, layout) = game_command(&spec).unwrap();
         let layout = layout.unwrap();
         assert_eq!(
@@ -810,9 +820,28 @@ mod tests {
         assert!(plist.contains("public.app-category.games"));
         assert!(plist.contains("<key>LSSupportsGameMode</key>"));
 
+        assert_eq!(
+            fs::read(cmd.get_program()).unwrap(),
+            fs::read(&loader).unwrap()
+        );
+        assert!(cmd.get_envs().any(|(key, value)| {
+            key == "DYLD_LIBRARY_PATH" && value == Some(loader.parent().unwrap().as_os_str())
+        }));
+        assert!(
+            cmd.get_envs()
+                .any(|(key, value)| key == "WINELOADERNOEXEC" && value == Some("1".as_ref()))
+        );
+        assert_ne!(
+            fs::read(root.join("bin/wine")).unwrap(),
+            fs::read(&loader).unwrap()
+        );
         spec.graphics.game_mode = false;
         let (cmd, _) = game_command(&spec).unwrap();
         assert_eq!(cmd.get_program(), layout.root.join("bin/wine"));
+        assert!(
+            !cmd.get_envs()
+                .any(|(key, _)| key == "WINELOADERNOEXEC" || key == "DYLD_LIBRARY_PATH")
+        );
     }
 
     #[test]
