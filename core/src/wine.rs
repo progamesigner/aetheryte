@@ -57,18 +57,18 @@ pub struct WineBuild {
 }
 
 const X86_64_BUILD: WineBuild = WineBuild {
-    tag: "v2026.12.12",
-    archive: "ffxiv-wine-11.23-x86_64-v2026.12.12.tar.xz",
-    sha256: "f606190d949987384975de7f909864ce38b437d96f2c7b1aa0d5af420fa93221",
-    size: 97_597_056,
+    tag: "v2026.12.27-1",
+    archive: "ffxiv-wine-12.0-rc3-x86_64-v2026.12.27-1.tar.xz",
+    sha256: "bddb3081a5ca81aa46a2de48a57288c7e3deec7814fd0bcbfae9b8c6411a7366",
+    size: 97_652_328,
     windows_dir: "lib/wine/x86_64-windows",
 };
 
 const ARM64EC_BUILD: WineBuild = WineBuild {
-    tag: "v2026.12.12",
-    archive: "ffxiv-wine-11.23-ARM64EC-v2026.12.12.tar.xz",
-    sha256: "ce2774edcb17c8965d8a4aeef5754144b219ae1f57d1d34887131399d3bdd050",
-    size: 83_456_112,
+    tag: "v2026.12.27-1",
+    archive: "ffxiv-wine-12.0-rc3-ARM64EC-v2026.12.27-1.tar.xz",
+    sha256: "8454dedec3a81e72726493c8831dfc49a48114466c7f7d2ef60159e8382e2536",
+    size: 83_521_320,
     windows_dir: "lib/wine/aarch64-windows",
 };
 
@@ -600,7 +600,7 @@ mod tests {
         assert_eq!(x86.tag, arm.tag);
         assert!(
             x86.url()
-                .ends_with("/v2026.12.12/ffxiv-wine-11.23-x86_64-v2026.12.12.tar.xz")
+                .ends_with("/v2026.12.27-1/ffxiv-wine-12.0-rc3-x86_64-v2026.12.27-1.tar.xz")
         );
         assert_eq!(arm.windows_dir, "lib/wine/aarch64-windows");
         assert!([x86.sha256, arm.sha256].iter().all(|h| h.len() == 64));

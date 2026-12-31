@@ -667,7 +667,7 @@ mod tests {
         assert_eq!(out["status"]["runtime_ready"], false);
         assert_eq!(
             out["status"]["archive"],
-            "ffxiv-wine-11.23-x86_64-v2026.12.12.tar.xz"
+            "ffxiv-wine-12.0-rc3-x86_64-v2026.12.27-1.tar.xz"
         );
 
         let bad = CString::new("{}").unwrap();
