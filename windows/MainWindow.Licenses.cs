@@ -3,7 +3,6 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
 
 namespace Aetheryte.Windows;
@@ -69,15 +68,6 @@ public sealed partial class MainWindow
         LicenseStatus.Text = Words.T(_licenseStatus.Length > 0 ? _licenseStatus : "licenses.empty");
         LicenseStatus.Visibility = _licenseStatus.Length > 0 || visible.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         foreach (var row in visible) LicenseList.Items.Add(LicenseRow(row));
-        FindScrollViewer(LicenseList)?.ChangeView(null, 0, null, true);
-    }
-
-    private static ScrollViewer? FindScrollViewer(DependencyObject root)
-    {
-        if (root is ScrollViewer scroll) return scroll;
-        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-            if (FindScrollViewer(VisualTreeHelper.GetChild(root, i)) is { } found) return found;
-        return null;
     }
 
     private Expander LicenseRow(LicenseDocument document)

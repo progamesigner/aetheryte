@@ -834,7 +834,7 @@ private struct AboutSettings: View {
             Section { LicenseList() }
         }
         .modifier(ThemedForm())
-        .frame(height: 600)
+        .modifier(FittedTab())
     }
 }
 

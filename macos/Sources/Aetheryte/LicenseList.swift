@@ -77,25 +77,16 @@ struct LicenseList: View {
             } else if documents == nil {
                 Text(t("licenses.loading")).secondaryText()
             } else {
-                ScrollViewReader { scroll in
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            Color.clear.frame(height: 0).id("license-top")
-                            if filtered.isEmpty { Text(t("licenses.empty")).padding() }
-                            ForEach(filtered) { document in
-                                LicenseRow(document: document, root: root, expanded: $expanded,
-                                           texts: $texts, failures: $failures)
-                                Divider()
-                            }
-                        }
-                    }
-                    .frame(height: 310)
-                    .background(look.card, in: RoundedRectangle(cornerRadius: 10))
-                    .onChange(of: query) {
-                        expanded.removeAll()
-                        scroll.scrollTo("license-top", anchor: .top)
+                LazyVStack(spacing: 0) {
+                    if filtered.isEmpty { Text(t("licenses.empty")).padding() }
+                    ForEach(filtered) { document in
+                        LicenseRow(document: document, root: root, expanded: $expanded,
+                                   texts: $texts, failures: $failures)
+                        Divider()
                     }
                 }
+                .background(look.card, in: RoundedRectangle(cornerRadius: 10))
+                .onChange(of: query) { expanded.removeAll() }
             }
         }
         .task {

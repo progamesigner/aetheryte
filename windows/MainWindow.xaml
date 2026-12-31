@@ -899,7 +899,7 @@
                             </AutoSuggestBox>
                         </Grid>
                         <TextBlock x:Name="LicenseStatus" TextWrapping="Wrap" Style="{StaticResource SettingsDescriptionStyle}" />
-                        <ListView x:Name="LicenseList" MaxHeight="360" SelectionMode="None"
+                        <ListView x:Name="LicenseList" SelectionMode="None"
                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
                             <ListView.ItemContainerStyle>
                                 <Style TargetType="ListViewItem">
