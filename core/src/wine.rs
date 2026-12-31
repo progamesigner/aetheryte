@@ -227,17 +227,18 @@ impl WineLayout {
     ) -> Result<(), WineError> {
         let registry = fs::read(self.prefix.join("user.reg")).unwrap_or_default();
         let text = String::from_utf8_lossy(&registry);
+        // The last column is what the pinned Wine does when the value is absent.
         let desired = [
-            ("RetinaMode", retina_on),
-            ("LeftOptionIsAlt", Some(left_option_is_alt)),
-            ("RightOptionIsAlt", Some(right_option_is_alt)),
-            ("LeftCommandIsCtrl", Some(left_command_is_ctrl)),
-            ("RightCommandIsCtrl", Some(right_command_is_ctrl)),
+            ("RetinaMode", retina_on, false),
+            ("LeftOptionIsAlt", Some(left_option_is_alt), true),
+            ("RightOptionIsAlt", Some(right_option_is_alt), true),
+            ("LeftCommandIsCtrl", Some(left_command_is_ctrl), true),
+            ("RightCommandIsCtrl", Some(right_command_is_ctrl), true),
         ];
         let mut changed = false;
-        for (name, on) in desired {
+        for (name, on, default) in desired {
             let Some(on) = on else { continue };
-            if mac_driver_bool(&text, name) == on {
+            if mac_driver_bool(&text, name).unwrap_or(default) == on {
                 continue;
             }
             let mut cmd = self.command("reg");
@@ -517,20 +518,21 @@ fn run_with_timeout(
     }
 }
 
-/// Whether a Mac driver registry value in a prefix's `user.reg` is set to `"y"`.
-fn mac_driver_bool(registry: &str, name: &str) -> bool {
-    let prefix = format!("\"{name}\"=\"y");
+/// A Mac driver boolean in a prefix's `user.reg`, or `None` when it was never saved.
+fn mac_driver_bool(registry: &str, name: &str) -> Option<bool> {
+    let prefix = format!("\"{name}\"=\"");
     registry
         .lines()
         .skip_while(|line| !line.starts_with(r"[Software\\Wine\\Mac Driver]"))
         .skip(1)
         .take_while(|line| !line.starts_with('['))
-        .any(|line| line.starts_with(&prefix))
+        .find_map(|line| line.strip_prefix(&prefix))
+        .map(|value| value.starts_with('y'))
 }
 
 #[cfg(test)]
 fn retina(registry: &str) -> bool {
-    mac_driver_bool(registry, "RetinaMode")
+    mac_driver_bool(registry, "RetinaMode") == Some(true)
 }
 
 /// Opens Wine's configuration window for the installed prefix without blocking the caller.
@@ -769,9 +771,9 @@ mod tests {
     #[test]
     fn reads_mac_driver_key_mapping_booleans() {
         let reg = "[Software\\\\Wine\\\\Mac Driver] 1\n\"LeftOptionIsAlt\"=\"y\"\n\"LeftCommandIsCtrl\"=\"n\"\n";
-        assert!(mac_driver_bool(reg, "LeftOptionIsAlt"));
-        assert!(!mac_driver_bool(reg, "RightOptionIsAlt"));
-        assert!(!mac_driver_bool(reg, "LeftCommandIsCtrl"));
+        assert_eq!(mac_driver_bool(reg, "LeftOptionIsAlt"), Some(true));
+        assert_eq!(mac_driver_bool(reg, "RightOptionIsAlt"), None);
+        assert_eq!(mac_driver_bool(reg, "LeftCommandIsCtrl"), Some(false));
     }
 
     #[test]

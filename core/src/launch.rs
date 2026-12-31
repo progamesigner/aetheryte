@@ -490,17 +490,6 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn without_key_mappings(graphics: Graphics) -> Graphics {
-        Graphics {
-            left_option_is_alt: false,
-            right_option_is_alt: false,
-            left_command_is_ctrl: false,
-            right_command_is_ctrl: false,
-            ..graphics
-        }
-    }
-
-    #[cfg(unix)]
     #[test]
     fn logs_wine_output_and_exit_code_without_the_session_id() {
         let directory = tempfile::tempdir().unwrap();
@@ -521,7 +510,7 @@ mod tests {
                 arch: crate::runtime::MacArch::X86_64Rosetta,
             },
             data_dir: Some(data.clone()),
-            graphics: without_key_mappings(Graphics::default()),
+            graphics: Graphics::default(),
         };
         let mut started = None;
         assert_eq!(run_game(&spec, &mut |pid| started = Some(pid)).unwrap(), 3);
@@ -584,7 +573,7 @@ mod tests {
         let mut calls = |graphics: Graphics| {
             let calls = prefix.join("calls");
             let _ = fs::remove_file(&calls);
-            spec.graphics = without_key_mappings(graphics);
+            spec.graphics = graphics;
             run_game(&spec, &mut |_| {}).unwrap();
             let calls = fs::read_to_string(calls).unwrap();
             calls
@@ -645,6 +634,31 @@ mod tests {
             assert!(calls.contains(&format!("reg {name} {value}")), "{calls}");
         }
         assert_eq!(fs::read_to_string(registry).unwrap(), existing);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn turning_off_key_mappings_reaches_a_prefix_that_never_saved_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut spec = wine_request(
+            directory.path(),
+            "#!/bin/sh\necho \"$1 $5 $7\" >> \"$WINEPREFIX/calls\"\nexit 0\n",
+        );
+        spec.graphics.left_option_is_alt = false;
+        spec.graphics.right_option_is_alt = false;
+        spec.graphics.left_command_is_ctrl = false;
+        spec.graphics.right_command_is_ctrl = false;
+        run_game(&spec, &mut |_| {}).unwrap();
+        let prefix = spec.data_dir.as_ref().unwrap().join("wineprefix");
+        let calls = fs::read_to_string(prefix.join("calls")).unwrap();
+        for name in [
+            "LeftOptionIsAlt",
+            "RightOptionIsAlt",
+            "LeftCommandIsCtrl",
+            "RightCommandIsCtrl",
+        ] {
+            assert!(calls.contains(&format!("reg {name} n")), "{calls}");
+        }
     }
 
     #[cfg(unix)]
